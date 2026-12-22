@@ -1,0 +1,113 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mat="using:MatDesktop"
+             xmlns:controls="using:MatBiz.Controls"
+             x:Class="MatBiz.Pages.SettingsPage">
+  <!-- Settings in tabs: Allgemein | Updates | Erweitert. A switch applies at once (like macOS). -->
+  <Border Background="{DynamicResource Mat.Surface}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <!-- one column of at most 880 px at the left, as wide in every tab -->
+      <Grid Margin="32,24">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" MaxWidth="880" />
+        </Grid.ColumnDefinitions>
+        <StackPanel>
+          <TextBlock Text="{mat:T Einstellungen, Settings}" Theme="{StaticResource MatText.PageTitle}" />
+          <TextBlock Theme="{StaticResource MatText.Muted}" Margin="0,4,0,0" Text="{mat:T 'Sie gelten nur für diesen Computer.', 'They apply to this computer only.'}" />
+          <controls:InfoBar x:Name="PolicyNote" Margin="0,14,0,0" />
+          <controls:InfoBar x:Name="PageMessage" Margin="0,14,0,0" />
+
+          <TabControl x:Name="Tabs" Margin="0,14,0,0">
+            <!-- ===== General ===== -->
+            <TabItem x:Name="GeneralTabItem" Header="{mat:T Allgemein, General}">
+              <StackPanel>
+                <mat:MatSettingRow Title="{mat:T Erscheinungsbild, Appearance}">
+                  <ComboBox x:Name="ThemeChoice" MinWidth="220" AutomationProperties.Name="{mat:T Erscheinungsbild, Appearance}">
+                    <ComboBoxItem Content="{mat:T 'Wie das System', 'Like the system'}" />
+                    <ComboBoxItem Content="{mat:T Hell, Light}" />
+                    <ComboBoxItem Content="{mat:T Dunkel, Dark}" />
+                  </ComboBox>
+                </mat:MatSettingRow>
+                <mat:MatLanguageRow x:Name="LanguageRow" />
+                <mat:MatSettingRow Title="{mat:T 'Bei der Anmeldung starten', 'Start at sign-in'}" Description="{mat:T 'MatBiz startet, sobald du dich an diesem Computer anmeldest.', 'MatBiz starts as soon as you sign in to this computer.'}">
+                  <ToggleSwitch x:Name="AutostartSwitch" OnContent="" OffContent="" AutomationProperties.Name="{mat:T 'Bei der Anmeldung starten', 'Start at sign-in'}" />
+                </mat:MatSettingRow>
+                <!-- "Anwendung ins Tray minimieren" (TrayBehavior: its description says what it does on this system) -->
+                <mat:MatSettingRow x:Name="TrayRow" Title="{mat:T 'Anwendung ins Tray minimieren', 'Minimize to tray'}" BorderThickness="0">
+                  <ToggleSwitch x:Name="TraySwitch" OnContent="" OffContent="" AutomationProperties.Name="{mat:T 'Anwendung ins Tray minimieren', 'Minimize to tray'}" />
+                </mat:MatSettingRow>
+              </StackPanel>
+            </TabItem>
+
+            <!-- ===== Updates ===== -->
+            <TabItem x:Name="UpdatesTabItem" Header="Updates">
+              <StackPanel>
+                <Border Theme="{StaticResource MatCard}" MaxWidth="560" HorizontalAlignment="Left" Margin="0,0,0,14">
+                  <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto">
+                    <TextBlock Text="{mat:T Installiert, Installed}" Theme="{StaticResource MatText.Muted}" Margin="0,4,24,4" />
+                    <TextBlock Grid.Column="1" x:Name="InstalledVersionText" Margin="0,4" />
+                    <TextBlock Grid.Row="1" Text="{mat:T Kanal, Channel}" Theme="{StaticResource MatText.Muted}" Margin="0,4,24,4" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" x:Name="ChannelText" Margin="0,4" />
+                    <TextBlock Grid.Row="2" Text="{mat:T 'Zuletzt geprüft', 'Last checked'}" Theme="{StaticResource MatText.Muted}" Margin="0,4,24,4" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" x:Name="LastCheckText" Margin="0,4" />
+                  </Grid>
+                </Border>
+                <!-- an app MatLauncher installed: its updates come from there (LauncherLink) -->
+                <Border x:Name="LauncherManagedCard" Theme="{StaticResource MatCard}" MaxWidth="560" HorizontalAlignment="Left" Margin="0,0,0,14" IsVisible="False">
+                  <StackPanel Spacing="10">
+                    <TextBlock FontWeight="SemiBold" Text="{mat:T 'Updates kommen über den MatLauncher.', 'Updates come through MatLauncher.'}" />
+                    <Button Click="OnShowInLauncherClick" HorizontalAlignment="Left">
+                      <controls:IconLabel Icon="external" Text="{mat:T 'Im MatLauncher öffnen', 'Open in MatLauncher'}" />
+                    </Button>
+                  </StackPanel>
+                </Border>
+                <controls:InfoBar x:Name="UpdateMessage" />
+                <ProgressBar x:Name="UpdateProgress" Theme="{StaticResource MatProgress}" IsVisible="False" Maximum="1" Margin="0,0,0,12" MaxWidth="560" HorizontalAlignment="Stretch" />
+                <controls:ActionBar Margin="0,0,0,10">
+                  <Button x:Name="CheckUpdateButton" Click="OnCheckUpdateClick">
+                    <controls:IconLabel Icon="refresh" Text="{mat:T 'Nach Updates suchen', 'Check for updates'}" />
+                  </Button>
+                  <Button x:Name="InstallUpdateButton" Theme="{StaticResource MatButton.Primary}" Click="OnInstallUpdateClick" IsVisible="False">
+                    <controls:IconLabel Icon="download" Text="{mat:T 'Update installieren', 'Install update'}" />
+                  </Button>
+                  <Button Click="OnReleasePageClick">
+                    <controls:IconLabel Icon="external" Text="{mat:T 'Versionen auf GitHub', 'Releases on GitHub'}" />
+                  </Button>
+                  <controls:Spinner x:Name="CheckSpinner" Width="18" Height="18" IsVisible="False" />
+                </controls:ActionBar>
+                <mat:MatSettingRow Title="{mat:T 'Automatisch nach Updates suchen', 'Check for updates automatically'}" Description="{mat:T 'Beim Start und alle 6 Stunden.', 'At start and every 6 hours.'}">
+                  <ToggleSwitch x:Name="CheckUpdatesSwitch" OnContent="" OffContent="" AutomationProperties.Name="{mat:T 'Automatisch nach Updates suchen', 'Check for updates automatically'}" />
+                </mat:MatSettingRow>
+                <mat:MatSettingRow Title="{mat:T 'Updates automatisch installieren', 'Install updates automatically'}" BorderThickness="0"
+                                   Description="{mat:T 'Ohne Rückfrage, MatBiz startet danach neu.', 'Without asking, then MatBiz restarts.'}">
+                  <ToggleSwitch x:Name="AutoInstallSwitch" OnContent="" OffContent="" AutomationProperties.Name="{mat:T 'Updates automatisch installieren', 'Install updates automatically'}" />
+                </mat:MatSettingRow>
+              </StackPanel>
+            </TabItem>
+
+            <!-- ===== Advanced ===== -->
+            <TabItem x:Name="AdvancedTabItem" Header="{mat:T Erweitert, Advanced}">
+              <StackPanel>
+                <mat:MatSettingRow Title="{mat:T Datenordner, 'Data folder'}" x:Name="DataFolderRow">
+                  <Button Click="OnOpenDataFolderClick">
+                    <controls:IconLabel Icon="external" Text="{mat:T Öffnen, Open}" />
+                  </Button>
+                </mat:MatSettingRow>
+                <mat:MatSettingRow Title="{mat:T Problembericht, 'Problem report'}" Description="{mat:T 'Stürzt MatBiz ab, liegt der Bericht im Log-Ordner.', 'If MatBiz crashes, the report is in the log folder.'}">
+                  <Button Click="OnOpenLogFolderClick">
+                    <controls:IconLabel Icon="file-text" Text="{mat:T 'Log-Ordner öffnen', 'Open log folder'}" />
+                  </Button>
+                </mat:MatSettingRow>
+                <mat:MatSettingRow Title="{mat:T 'Einstellungen zurücksetzen', 'Reset settings'}" BorderThickness="0" Description="{mat:T 'Alle Einstellungen dieses Computers auf den Anfang.', 'All settings of this computer back to the start.'}">
+                  <Button x:Name="ResetButton" Theme="{StaticResource MatButton.Danger}" Click="OnResetClick">
+                    <controls:IconLabel Icon="restore" Text="{mat:T Zurücksetzen, Reset}" />
+                  </Button>
+                </mat:MatSettingRow>
+              </StackPanel>
+            </TabItem>
+          </TabControl>
+        </StackPanel>
+      </Grid>
+    </ScrollViewer>
+  </Border>
+</UserControl>

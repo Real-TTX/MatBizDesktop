@@ -1,0 +1,230 @@
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using MatDesktop;
+using MatBiz.Controls;
+using MatBiz.Core.Business;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
+using MatBiz.Dialogs;
+
+namespace MatBiz.Pages;
+
+/// <summary>
+/// The settings of this computer in tabs. Every change goes through the business layer (SettingsService, AutostartService, UpdateService), which checks
+/// values and policies; an error is shown at its field or above the tabs.
+/// </summary>
+public partial class SettingsPage : UserControl
+{
+    public const string GeneralTab = "general";
+    public const string UpdatesTab = "updates";
+    public const string AdvancedTab = "advanced";
+
+    private bool _isLoading;
+    private UpdateManifest? _availableUpdate;
+
+    public SettingsPage()
+    {
+        InitializeComponent();
+        AutostartSwitch.IsCheckedChanged += (_, _) => Apply(() =>
+        {
+            if (AutostartSwitch.IsChecked == true)
+            {
+                AutostartService.Enable(App.ExecutablePath);
+            }
+            else
+            {
+                AutostartService.Disable();
+            }
+        });
+        TrayRow.Description = TrayBehavior.Description;
+        TraySwitch.IsCheckedChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { MinimizeToTray = TraySwitch.IsChecked == true }));
+        LanguageRow.LanguageChanged += (_, language) => Apply(() => SettingsService.Update(settings => settings with { Language = language }));
+        LanguageRow.RestartRequested += (_, _) => App.Instance.Restart();
+        ThemeChoice.SelectionChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { Theme = (ThemeChoice)Math.Max(0, ThemeChoice.SelectedIndex) }));
+        CheckUpdatesSwitch.IsCheckedChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { CheckForUpdates = CheckUpdatesSwitch.IsChecked == true }));
+        AutoInstallSwitch.IsCheckedChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { InstallUpdatesAutomatically = AutoInstallSwitch.IsChecked == true }));
+
+        Ui.WhileShown(this, Subscribe, Unsubscribe, Load);
+        Load();
+    }
+
+    public void SelectTab(string tab) => Tabs.SelectedItem = tab switch
+    {
+        UpdatesTab => UpdatesTabItem,
+        AdvancedTab => AdvancedTabItem,
+        _ => GeneralTabItem,
+    };
+
+    private void Subscribe()
+    {
+        SettingsService.Changed += OnSettingsChanged;
+        UpdateCoordinator.Checked += OnUpdateChecked;
+    }
+
+    private void Unsubscribe()
+    {
+        SettingsService.Changed -= OnSettingsChanged;
+        UpdateCoordinator.Checked -= OnUpdateChecked;
+    }
+
+    private void OnSettingsChanged(object? sender, AppSettings settings) => Ui.Post(Load);
+
+    private void OnUpdateChecked(object? sender, UpdateCheckResult result) => Ui.Post(Load);
+
+    /// <summary>Shows the stored settings (again after every change).</summary>
+    private void Load()
+    {
+        _isLoading = true;
+        try
+        {
+            var settings = SettingsService.Get();
+            if (AccessPolicy.AreUpdatesDisabled)
+            {
+                PolicyNote.Show(T("Deine Organisation hat Updates ausgeschaltet.", "Your organization has turned off updates."), InfoSeverity.Info);
+            }
+            else
+            {
+                PolicyNote.Hide();
+            }
+
+            ThemeChoice.SelectedIndex = (int)settings.Theme;
+            LanguageRow.Show(settings.Language);
+            AutostartSwitch.IsChecked = AutostartService.IsEnabled();
+            AutostartSwitch.IsEnabled = AutostartService.IsSupported;
+            TraySwitch.IsChecked = settings.MinimizeToTray;
+
+            InstalledVersionText.Text = MatVersion.Value(AppInfo.Version, AppInfo.Channel);
+            ChannelText.Text = AppInfo.Channel switch
+            {
+                "release" => "Release (Branch main)",
+                "nightly" => "Nightly (Branch dev)",
+                _ => T("Lokaler Build – keine Updates", "Local build – no updates"),
+            };
+            CheckUpdatesSwitch.IsChecked = settings.CheckForUpdates;
+            AutoInstallSwitch.IsChecked = settings.InstallUpdatesAutomatically;
+            CheckUpdatesSwitch.IsEnabled = AutoInstallSwitch.IsEnabled = CheckUpdateButton.IsEnabled = UpdateService.CanUpdate;
+            LauncherManagedCard.IsVisible = LauncherLink.IsManaged;
+            LastCheckText.Text = Formats.When(UpdateService.LastCheck);
+            if (UpdateService.LastResult is { } result)
+            {
+                ShowUpdateResult(result);
+            }
+
+            DataFolderRow.Description = AppPaths.DataDirectory;
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+    }
+
+    private void Apply(Action change)
+    {
+        if (_isLoading)
+        {
+            return;
+        }
+
+        try
+        {
+            FormErrors.ShowError(this, null, "");
+            PageMessage.Hide();
+            change();
+        }
+        catch (BusinessException exception)
+        {
+            if (!FormErrors.ShowError(this, exception.Field, exception.Message))
+            {
+                PageMessage.Show(exception.Message, InfoSeverity.Error);
+            }
+
+            Load();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- Updates
+
+    private async void OnCheckUpdateClick(object? sender, RoutedEventArgs e)
+    {
+        CheckUpdateButton.IsEnabled = false;
+        CheckSpinner.IsVisible = true;
+        try
+        {
+            await UpdateCoordinator.CheckAsync();
+        }
+        catch (BusinessException exception)
+        {
+            UpdateMessage.Show(exception.Message, InfoSeverity.Error);
+        }
+        finally
+        {
+            CheckUpdateButton.IsEnabled = UpdateService.CanUpdate;
+            CheckSpinner.IsVisible = false;
+        }
+    }
+
+    private void ShowUpdateResult(UpdateCheckResult result)
+    {
+        _availableUpdate = result.Manifest;
+        InstallUpdateButton.IsVisible = result.IsUpdateAvailable;
+        UpdateMessage.Show(result.Message, result.IsUpdateAvailable ? InfoSeverity.Success : InfoSeverity.Info);
+    }
+
+    private async void OnInstallUpdateClick(object? sender, RoutedEventArgs e)
+    {
+        if (_availableUpdate is null)
+        {
+            return;
+        }
+
+        InstallUpdateButton.IsEnabled = CheckUpdateButton.IsEnabled = false;
+        UpdateProgress.IsVisible = true;
+        try
+        {
+            await UpdateCoordinator.InstallAsync(_availableUpdate, new Progress<double>(value => UpdateProgress.Value = value));
+        }
+        catch (Exception exception) when (exception is BusinessException or HttpRequestException or IOException)
+        {
+            UpdateMessage.Show(F("Das Update ist fehlgeschlagen: {0}", "The update failed: {0}", exception.Message), InfoSeverity.Error);
+            InstallUpdateButton.IsEnabled = CheckUpdateButton.IsEnabled = true;
+            UpdateProgress.IsVisible = false;
+        }
+    }
+
+    /// <summary>An app MatLauncher keeps up to date: its page in the launcher.</summary>
+    private void OnShowInLauncherClick(object? sender, RoutedEventArgs e) => LauncherLink.ShowInLauncher();
+
+    private void OnReleasePageClick(object? sender, RoutedEventArgs e) => Ui.OpenExternal(UpdateService.ReleasePageUrl(AppInfo.IsLocalBuild ? "release" : AppInfo.Channel));
+
+    // ---------------------------------------------------------------------------------------------------------------- Advanced
+
+    private void OnOpenDataFolderClick(object? sender, RoutedEventArgs e) => Ui.OpenExternal(AppPaths.DataDirectory);
+
+    private void OnOpenLogFolderClick(object? sender, RoutedEventArgs e)
+    {
+        Directory.CreateDirectory(AppPaths.LogDirectory);
+        Ui.OpenExternal(AppPaths.LogDirectory);
+    }
+
+    private async void OnResetClick(object? sender, RoutedEventArgs e)
+    {
+        if (!await ConfirmDialog.AskAsync(Ui.WindowOf(this), T("Einstellungen zurücksetzen?", "Reset settings?"),
+                T("Erscheinungsbild, Sprache, Tray und Updates gehen auf den Anfang.", "Appearance, language, tray and updates go back to the start."),
+                T("Zurücksetzen", "Reset"), isDestructive: true))
+        {
+            return;
+        }
+
+        Apply(() =>
+        {
+            SettingsService.Update(current => new AppSettings
+            {
+                FirstStartDone = current.FirstStartDone,
+                WindowWidth = current.WindowWidth,
+                WindowHeight = current.WindowHeight,
+                IsSidebarCollapsed = current.IsSidebarCollapsed,
+            });
+            PageMessage.Show(T("Die Einstellungen sind zurückgesetzt.", "The settings have been reset."), InfoSeverity.Success);
+        });
+    }
+}

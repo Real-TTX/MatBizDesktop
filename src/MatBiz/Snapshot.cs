@@ -1,0 +1,289 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using MatDesktop;
+using MatBiz.Core.Business;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Pages;
+
+namespace MatBiz;
+
+/// <summary>
+/// "MatBiz --snapshot &lt;folder&gt;": draws the windows of MatBiz into PNG files without a screen (Avalonia headless with Skia, the
+/// real windows, themes and fonts of the machine), in light and dark, at 1x and their natural size – the pictures of docs/images. It works in a
+/// temporary data folder (Program sets it), with a pinned clock, version 0.1.0 on the nightly channel and a fixed computer name. No real drive, tray icon,
+/// registry value, network or update check is touched.
+/// </summary>
+internal static class Snapshot
+{
+    public const string Argument = "--snapshot";
+
+    /// <summary>"--language en" draws the pictures in English (German without it).</summary>
+    public const string LanguageArgument = "--language";
+
+    /// <summary>What every picture shows as version, channel and computer.</summary>
+    public const string Version = "0.1.0";
+
+    public const string Channel = "nightly";
+
+    public const string MachineName = "ANNA-PC";
+
+    /// <summary>"Now" in every picture (local time): Monday, 14 December 2026, 09:47.</summary>
+    public static readonly DateTimeOffset Moment = new(new DateTime(2026, 12, 14, 9, 47, 0, DateTimeKind.Local));
+
+    private const string ProgramFolder = @"C:\Users\Anna\AppData\Local\Programs\MatBiz";
+
+    private static readonly string DataFolder = OperatingSystem.IsMacOS() ? "/Users/anna/Library/Application Support/MatBiz" : @"C:\Users\Anna\AppData\Local\MatBiz";
+
+    private static readonly string[] Themes = ["light", "dark"];
+
+    private static readonly string[] SettingsTabs = [SettingsPage.GeneralTab, SettingsPage.UpdatesTab, SettingsPage.AdvancedTab];
+
+    /// <summary>Every file a snapshot writes.</summary>
+    public static IReadOnlyList<string> FileNames { get; } =
+    [
+        .. new[]
+        {
+            "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
+            "main-start", "settings-general", "settings-updates", "settings-advanced", "about",
+        }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
+    ];
+
+    /// <summary>The command: sets Avalonia up headless, draws every picture into the folder, ends with 0 (all written) or 1.</summary>
+    public static int Run(string[] args)
+    {
+        var index = Array.IndexOf(args, Argument);
+        if (index + 1 >= args.Length || args[index + 1].StartsWith("--", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine($"Usage: MatBiz {Argument} <folder>");
+            return 2;
+        }
+
+        var folder = Path.GetFullPath(args[index + 1]);
+        // the pictures are German (docs/images) unless "--language en" asks for the English ones, whatever the language of the machine
+        var at = Array.IndexOf(args, LanguageArgument);
+        var language = at >= 0 && at + 1 < args.Length ? MatLanguage.Normalize(args[at + 1]) ?? MatLanguage.German : MatLanguage.German;
+        Program.BuildHeadlessApp().SetupWithoutStarting();
+        AvaloniaSynchronizationContext.InstallIfNeeded();
+        App.ApplyLanguage(language);
+
+        int exitCode;
+        try
+        {
+            var report = Render(folder);
+            foreach (var file in report.Written)
+            {
+                Console.WriteLine($"written  {Path.Combine(folder, file)}");
+            }
+
+            foreach (var (file, reason) in report.Skipped)
+            {
+                Console.WriteLine($"skipped  {file}: {reason}");
+            }
+
+            exitCode = report.Written.Count + report.Skipped.Count == FileNames.Count ? 0 : 1;
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"Snapshot failed: {exception}");
+            exitCode = 1;
+        }
+
+        // The temporary data folder goes again.
+        Database.Close();
+        try
+        {
+            Directory.Delete(AppPaths.DataDirectory, recursive: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return exitCode;
+    }
+
+    /// <summary>
+    /// Draws every picture into <paramref name="folder"/> (Avalonia must run headless, the data folder must be a fresh
+    /// one: the command and the UI tests take care of both). Existing files of the same names are replaced.
+    /// </summary>
+    public static SnapshotReport Render(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        var report = new SnapshotReport();
+        var previousTheme = Application.Current!.RequestedThemeVariant;
+        using (Isolate())
+        {
+            // the setting Language is the one the pictures are drawn in (the row shows it chosen, without "Restart now")
+            SettingsService.Update(settings => settings with { Language = MatLanguage.Setting });
+            foreach (var theme in Themes)
+            {
+                Application.Current.RequestedThemeVariant = theme == "dark" ? ThemeVariant.Dark : ThemeVariant.Light;
+                RenderSetup(folder, theme, report);
+                RenderMainWindow(folder, theme, report);
+            }
+        }
+
+        Application.Current.RequestedThemeVariant = previousTheme;
+        return report;
+    }
+
+    private static void RenderSetup(string folder, string theme, SnapshotReport report)
+    {
+        foreach (var page in Enum.GetValues<SetupSnapshotPage>())
+        {
+            var file = $"setup-{page.ToString().ToLowerInvariant()}-{theme}.png";
+            if (OperatingSystem.IsWindows())
+            {
+                RenderSetupPage(folder, file, page, report);
+            }
+            else
+            {
+                report.Skipped.Add((file, "the setup assistant exists on Windows only (macOS: the app bundle and the dmg)"));
+            }
+        }
+    }
+
+    /// <summary>
+    /// One page of the setup with fixed values (MatSetupWindow, MatBizSetup.Create): nothing is installed, removed or asked
+    /// from the system. Progress shows the steps of an installation two thirds along (the running bar would show wherever its
+    /// animation happens to be), Finish the end of one that worked.
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void RenderSetupPage(string folder, string file, SetupSnapshotPage page, SnapshotReport report)
+    {
+        // An update brings 0.1.0 over 0.0.9; the uninstall removes the installed 0.1.0.
+        var installed = page == SetupSnapshotPage.Update ? "0.0.9" : Version;
+        var hold = new TaskCompletionSource();
+        var window = Setup.MatBizSetup.Create(page == SetupSnapshotPage.Uninstall, page == SetupSnapshotPage.Update, installed, ProgramFolder, async run =>
+        {
+            if (page != SetupSnapshotPage.Progress)
+            {
+                return;
+            }
+
+            run.Progress.Report(new MatSetupReport(F("Installiere {0} nach {1}", "Installing {0} to {1}", AppInfo.DisplayName, ProgramFolder), MatSetupStepState.Done));
+            run.Progress.Report(new MatSetupReport(T("Programmdatei kopiert", "Program file copied"), MatSetupStepState.Done));
+            run.Progress.Report(new MatSetupReport(T("Startmenü-Eintrag angelegt", "Start menu entry created"), MatSetupStepState.Done));
+            run.Progress.Report(new MatSetupReport(T("Desktop-Verknüpfung angelegt", "Desktop shortcut created"), MatSetupStepState.Running, 65));
+            await hold.Task;
+        });
+        window.Show();
+        Settle(window);
+        if (page == SetupSnapshotPage.Options)
+        {
+            window.GoTo(MatSetupStepKind.Options);
+        }
+        else if (page is SetupSnapshotPage.Progress or SetupSnapshotPage.Finish)
+        {
+            _ = window.RunAsync();
+        }
+
+        Settle(window);
+        Save(window, folder, file, report);
+        hold.TrySetResult();
+        Settle(window);
+        window.Close();
+    }
+
+    private static void RenderMainWindow(string folder, string theme, SnapshotReport report)
+    {
+        var settings = SettingsService.Get();
+        var window = new MainWindow();
+        window.ShowFromTray();
+        window.Width = settings.WindowWidth;
+        window.Height = settings.WindowHeight;
+
+        void Shot(string name, bool waitLonger = false)
+        {
+            Settle(window, waitLonger);
+            Save(window, folder, $"{name}-{theme}.png", report);
+        }
+
+        window.ShowStart();
+        Shot("main-start", waitLonger: true);
+
+        foreach (var tab in SettingsTabs)
+        {
+            window.ShowSettings(tab);
+            // the data folder of a typical installation, not the temporary one of the pictures
+            window.SettingsPage.DataFolderRow.Description = DataFolder;
+            Shot($"settings-{tab}");
+        }
+
+        // The about page tells this machine's system and folder: the pictures show a typical installation instead.
+        window.ShowAbout();
+        var about = (AboutPage)window.CurrentPage!;
+        about.SystemText.Text = (OperatingSystem.IsMacOS() ? "macOS 15.5" : "Microsoft Windows 10.0.26100") + $" ({UpdateService.PlatformKey}), .NET 10.0.0";
+        about.DataText.Text = DataFolder;
+        Shot("about");
+
+        window.IsExiting = true;
+        window.Close();
+    }
+
+    /// <summary>Lets the dispatcher, the layout and the render timer run; longer for the background image decoding and animations.</summary>
+    private static void Settle(TopLevel topLevel, bool waitLonger = false)
+    {
+        for (var round = 0; round < (waitLonger ? 40 : 8); round++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Thread.Sleep(waitLonger ? 40 : 15);
+        }
+
+        Dispatcher.UIThread.RunJobs();
+        topLevel.UpdateLayout();
+    }
+
+    private static void Save(TopLevel topLevel, string folder, string name, SnapshotReport report)
+    {
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        var frame = topLevel.CaptureRenderedFrame() ?? throw new InvalidOperationException($"{name}: no frame was rendered");
+        frame.Save(Path.Combine(folder, name));
+        report.Written.Add(name);
+    }
+
+    /// <summary>Pins clock, version and computer name and keeps tokens, policies and autostart in memory.</summary>
+    private static IDisposable Isolate()
+    {
+        AppClock.Pin(Moment);
+        AppInfo.Pin(Version, Channel, buildNumber: 1, MachineName);
+        AutostartService.UseInMemoryEntry(false);
+        TokenStore.UseMemoryForTests(true);
+        AccessPolicy.UsePolicyReaderForTests(_ => false);
+        return new Restore(() =>
+        {
+            AccessPolicy.UsePolicyReaderForTests(null);
+            TokenStore.UseMemoryForTests(false);
+            AutostartService.UseInMemoryEntry(null);
+            AppInfo.Pin(null);
+            AppClock.Pin(null);
+        });
+    }
+
+    private sealed class Restore(Action restore) : IDisposable
+    {
+        public void Dispose() => restore();
+    }
+}
+
+/// <summary>What a snapshot wrote (file names) and what it left out, with the reason.</summary>
+internal sealed class SnapshotReport
+{
+    public List<string> Written { get; } = [];
+
+    public List<(string File, string Reason)> Skipped { get; } = [];
+}
+
+/// <summary>The pages of the setup that "MatBiz --snapshot" draws (setup-welcome ... setup-uninstall).</summary>
+internal enum SetupSnapshotPage
+{
+    Welcome,
+    Options,
+    Progress,
+    Finish,
+    Update,
+    Uninstall,
+}
