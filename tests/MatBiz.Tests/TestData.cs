@@ -22,6 +22,8 @@ internal sealed class TestData : IDisposable
         SettingsStore.Reset();
         TokenStore.UseMemoryForTests(true);
         AccessPolicy.UsePolicyReaderForTests(_ => false);
+        LauncherLink.Folder = Path.Combine(Folder, "launcher");
+        LauncherLink.Forget();
         FileSystemActions.ForTests = (_, _) => { };
         AppClock.Pin(null);
     }
@@ -38,8 +40,11 @@ internal sealed class TestData : IDisposable
         FileSystemActions.ForTests = null;
         AccessPolicy.UsePolicyReaderForTests(null);
         TokenStore.UseMemoryForTests(false);
+        LauncherLink.Folder = LauncherLink.DefaultFolder();
+        LauncherLink.Forget();
         SettingsStore.Reset();
         KeepOffTheRealData();
+        AppInfo.Pin(null);
         AppClock.Pin(null);
         try
         {
@@ -48,5 +53,27 @@ internal sealed class TestData : IDisposable
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
         }
+    }
+}
+
+/// <summary>Where the sources are, for the tests that read them: the folder of MatBiz.slnx above the test run.</summary>
+internal static class Repository
+{
+    public static string Root { get; } = Find();
+
+    /// <summary>A file of the repository with LF line ends, whatever git made of them.</summary>
+    public static string Read(params string[] path) => File.ReadAllText(Path.Combine([Root, .. path])).Replace("\r\n", "\n", StringComparison.Ordinal);
+
+    private static string Find()
+    {
+        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+        {
+            if (File.Exists(Path.Combine(folder.FullName, "MatBiz.slnx")))
+            {
+                return folder.FullName;
+            }
+        }
+
+        throw new DirectoryNotFoundException("MatBiz.slnx was not found above " + AppContext.BaseDirectory);
     }
 }
