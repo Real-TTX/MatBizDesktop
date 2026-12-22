@@ -1,0 +1,303 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Styling;
+using Avalonia.VisualTree;
+using MatBiz.Core.Business;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
+using MatBiz.Dialogs;
+using MatBiz.Pages;
+
+namespace MatBiz.UiTests;
+
+/// <summary>The main window as a person uses it: the first start, the menu, the settings, the tray option, About, the setup – and the rules of the sources.</summary>
+public sealed class WindowTests : IDisposable
+{
+    private readonly TestData _data = new();
+
+    public void Dispose() => _data.Dispose();
+
+    [AvaloniaFact]
+    public async Task The_first_start_says_that_no_server_is_connected()
+    {
+        var window = await TestData.WindowAsync();
+        Assert.IsType<StartPage>(window.CurrentPage);
+        Assert.True(Shows(window, "Noch kein Server verbunden."));
+        Assert.Equal(["Start", "Einstellungen"], window.Menu.Items.Append(window.Menu.Settings!).Select(item => item.Label));
+        Assert.Equal("Start", window.Menu.Current?.Label);
+        Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_window_says_MatBiz_and_Desktop_only_under_About()
+    {
+        AppInfo.Pin("0.1.0", "nightly", buildNumber: 1);
+        var window = await TestData.WindowAsync();
+        Assert.Equal("MatBiz", window.Title);
+        Assert.Equal("MatBiz", window.Menu.AppName);
+        Assert.Equal("Version 0.1.0 · nightly", window.Menu.VersionText);
+        Assert.True(TitleBarTests.WordMark(window)!.IsEffectivelyVisible);
+        foreach (var show in new Action[] { window.ShowStart, () => window.ShowSettings(), () => window.ShowSettings(SettingsPage.UpdatesTab), () => window.ShowSettings(SettingsPage.AdvancedTab) })
+        {
+            show();
+            await TestData.SettleAsync();
+            Assert.DoesNotContain(TextsOf(window), text => text.Contains("Desktop", StringComparison.Ordinal));
+        }
+
+        window.ShowAbout();
+        await TestData.SettleAsync();
+        var system = OperatingSystem.IsMacOS() ? "macOS" : "Windows";
+        Assert.Contains($"MatBiz Desktop 0.1.0 · {system}", TextsOf(window));
+        Assert.Contains(TextsOf(window), text => text.EndsWith("für Windows und macOS", StringComparison.Ordinal));
+        Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_menu_and_the_keys_lead_to_every_page_and_back()
+    {
+        var window = await TestData.WindowAsync();
+        Click(window.Menu.Settings!);
+        await TestData.SettleAsync();
+        Assert.IsType<SettingsPage>(window.CurrentPage);
+        Assert.Same(window.Menu.Settings, window.Menu.Current);
+
+        window.ShowAbout();
+        await TestData.SettleAsync();
+        Assert.Null(window.Menu.Current);
+        Press(window, Key.Escape);
+        await TestData.SettleAsync();
+        Assert.IsType<SettingsPage>(window.CurrentPage);
+        Press(window, Key.Escape);
+        await TestData.SettleAsync();
+        Assert.IsType<StartPage>(window.CurrentPage);
+
+        Press(window, Key.OemComma, Ui.CommandKey.Modifier);
+        await TestData.SettleAsync();
+        Assert.IsType<SettingsPage>(window.CurrentPage);
+        Press(window, Key.D1, Ui.CommandKey.Modifier);
+        await TestData.SettleAsync();
+        Assert.IsType<StartPage>(window.CurrentPage);
+        Press(window, Key.B, Ui.CommandKey.Modifier);
+        await TestData.SettleAsync();
+        Assert.True(window.IsSidebarCollapsed);
+        Assert.True(SettingsService.Get().IsSidebarCollapsed);
+        Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Anwendung_ins_Tray_minimieren_turned_off_takes_the_tray_icon_away_and_closing_ends_MatBiz()
+    {
+        var icon = new Avalonia.Controls.TrayIcon();
+        Avalonia.Controls.TrayIcon.SetIcons(Avalonia.Application.Current!, [icon]);
+        var window = await TestData.WindowAsync();
+        var exits = 0;
+        window.ExitRequested += (_, _) => exits++;
+        try
+        {
+            // off by default (an ordinary program): no icon, the X ends MatBiz instead of hiding into a tray that is not there
+            Assert.False(SettingsService.Get().MinimizeToTray);
+            TrayBehavior.ApplyTrayIcon();
+            Assert.False(icon.IsVisible);
+            window.ShowSettings();
+            await TestData.SettleAsync();
+            var page = window.SettingsPage;
+            Assert.False(page.TraySwitch.IsChecked);
+            Assert.Contains("Schließen beendet MatBiz", page.TrayRow.Description);
+            window.Close();
+            await TestData.SettleAsync();
+            Assert.Equal(1, exits);
+            Assert.True(window.IsVisible);
+
+            // turned on in Einstellungen › Allgemein: the icon is there, the X only hides
+            page.TraySwitch.IsChecked = true;
+            await TestData.SettleAsync();
+            Assert.True(SettingsService.Get().MinimizeToTray);
+            TrayBehavior.ApplyTrayIcon();
+            Assert.True(icon.IsVisible);
+            window.CloseToTrayOrExit();
+            await TestData.SettleAsync();
+            Assert.False(window.IsVisible);
+            Assert.Equal(1, exits);
+
+            // off again: the icon goes, the X ends MatBiz
+            window.ShowFromTray();
+            await TestData.SettleAsync();
+            page.TraySwitch.IsChecked = false;
+            await TestData.SettleAsync();
+            Assert.False(SettingsService.Get().MinimizeToTray);
+            TrayBehavior.ApplyTrayIcon();
+            Assert.False(icon.IsVisible);
+            window.Close();
+            await TestData.SettleAsync();
+            Assert.Equal(2, exits);
+            Assert.True(window.IsVisible);
+        }
+        finally
+        {
+            Avalonia.Controls.TrayIcon.SetIcons(Avalonia.Application.Current!, []);
+            icon.Dispose();
+        }
+
+        Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Resetting_the_settings_asks_first_and_keeps_the_window()
+    {
+        SettingsService.Update(settings => settings with { Theme = ThemeChoice.Dark, MinimizeToTray = true });
+        SettingsService.Remember(settings => settings with { IsSidebarCollapsed = true });
+        var window = await TestData.WindowAsync();
+        window.ShowSettings(SettingsPage.AdvancedTab);
+        await TestData.SettleAsync();
+
+        Click(window.SettingsPage.ResetButton);
+        await TestData.SettleAsync();
+        ConfirmDialog.Current!.Answer(false);
+        await TestData.SettleAsync();
+        Assert.Equal(ThemeChoice.Dark, SettingsService.Get().Theme);
+
+        Click(window.SettingsPage.ResetButton);
+        await TestData.SettleAsync();
+        ConfirmDialog.Current!.Answer(true);
+        await TestData.SettleAsync();
+        Assert.Equal((ThemeChoice.System, false, true), (SettingsService.Get().Theme, SettingsService.Get().MinimizeToTray, SettingsService.Get().IsSidebarCollapsed));
+        Assert.True(Shows(window, "Die Einstellungen sind zurückgesetzt."));
+        Close(window);
+    }
+
+    [Fact]
+    public void The_setup_assistant_asks_what_installer_json_offers_with_its_defaults()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var options = Setup.MatBizSetup.Options().ToDictionary(option => option.Key, option => option.IsOn);
+        Assert.Equal(new Dictionary<string, bool> { ["autostart"] = false, ["tray"] = false, ["shortcut"] = true, ["updates"] = true }, options);
+        Assert.Equal(new InstallChoices(true, false, true, MinimizeToTray: false), Setup.MatBizSetup.Choices(options));
+    }
+
+    [AvaloniaFact]
+    public async Task Every_page_opens_in_light_and_dark()
+    {
+        var window = await TestData.WindowAsync();
+        foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
+        {
+            Avalonia.Application.Current!.RequestedThemeVariant = theme;
+            window.ShowStart();
+            await TestData.SettleAsync();
+            foreach (var tab in new[] { SettingsPage.GeneralTab, SettingsPage.UpdatesTab, SettingsPage.AdvancedTab })
+            {
+                window.ShowSettings(tab);
+                await TestData.SettleAsync(2);
+                Assert.NotNull(window.CaptureRenderedFrame());
+            }
+
+            window.ShowAbout();
+            await TestData.SettleAsync();
+            Assert.NotNull(window.CaptureRenderedFrame());
+        }
+
+        Avalonia.Application.Current!.RequestedThemeVariant = ThemeVariant.Default;
+        Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Every_page_fits_into_the_smallest_window()
+    {
+        var window = await TestData.WindowAsync();
+        (window.Width, window.Height) = (window.MinWidth, window.MinHeight);
+        foreach (var (name, show) in new (string, Action)[]
+                 {
+                     ("start", window.ShowStart), ("general", () => window.ShowSettings(SettingsPage.GeneralTab)), ("updates", () => window.ShowSettings(SettingsPage.UpdatesTab)),
+                     ("advanced", () => window.ShowSettings(SettingsPage.AdvancedTab)), ("about", window.ShowAbout),
+                 })
+        {
+            show();
+            await TestData.SettleAsync();
+            Assert.Equal(960, window.Bounds.Width);
+            var cut = window.GetVisualDescendants().OfType<Control>()
+                .Where(control => control is (TextBlock or Button or ComboBox or ToggleSwitch) && control.IsEffectivelyVisible)
+                .Where(control => control.TranslatePoint(new Point(control.Bounds.Width, 0), window) is { } right && right.X > window.Bounds.Width)
+                .Select(control => $"{name}: {control.GetType().Name} {(control as TextBlock)?.Text}");
+            Assert.Empty(cut);
+            TestData.Keep(window, $"small-{name}");
+        }
+
+        Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_version_at_the_foot_of_the_menu_opens_about()
+    {
+        var window = await TestData.WindowAsync();
+        Click(window.VersionButton);
+        await TestData.SettleAsync();
+        Assert.IsType<AboutPage>(window.CurrentPage);
+        Close(window);
+    }
+
+    [Fact]
+    public void No_window_writes_a_colour_of_its_own()
+    {
+        var sources = Directory.EnumerateFiles(Path.Combine(Repository.Root, "src", "MatBiz"), "*.*", SearchOption.AllDirectories)
+            .Where(file => Path.GetExtension(file) is ".cs" or ".axaml")
+            .Where(file => !Path.GetRelativePath(Repository.Root, file).Split(Path.DirectorySeparatorChar).Any(folder => folder is "MatDesktop" or "obj" or "bin"));
+        var offenders = sources.Where(file => Regex.IsMatch(File.ReadAllText(file), "(Color\\.Parse|Color\\.FromRgb|SolidColorBrush\\(|Brushes\\.|\"#[0-9A-Fa-f]{6}\")")).Select(Path.GetFileName).ToList();
+        Assert.Equal(["App.axaml.cs"], offenders);
+
+        // the accent stands once: in the call that installs the theme
+        var app = File.ReadAllText(Path.Combine(Repository.Root, "src", "MatBiz", "App.axaml.cs"));
+        Assert.Single(Regex.Matches(app, "#17b0a7", RegexOptions.IgnoreCase));
+        Assert.Contains("MatTheme.Install(this, new MatThemeOptions(\"#17b0a7\"", app);
+    }
+
+    [Fact]
+    public void The_matdesktop_copy_is_unchanged()
+    {
+        // MatDesktop is copied from MatDesign (tools/matdesktop-copy.js) and never edited here: every file has the hash its manifest names, and there is no other.
+        var folder = Path.Combine(Repository.Root, "src", "MatBiz", "MatDesktop");
+        var lines = File.ReadAllLines(Path.Combine(folder, "matdesktop.version"));
+        Assert.StartsWith("MatDesktop ", lines[0]);
+        var listed = new List<string>();
+        foreach (var line in lines.Skip(1).Where(line => line.Length > 0))
+        {
+            var (hash, file) = (line[..64], line[66..]);
+            listed.Add(file);
+            var text = File.ReadAllText(Path.Combine(folder, file)).Replace("\r\n", "\n", StringComparison.Ordinal);
+            Assert.True(hash == Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text))), $"MatDesktop/{file} was changed: copy it again from MatDesign instead of editing it");
+        }
+
+        var present = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Select(file => Path.GetRelativePath(folder, file).Replace('\\', '/')).Where(file => file != "matdesktop.version");
+        Assert.Equal(listed.Order(StringComparer.Ordinal), present.Order(StringComparer.Ordinal));
+    }
+
+    internal static void Click(Control control) => control.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    private static void Press(Control target, Key key, KeyModifiers modifiers = KeyModifiers.None) =>
+        target.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = modifiers, Source = target });
+
+    /// <summary>The texts a person sees in the window now.</summary>
+    private static List<string> TextsOf(Control root) => root.GetVisualDescendants().OfType<TextBlock>().Where(block => block.IsEffectivelyVisible)
+        .Select(block => block.Text ?? string.Concat(block.Inlines?.OfType<Avalonia.Controls.Documents.Run>().Select(run => run.Text) ?? [])).ToList();
+
+    private static bool Shows(Control root, string text) => TextsOf(root).Contains(text);
+
+    /// <summary>Closes the window – and nothing a handler threw on the dispatcher went unseen meanwhile.</summary>
+    internal static void Close(MainWindow window)
+    {
+        window.IsExiting = true;
+        window.Close();
+        var errors = TestApp.LateErrors.ToList();
+        TestApp.LateErrors.Clear();
+        Assert.Empty(errors.Select(error => error.ToString()));
+    }
+}

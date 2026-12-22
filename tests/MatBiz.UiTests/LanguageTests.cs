@@ -1,0 +1,112 @@
+using System.Text.RegularExpressions;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Headless.XUnit;
+using Avalonia.LogicalTree;
+using Avalonia.VisualTree;
+using MatDesktop;
+using MatBiz.Pages;
+
+namespace MatBiz.UiTests;
+
+/// <summary>The tests that switch the language of the process run alone: every other test reads the German texts.</summary>
+[CollectionDefinition(nameof(LanguageCollection), DisableParallelization = true)]
+public sealed class LanguageCollection;
+
+/// <summary>
+/// MatBiz in English (MatDesign docs/LANGUAGES.md, section 6): every page and tab shows no German text: no ä, ö, ü or ß and none of the German words of
+/// <see cref="GermanWord"/>. The texts read are what a person reads or hears: text blocks, contents and headers, watermarks, tooltips, names for a screen reader, and the
+/// titles, descriptions, labels and hints of MatDesktop's rows and fields.
+/// </summary>
+[Collection(nameof(LanguageCollection))]
+public sealed partial class LanguageTests : IDisposable
+{
+    /// <summary>German on purpose: the name of a language in itself.</summary>
+    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { "Deutsch" };
+
+    private readonly TestData _data;
+
+    public LanguageTests()
+    {
+        App.ApplyLanguage("en");
+        _data = new TestData();
+    }
+
+    public void Dispose()
+    {
+        App.ApplyLanguage("de");
+        _data.Dispose();
+    }
+
+    [GeneratedRegex(@"[äöüÄÖÜß]|\b(?:und|oder|nicht|noch|kein|keine|keinen|mit|ohne|für|bei|auf|von|vom|zum|zur|der|die|das|den|dem|des|ist|sind|wird|werden|alle|Einstellungen|Speichern|Abbrechen|Ordner|Datei|Dateien|Neu|Strg|Uhr|Anmelden|Trennen|Verbindungen?)\b")]
+    private static partial Regex GermanWord();
+
+    [AvaloniaFact]
+    public async Task Every_page_speaks_english()
+    {
+        Assert.False(MatLanguage.IsGerman);
+        var found = new SortedSet<string>(StringComparer.Ordinal);
+        var window = await TestData.WindowAsync();
+
+        async Task Look(string where)
+        {
+            await TestData.SettleAsync(4);
+            foreach (var text in TextsOf(window).Where(text => !Allowed.Contains(text) && GermanWord().IsMatch(text)))
+            {
+                found.Add($"{where}: {text}");
+            }
+        }
+
+        await Look("Start");
+        foreach (var tab in new[] { SettingsPage.GeneralTab, SettingsPage.UpdatesTab, SettingsPage.AdvancedTab })
+        {
+            window.ShowSettings(tab);
+            await Look($"Settings, {tab}");
+        }
+
+        window.ShowAbout();
+        await Look("About");
+        WindowTests.Close(window);
+        Assert.True(found.Count == 0, "German texts in the English program:\n" + string.Join("\n", found));
+    }
+
+    /// <summary>What a person reads or hears in a window, as it is drawn now.</summary>
+    private static IEnumerable<string> TextsOf(Window window) => window.GetVisualDescendants().OfType<Control>()
+        .Concat(window.GetLogicalDescendants().OfType<Control>())
+        .Where(control => control.IsEffectivelyVisible)
+        .Distinct()
+        .SelectMany(TextsOf)
+        .Where(text => !string.IsNullOrWhiteSpace(text))
+        .Select(text => text!.Trim());
+
+    private static IEnumerable<string?> TextsOf(Control control)
+    {
+        yield return AutomationProperties.GetName(control);
+        yield return ToolTip.GetTip(control) as string;
+        switch (control)
+        {
+            case TextBlock block:
+                yield return block.Text;
+                break;
+            case TextBox box:
+                yield return box.Watermark;
+                break;
+            case MatSettingRow row:
+                yield return row.Title;
+                yield return row.Description;
+                break;
+            case MatFormField field:
+                yield return field.Label;
+                yield return field.Hint;
+                break;
+            case HeaderedContentControl headered:
+                yield return headered.Header as string;
+                yield return headered.Content as string;
+                break;
+            case ContentControl content:
+                yield return content.Content as string;
+                break;
+        }
+    }
+}

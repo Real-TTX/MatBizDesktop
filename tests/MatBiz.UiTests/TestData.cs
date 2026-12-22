@@ -1,0 +1,120 @@
+using System.Runtime.CompilerServices;
+using Avalonia;
+using Avalonia.Headless;
+using Avalonia.Threading;
+using MatBiz.Core.Business;
+using MatBiz.Core.Infrastructure;
+
+[assembly: CollectionBehavior(DisableTestParallelization = true)]
+[assembly: AvaloniaTestApplication(typeof(MatBiz.UiTests.TestApp))]
+
+namespace MatBiz.UiTests;
+
+public static class TestApp
+{
+    /// <summary>What late work of a test threw on the dispatcher (it never takes the next test with it).</summary>
+    public static List<Exception> LateErrors { get; } = [];
+
+    // A dispatcher whose test ended must not stay the context of the thread (the next test would wait for it for ever), and an exception of late work is
+    // taken, not thrown into the next test.
+    public static AppBuilder BuildAvaloniaApp() => Program.BuildHeadlessApp()
+        .AfterPlatformServicesSetup(_ => SynchronizationContext.SetSynchronizationContext(null))
+        .AfterSetup(_ => Dispatcher.UIThread.UnhandledException += (_, e) =>
+        {
+            LateErrors.Add(e.Exception);
+            e.Handled = true;
+        });
+}
+
+/// <summary>A UI test's own world: a temporary data folder, the token store in memory, no policies, the autostart in memory, nothing opened outside.</summary>
+internal sealed class TestData : IDisposable
+{
+    public TestData()
+    {
+        Folder = Path.Combine(Path.GetTempPath(), "matbiz-uitests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Folder);
+        Database.Close();
+        AppPaths.UseDirectoryForTests(Path.Combine(Folder, "data"));
+        SettingsStore.Reset();
+        TokenStore.UseMemoryForTests(true);
+        AccessPolicy.UsePolicyReaderForTests(_ => false);
+        AutostartService.UseInMemoryEntry(false);
+        AppClock.Pin(null);
+        Ui.OpenExternalForTests = Opened.Add;
+    }
+
+    public string Folder { get; }
+
+    public List<string> Opened { get; } = [];
+
+    /// <summary>Before the first test (the app reads its settings when it starts), between two and after the last one: never the data folder of the person at this computer.</summary>
+    [ModuleInitializer]
+    internal static void KeepOffTheRealData() => AppPaths.UseDirectoryForTests(Path.Combine(Path.GetTempPath(), "matbiz-uitests", "between"));
+
+    public static async Task<MainWindow> WindowAsync()
+    {
+        var window = new MainWindow { Width = 1320, Height = 860 };
+        window.Show();
+        await SettleAsync();
+        return window;
+    }
+
+    public static async Task SettleAsync(int rounds = 8)
+    {
+        for (var round = 0; round < rounds; round++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            await Task.Delay(20);
+        }
+    }
+
+    /// <summary>Keeps a picture of the window for a person to look at (MATBIZ_SCREENSHOTS=&lt;folder&gt;; nothing without it).</summary>
+    public static void Keep(MainWindow window, string name)
+    {
+        if (Environment.GetEnvironmentVariable("MATBIZ_SCREENSHOTS") is { Length: > 0 } folder)
+        {
+            Directory.CreateDirectory(folder);
+            window.CaptureRenderedFrame()?.Save(Path.Combine(folder, name + ".png"));
+        }
+    }
+
+    public void Dispose()
+    {
+        Ui.OpenExternalForTests = null;
+        Database.Close();
+        AccessPolicy.UsePolicyReaderForTests(null);
+        AutostartService.UseInMemoryEntry(null);
+        TokenStore.UseMemoryForTests(false);
+        SettingsStore.Reset();
+        KeepOffTheRealData();
+        AppInfo.Pin(null);
+        AppClock.Pin(null);
+        try
+        {
+            Directory.Delete(Folder, recursive: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+}
+
+/// <summary>Where the sources are, for the tests that read them: the folder of MatBiz.slnx above the test run.</summary>
+internal static class Repository
+{
+    public static string Root { get; } = Find();
+
+    private static string Find()
+    {
+        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+        {
+            if (File.Exists(Path.Combine(folder.FullName, "MatBiz.slnx")))
+            {
+                return folder.FullName;
+            }
+        }
+
+        throw new DirectoryNotFoundException("MatBiz.slnx was not found above " + AppContext.BaseDirectory);
+    }
+}
