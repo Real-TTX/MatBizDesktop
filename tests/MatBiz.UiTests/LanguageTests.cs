@@ -6,6 +6,8 @@ using Avalonia.Headless.XUnit;
 using Avalonia.LogicalTree;
 using Avalonia.VisualTree;
 using MatDesktop;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Dialogs;
 using MatBiz.Pages;
 
 namespace MatBiz.UiTests;
@@ -16,7 +18,7 @@ public sealed class LanguageCollection;
 
 /// <summary>
 /// MatBiz in English (MatDesign docs/LANGUAGES.md, section 6): every page and tab shows no German text: no ä, ö, ü or ß and none of the German words of
-/// <see cref="GermanWord"/>. The texts read are what a person reads or hears: text blocks, contents and headers, watermarks, tooltips, names for a screen reader, and the
+/// <see cref="GermanWord"/>; the dialog after a crash or a hang and its report as well. The texts read are what a person reads or hears: text blocks, contents and headers, watermarks, tooltips, names for a screen reader, and the
 /// titles, descriptions, labels and hints of MatDesktop's rows and fields.
 /// </summary>
 [Collection(nameof(LanguageCollection))]
@@ -39,7 +41,7 @@ public sealed partial class LanguageTests : IDisposable
         _data.Dispose();
     }
 
-    [GeneratedRegex(@"[äöüÄÖÜß]|\b(?:und|oder|nicht|noch|kein|keine|keinen|mit|ohne|für|bei|auf|von|vom|zum|zur|der|die|das|den|dem|des|ist|sind|wird|werden|alle|Einstellungen|Speichern|Abbrechen|Ordner|Datei|Dateien|Neu|Strg|Uhr|Anmelden|Trennen|Verbindungen?)\b")]
+    [GeneratedRegex(@"[äöüÄÖÜß]|\b(?:und|oder|nicht|noch|kein|keine|keinen|mit|ohne|für|bei|auf|von|vom|zum|zur|der|die|das|den|dem|des|ist|sind|wird|werden|alle|wurde|Zeit|Sekunden|Danach|Einstellungen|Speichern|Abbrechen|Ordner|Datei|Dateien|Neu|Strg|Uhr|Anmelden|Trennen|Verbindungen?)\b")]
     private static partial Regex GermanWord();
 
     [AvaloniaFact]
@@ -49,10 +51,10 @@ public sealed partial class LanguageTests : IDisposable
         var found = new SortedSet<string>(StringComparer.Ordinal);
         var window = await TestData.WindowAsync();
 
-        async Task Look(string where)
+        async Task Look(string where, Window? at = null)
         {
             await TestData.SettleAsync(4);
-            foreach (var text in TextsOf(window).Where(text => !Allowed.Contains(text) && GermanWord().IsMatch(text)))
+            foreach (var text in TextsOf(at ?? window).Where(text => !Allowed.Contains(text) && GermanWord().IsMatch(text)))
             {
                 found.Add($"{where}: {text}");
             }
@@ -67,6 +69,15 @@ public sealed partial class LanguageTests : IDisposable
 
         window.ShowAbout();
         await Look("About");
+
+        // MatBiz hung last time: the dialog shows the whole report
+        var report = ProblemReports.WriteHang(TimeSpan.FromSeconds(9), withDump: false)!;
+        ProblemReports.AppendRecovery(report, TimeSpan.FromSeconds(12));
+        var dialog = ProblemReportDialog.ShowUnseen()!;
+        await TestData.SettleAsync(4);
+        Assert.Contains(TextsOf(dialog), text => text.Contains("MatBiz did not respond for 9 seconds.", StringComparison.Ordinal));
+        await Look("Problem report", dialog);
+        dialog.Close();
         WindowTests.Close(window);
         Assert.True(found.Count == 0, "German texts in the English program:\n" + string.Join("\n", found));
     }
@@ -91,6 +102,7 @@ public sealed partial class LanguageTests : IDisposable
                 break;
             case TextBox box:
                 yield return box.Watermark;
+                yield return box.IsReadOnly ? box.Text : null; // a text of the program, not of the person
                 break;
             case MatSettingRow row:
                 yield return row.Title;

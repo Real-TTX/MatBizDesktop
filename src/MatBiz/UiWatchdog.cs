@@ -71,7 +71,7 @@ internal static class UiWatchdog
                 Log.Info($"The UI thread answers again after {lasted.TotalSeconds:0} s");
                 if (openReport is not null)
                 {
-                    ProblemReports.Append(openReport, $"{Environment.NewLine}Danach reagierte MatBiz wieder (nach insgesamt {lasted.TotalSeconds:0} Sekunden).");
+                    ProblemReports.AppendRecovery(openReport, lasted);
                 }
 
                 hangStarted = 0;
