@@ -1,0 +1,43 @@
+<p align="center"><img src="branding/png/matbiz-256.png" alt="MatBiz" width="128"></p>
+
+# MatBiz für Windows und macOS
+
+Der Desktop-Client von **[MatBiz](https://github.com/Real-TTX/MatBiz)**, dem modularen ERP. Der Server und die Web-App liegen im
+Haupt-Repo [Real-TTX/MatBiz](https://github.com/Real-TTX/MatBiz); hier liegt nur das Programm für den Computer.
+
+![Startseite](docs/images/main-start-light.png)
+
+## Stand
+
+Das Programm ist im Aufbau. Es startet, installiert und aktualisiert sich selbst; Daten zeigt es noch nicht. Als Nächstes kommt die
+Verbindung zum MatBiz-Server.
+
+| | |
+|---|---|
+| ![Einstellungen](docs/images/settings-general-light.png) | ![Updates](docs/images/settings-updates-dark.png) |
+| ![Über MatBiz](docs/images/about-light.png) | ![Setup](docs/images/setup-options-light.png) |
+
+## Installieren
+
+Es gibt noch kein Release. Sobald es eins gibt, liegt es unter [Releases](https://github.com/Real-TTX/MatBizDesktop/releases):
+
+- **Windows**: `MatBizSetup.exe` starten. Das Programm ist sein eigenes Setup, pro Benutzer, ohne Administratorrechte.
+- **macOS** (ab 13): `MatBiz-macOS-arm64.dmg` (Apple Silicon) oder `-x64.dmg` (Intel) öffnen und MatBiz in „Programme“ ziehen.
+
+Beide Pakete sind nicht von Microsoft oder Apple beglaubigt, der erste Start fragt deshalb nach.
+
+Kanäle: **Release** (`main`, `0.1.<Build>-<Datum>`) und **Nightly** (`dev`, `nightly-<Build>-<Datum>`); lokale Builds heißen `local-<Datum>`.
+
+## Entwickeln
+
+```powershell
+dotnet build MatBiz.slnx
+dotnet test MatBiz.slnx
+dotnet run --project src/MatBiz
+dotnet run --project src/MatBiz -- --snapshot docs/images     # alle Fenster als Bilder (hell, dunkel)
+```
+
+.NET 10, Avalonia 11.3 mit MatDesktop, SQLite. Die Pakete `MatBiz.Domain` und `MatBiz.Contracts` kommen aus GitHub Packages; dafür braucht
+`NUGET_AUTH_TOKEN` ein Token mit `read:packages`. Hinweise zum Code: [CLAUDE.md](CLAUDE.md).
+
+© Matthias Schmoldt
