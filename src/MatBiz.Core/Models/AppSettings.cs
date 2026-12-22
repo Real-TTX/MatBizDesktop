@@ -1,0 +1,43 @@
+namespace MatBiz.Core.Models;
+
+public enum ThemeChoice
+{
+    System = 0,
+    Light = 1,
+    Dark = 2,
+}
+
+/// <summary>The settings of this computer (settings.json). Only <see cref="Business.SettingsService"/> writes them.</summary>
+public sealed record AppSettings
+{
+    public ThemeChoice Theme { get; init; } = ThemeChoice.System;
+
+    /// <summary>The language of the program: <c>de</c>, <c>en</c> or null (the system decides). It takes effect at the next start (MatDesktop's MatLanguage).</summary>
+    public string? Language { get; init; }
+
+    /// <summary>
+    /// "Anwendung ins Tray minimieren" (installer.json, Einstellungen › Allgemein): on, the icon in the tray (macOS: the menu bar, in the Dock
+    /// only while the window is open) and closing the window only hides it; off, no tray icon, closing the window ends MatBiz and a start
+    /// in the background shows the window. Off by default: MatBiz is an ordinary program.
+    /// </summary>
+    public bool MinimizeToTray { get; init; }
+
+    // ---- Updates ----
+
+    public bool CheckForUpdates { get; init; } = true;
+
+    /// <summary>Full auto update: install new versions without asking (on by default, the setup offers it).</summary>
+    public bool InstallUpdatesAutomatically { get; init; } = true;
+
+    // ---- Remembered by the app ----
+
+    /// <summary>Size of the main window (device-independent pixels).</summary>
+    public double WindowWidth { get; init; } = 1320;
+
+    public double WindowHeight { get; init; } = 860;
+
+    /// <summary>The menu at the left of the main window is folded to its icons.</summary>
+    public bool IsSidebarCollapsed { get; init; }
+
+    public bool FirstStartDone { get; init; }
+}

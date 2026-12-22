@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Models, business layer (static classes), infrastructure and the native parts of the desktop client for Windows and macOS. No UI.
+    Windows-only code is guarded by OperatingSystem.IsWindows() or [SupportedOSPlatform("windows")].
+  -->
+  <PropertyGroup>
+    <TargetFramework>$(DesktopTargetFramework)</TargetFramework>
+    <RootNamespace>MatBiz.Core</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <SupportedOSPlatformVersion Condition="'$(OS)' == 'Windows_NT'">10.0.17763.0</SupportedOSPlatformVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- the texts that reach a person, German first: T("Speichern", "Save") (MatDesign docs/LANGUAGES.md) -->
+    <Using Include="MatBiz.Core.Infrastructure.CoreLanguage" Static="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MatBiz.Tests" />
+    <InternalsVisibleTo Include="MatBiz" />
+    <InternalsVisibleTo Include="MatBiz.UiTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- What the setup offers (SETUP-08): read by InstallerOptions, published in the update manifest by CI -->
+    <EmbeddedResource Include="installer.json" LogicalName="installer.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- the server's own packages (Real-TTX/MatBiz): the arithmetic of the documents, the DTOs and the client of the app API (nuget.config) -->
+    <PackageReference Include="MatBiz.Domain" Version="$(MatBizDomainVersion)" />
+    <PackageReference Include="MatBiz.Contracts" Version="$(MatBizContractsVersion)" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
+  </ItemGroup>
+
+</Project>
