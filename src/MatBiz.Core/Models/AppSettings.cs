@@ -40,4 +40,10 @@ public sealed record AppSettings
     public bool IsSidebarCollapsed { get; init; }
 
     public bool FirstStartDone { get; init; }
+
+    /// <summary>
+    /// The build an update was last started for. MatBiz still being older than it means that the installation failed: this build is not installed
+    /// automatically again (UpdateService.MayInstallAutomatically), else MatBiz would end and start over and over.
+    /// </summary>
+    public int AttemptedUpdateBuild { get; init; }
 }

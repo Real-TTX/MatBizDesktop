@@ -145,7 +145,7 @@ public partial class App : Application
         UpdateCoordinator.Checked += (_, result) =>
         {
             _trayIcon?.SetUpdateAvailable(result.IsUpdateAvailable);
-            if (result is { IsUpdateAvailable: true, Manifest: { } manifest } && !SettingsService.Get().InstallUpdatesAutomatically)
+            if (result is { IsUpdateAvailable: true, Manifest: { } manifest } && !UpdateCoordinator.InstallsWithoutAsking(manifest))
             {
                 _trayIcon?.ShowNotification(T("Update verfügbar", "Update available"), F("{0} {1} kann installiert werden (Einstellungen › Updates).", "{0} {1} can be installed (Settings › Updates).", AppInfo.DisplayName, manifest.Version));
             }

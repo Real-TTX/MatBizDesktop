@@ -21,6 +21,7 @@ public partial class SettingsPage : UserControl
 
     private bool _isLoading;
     private UpdateManifest? _availableUpdate;
+    private string? _updateFailure;
 
     public SettingsPage()
     {
@@ -65,11 +66,16 @@ public partial class SettingsPage : UserControl
     {
         SettingsService.Changed -= OnSettingsChanged;
         UpdateCoordinator.Checked -= OnUpdateChecked;
+        _updateFailure = null; // checks go on without this page
     }
 
     private void OnSettingsChanged(object? sender, AppSettings settings) => Ui.Post(Load);
 
-    private void OnUpdateChecked(object? sender, UpdateCheckResult result) => Ui.Post(Load);
+    private void OnUpdateChecked(object? sender, UpdateCheckResult result) => Ui.Post(() =>
+    {
+        _updateFailure = null;
+        Load();
+    });
 
     /// <summary>Shows the stored settings (again after every change).</summary>
     private void Load()
@@ -166,7 +172,15 @@ public partial class SettingsPage : UserControl
     private void ShowUpdateResult(UpdateCheckResult result)
     {
         _availableUpdate = result.Manifest;
-        InstallUpdateButton.IsVisible = result.IsUpdateAvailable;
+        // where MatBiz cannot replace itself the way is the button "Versionen auf GitHub"
+        InstallUpdateButton.IsVisible = result is { IsUpdateAvailable: true, CanInstall: true };
+        // why an installation failed stays until the next try or check: the page loads again after every changed setting
+        if (_updateFailure is not null)
+        {
+            UpdateMessage.Show(_updateFailure, InfoSeverity.Error);
+            return;
+        }
+
         UpdateMessage.Show(result.Message, result.IsUpdateAvailable ? InfoSeverity.Success : InfoSeverity.Info);
     }
 
@@ -177,17 +191,24 @@ public partial class SettingsPage : UserControl
             return;
         }
 
+        _updateFailure = null;
         InstallUpdateButton.IsEnabled = CheckUpdateButton.IsEnabled = false;
         UpdateProgress.IsVisible = true;
         try
         {
             await UpdateCoordinator.InstallAsync(_availableUpdate, new Progress<double>(value => UpdateProgress.Value = value));
         }
-        catch (Exception exception) when (exception is BusinessException or HttpRequestException or IOException)
+        catch (BusinessException exception)
         {
-            UpdateMessage.Show(F("Das Update ist fehlgeschlagen: {0}", "The update failed: {0}", exception.Message), InfoSeverity.Error);
-            InstallUpdateButton.IsEnabled = CheckUpdateButton.IsEnabled = true;
+            _updateFailure = F("Das Update ist fehlgeschlagen: {0}", "The update failed: {0}", exception.Message);
+            UpdateMessage.Show(_updateFailure, InfoSeverity.Error);
+        }
+        finally
+        {
+            InstallUpdateButton.IsEnabled = true;
+            CheckUpdateButton.IsEnabled = UpdateService.CanUpdate;
             UpdateProgress.IsVisible = false;
+            UpdateProgress.Value = 0;
         }
     }
 
@@ -223,6 +244,7 @@ public partial class SettingsPage : UserControl
                 WindowWidth = current.WindowWidth,
                 WindowHeight = current.WindowHeight,
                 IsSidebarCollapsed = current.IsSidebarCollapsed,
+                AttemptedUpdateBuild = current.AttemptedUpdateBuild,
             });
             PageMessage.Show(T("Die Einstellungen sind zurückgesetzt.", "The settings have been reset."), InfoSeverity.Success);
         });

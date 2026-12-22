@@ -177,6 +177,57 @@ public sealed class PlatformTests : IDisposable
     }
 
     [Fact]
+    public void An_app_of_the_launcher_leaves_its_updates_to_it()
+    {
+        AppInfo.Pin("0.1.5", "release", buildNumber: 5);
+        Assert.False(LauncherLink.IsManaged);
+        Assert.Equal(OperatingSystem.IsWindows(), UpdateService.CanUpdate); // macOS: the test host is no app bundle
+
+        // the file MatLauncher leaves for an app it installed: this program, and a launcher that is there
+        var launcher = Path.Combine(_data.Folder, "MatLauncher.exe");
+        File.WriteAllText(launcher, "");
+        Directory.CreateDirectory(LauncherLink.Folder);
+        File.WriteAllText(Path.Combine(LauncherLink.Folder, "matbiz.json"),
+            System.Text.Json.JsonSerializer.Serialize(new { format = LauncherLink.Format, app = "matbiz", launcher, executable = Environment.ProcessPath }));
+        LauncherLink.Forget();
+        Assert.True(LauncherLink.IsManaged);
+        Assert.Equal("matbiz", LauncherLink.AppId);
+        Assert.False(UpdateService.CanUpdate);
+
+        File.Delete(launcher);
+        LauncherLink.Forget();
+        Assert.False(LauncherLink.IsManaged, "the launcher is gone: MatBiz updates itself again");
+    }
+
+    [Fact]
+    public void A_bundle_is_replaced_only_where_this_person_may_write()
+    {
+        var bundle = Path.Combine(_data.Folder, "Applications", "MatBiz.app");
+        var folder = Path.GetDirectoryName(bundle)!;
+        Assert.True(MacAppBundle.CanReplace(bundle, _ => true));
+        Assert.False(MacAppBundle.CanReplace(bundle, path => path != folder)); // /Applications for a standard user, a disk image
+        Assert.False(MacAppBundle.CanReplace(bundle, path => path != bundle)); // an app another person installed
+        Assert.False(MacAppBundle.CanReplace(null, _ => true)); // no bundle at all
+
+        if (!OperatingSystem.IsMacOS())
+        {
+            return; // only macOS has the call that answers
+        }
+
+        Directory.CreateDirectory(bundle);
+        Assert.True(MacAppBundle.CanReplace(bundle, MacAppBundle.IsWritable));
+        File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            Assert.False(MacAppBundle.CanReplace(bundle, MacAppBundle.IsWritable));
+        }
+        finally
+        {
+            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
     public void The_mac_update_script_swaps_the_bundle_and_restarts_in_the_menu_bar()
     {
         var script = MacAppBundle.ReplacementScript(42, "/Applications/MatBiz.app", "/tmp/new/MatBiz.app", "/tmp/update.log");

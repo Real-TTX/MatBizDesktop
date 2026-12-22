@@ -206,7 +206,7 @@ public sealed class WindowTests : IDisposable
     public async Task Resetting_the_settings_asks_first_and_keeps_the_window()
     {
         SettingsService.Update(settings => settings with { Theme = ThemeChoice.Dark, MinimizeToTray = true });
-        SettingsService.Remember(settings => settings with { IsSidebarCollapsed = true });
+        SettingsService.Remember(settings => settings with { IsSidebarCollapsed = true, AttemptedUpdateBuild = 7 });
         var window = await TestData.WindowAsync();
         window.ShowSettings(SettingsPage.AdvancedTab);
         await TestData.SettleAsync();
@@ -222,6 +222,7 @@ public sealed class WindowTests : IDisposable
         ConfirmDialog.Current!.Answer(true);
         await TestData.SettleAsync();
         Assert.Equal((ThemeChoice.System, false, true), (SettingsService.Get().Theme, SettingsService.Get().MinimizeToTray, SettingsService.Get().IsSidebarCollapsed));
+        Assert.Equal(7, SettingsService.Get().AttemptedUpdateBuild); // a build that failed stays one
         Assert.True(Shows(window, "Die Einstellungen sind zurückgesetzt."));
         Close(window);
     }
