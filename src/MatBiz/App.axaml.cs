@@ -101,6 +101,7 @@ public partial class App : Application
     private void Start(string[] args)
     {
         Dispatcher.UIThread.UnhandledException += OnUnhandledException;
+        ReleaseAtExitOf(_desktop!);
         UiWatchdog.Start();
         Log.Info($"MatBiz {AppInfo.Version} starting on {UpdateService.PlatformKey} ({string.Join(' ', args)})");
 
@@ -192,6 +193,20 @@ public partial class App : Application
             return;
         }
 
+        Release();
+        _desktop?.Shutdown(0);
+    }
+
+    /// <summary>Logging off, a restart of the computer and "Beenden" in the Dock end MatBiz without <see cref="ExitApplication"/>: what it holds goes there too.</summary>
+    internal void ReleaseAtExitOf(IControlledApplicationLifetime lifetime) => lifetime.Exit += (_, _) => Release();
+
+    private void Release()
+    {
+        if (_isExiting)
+        {
+            return;
+        }
+
         _isExiting = true;
         UiWatchdog.Stop();
         Log.Info("MatBiz exiting");
@@ -204,7 +219,6 @@ public partial class App : Application
 
         Database.Close();
         _instance?.Dispose();
-        _desktop?.Shutdown(0);
     }
 
     /// <summary>

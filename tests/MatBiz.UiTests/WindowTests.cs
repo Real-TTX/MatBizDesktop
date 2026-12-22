@@ -1,13 +1,16 @@
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
@@ -146,6 +149,57 @@ public sealed class WindowTests : IDisposable
         }
 
         Close(window);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false, WindowCloseReason.ApplicationShutdown)]
+    [InlineData(true, WindowCloseReason.ApplicationShutdown)]
+    [InlineData(true, WindowCloseReason.OSShutdown)]
+    public async Task Logging_off_or_restarting_the_computer_is_never_refused(bool minimizeToTray, WindowCloseReason reason)
+    {
+        SettingsService.Update(settings => settings with { MinimizeToTray = minimizeToTray });
+        var window = await TestData.WindowAsync();
+        var (exits, closed) = (0, false);
+        window.ExitRequested += (_, _) => exits++;
+        window.Closed += (_, _) => closed = true;
+        if (minimizeToTray)
+        {
+            window.CloseToTrayOrExit(); // in the tray: hidden, but still a window of the program
+            await TestData.SettleAsync();
+            Assert.False(closed);
+        }
+
+        // what Avalonia does with every window when the system (or "Beenden" in the Dock) ends the program; one that stays open refuses it. Its own
+        // TryShutdown would end the dispatcher of the tests as well.
+        typeof(Window).GetMethod("CloseCore", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [reason, /* isProgrammatic */ false, /* ignoreCancel */ false]);
+        await TestData.SettleAsync();
+        Assert.True(closed);
+        Assert.Equal(0, exits);
+        TestApp.AssertNoLateErrors();
+    }
+
+    [AvaloniaFact]
+    public void What_MatBiz_holds_is_released_when_the_system_ends_it()
+    {
+        using var lifetime = new ClassicDesktopStyleApplicationLifetime();
+        App.Instance.ReleaseAtExitOf(lifetime);
+        Database.Open();
+        // only the event: ending this lifetime for real would end the dispatcher of the tests as well
+        var exit = (EventHandler<ControlledApplicationLifetimeExitEventArgs>)typeof(ClassicDesktopStyleApplicationLifetime)
+            .GetField(nameof(lifetime.Exit), BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(lifetime)!;
+        exit(lifetime, new ControlledApplicationLifetimeExitEventArgs(0));
+        using var free = new FileStream(AppPaths.DatabaseFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None); // Windows: only when nobody has it open
+        Assert.False(File.Exists(AppPaths.DatabaseFile + "-wal"));
+    }
+
+    [AvaloniaFact]
+    public async Task An_error_of_a_handler_fails_the_test_that_caused_it()
+    {
+        var forgetful = new TestData();
+        Dispatcher.UIThread.Post(() => throw new InvalidOperationException("thrown in a handler"));
+        await TestData.SettleAsync();
+        Assert.Contains("thrown in a handler", Assert.ThrowsAny<Exception>(forgetful.Dispose).Message);
+        Assert.Empty(TestApp.LateErrors); // and only that one
     }
 
     [AvaloniaFact]
@@ -296,8 +350,6 @@ public sealed class WindowTests : IDisposable
     {
         window.IsExiting = true;
         window.Close();
-        var errors = TestApp.LateErrors.ToList();
-        TestApp.LateErrors.Clear();
-        Assert.Empty(errors.Select(error => error.ToString()));
+        TestApp.AssertNoLateErrors();
     }
 }

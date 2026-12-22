@@ -15,6 +15,14 @@ public static class TestApp
     /// <summary>What late work of a test threw on the dispatcher (it never takes the next test with it).</summary>
     public static List<Exception> LateErrors { get; } = [];
 
+    /// <summary>Nothing a handler threw on the dispatcher went unseen.</summary>
+    public static void AssertNoLateErrors()
+    {
+        var errors = LateErrors.Select(error => error.ToString()).ToList();
+        LateErrors.Clear();
+        Assert.True(errors.Count == 0, "A handler threw on the dispatcher:\n" + string.Join("\n", errors));
+    }
+
     // A dispatcher whose test ended must not stay the context of the thread (the next test would wait for it for ever), and an exception of late work is
     // taken, not thrown into the next test.
     public static AppBuilder BuildAvaloniaApp() => Program.BuildHeadlessApp()
@@ -26,7 +34,10 @@ public static class TestApp
         });
 }
 
-/// <summary>A UI test's own world: a temporary data folder, the token store in memory, no policies, the autostart in memory, nothing opened outside.</summary>
+/// <summary>
+/// A UI test's own world: a temporary data folder, the token store in memory, no policies, the autostart in memory, no launcher, nothing opened outside. Its end fails the
+/// test when a handler threw on the dispatcher, so no test can forget to look.
+/// </summary>
 internal sealed class TestData : IDisposable
 {
     public TestData()
@@ -39,6 +50,8 @@ internal sealed class TestData : IDisposable
         TokenStore.UseMemoryForTests(true);
         AccessPolicy.UsePolicyReaderForTests(_ => false);
         AutostartService.UseInMemoryEntry(false);
+        LauncherLink.Folder = Path.Combine(Folder, "launcher");
+        LauncherLink.Forget();
         AppClock.Pin(null);
         Ui.OpenExternalForTests = Opened.Add;
     }
@@ -86,6 +99,8 @@ internal sealed class TestData : IDisposable
         AccessPolicy.UsePolicyReaderForTests(null);
         AutostartService.UseInMemoryEntry(null);
         TokenStore.UseMemoryForTests(false);
+        LauncherLink.Folder = LauncherLink.DefaultFolder();
+        LauncherLink.Forget();
         SettingsStore.Reset();
         KeepOffTheRealData();
         AppInfo.Pin(null);
@@ -97,6 +112,8 @@ internal sealed class TestData : IDisposable
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
         }
+
+        TestApp.AssertNoLateErrors();
     }
 }
 

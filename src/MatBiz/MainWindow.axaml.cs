@@ -180,7 +180,9 @@ public partial class MainWindow : MatWindow
 
     protected override void OnClosing(WindowClosingEventArgs e)
     {
-        if (!IsExiting)
+        // The system logs off or restarts, or "Beenden" in the Dock: a window that stays open would refuse that for the whole computer.
+        var programEnds = IsExiting || e.CloseReason is WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown;
+        if (!programEnds)
         {
             e.Cancel = true;
             CloseToTrayOrExit();
