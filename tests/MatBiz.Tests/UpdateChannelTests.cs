@@ -166,6 +166,8 @@ public sealed class UpdateChannelTests : IDisposable
             Assert.Equal(problem.Message, refused.Message);
         }
 
+        // the tests are no .app: without the switch macOS would stop at the question whether MatBiz may replace itself
+        using (UpdateService.UseInstallerForTests(_ => Assert.Fail("Nothing was downloaded, so nothing may start.")))
         using (UpdateService.UseHttpHandlerForTests(new Channel(Manifest(7, "0.1.7")) { TimesOut = true }))
         {
             var refused = await Assert.ThrowsAsync<BusinessException>(() => UpdateService.DownloadAndStartInstallerAsync(Manifest(7, "0.1.7")));
