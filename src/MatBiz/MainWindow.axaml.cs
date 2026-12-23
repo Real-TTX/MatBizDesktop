@@ -10,15 +10,19 @@ using MatBiz.Pages;
 namespace MatBiz;
 
 /// <summary>
-/// The main window: the start page, the settings and About in one window. Closing it ends MatBiz, or only hides it while "Anwendung ins Tray minimieren" is on.
+/// The main window: the start page, the connections, the settings and About in one window. Closing it ends MatBiz, or only hides it while "Anwendung ins Tray minimieren" is on.
 /// Keys: Ctrl/Cmd+1 the start page, +, the settings, +B fold the menu, Esc back.
 /// </summary>
 public partial class MainWindow : MatWindow
 {
+    private const string StartKey = "start";
+    private const string ConnectionsKey = "connections";
+    private const string SettingsKey = "settings";
+
     private readonly StartPage _start = new();
+    private readonly Lazy<ConnectionsPage> _connections = new(() => new ConnectionsPage());
     private readonly Lazy<SettingsPage> _settings = new(() => new SettingsPage());
     private readonly Lazy<AboutPage> _about = new(() => new AboutPage());
-    private readonly MatNavItem _startItem = new("home", T("Start", "Home"), $"{Ui.CommandKey.Name}+1");
     private readonly Avalonia.Threading.DispatcherTimer _sizeTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private Control? _previous;
 
@@ -37,14 +41,20 @@ public partial class MainWindow : MatWindow
             CloseToTrayOrExit();
         };
 
-        Sidebar.Items.Add(_startItem);
-        Sidebar.Settings = new MatNavItem("settings", T("Einstellungen", "Settings"), $"{Ui.CommandKey.Name}+,");
+        Sidebar.Model = new MatNavModel([new MatNavSection(null, [new MatNavEntry(StartKey, "home", T("Start", "Home"), $"{Ui.CommandKey.Name}+1")])])
+        {
+            Bottom =
+            [
+                new MatNavEntry(ConnectionsKey, "plug", T("Verbindungen", "Connections")),
+                new MatNavEntry(SettingsKey, "settings", T("Einstellungen", "Settings"), $"{Ui.CommandKey.Name}+,"),
+            ],
+        };
         Sidebar.Version = AppInfo.Version;
         Sidebar.Channel = AppInfo.Channel;
         Sidebar.TitleBar = TitleBar;
         Sidebar.FoldShortcut = $"{Ui.CommandKey.Name}+B";
         Sidebar.IsFolded = settings.IsSidebarCollapsed;
-        Sidebar.ItemInvoked += (_, item) => Navigate(item);
+        Sidebar.EntryInvoked += (_, key) => Navigate(key);
         Sidebar.AboutRequested += (_, _) => ShowAbout();
         Sidebar.UpdateRequested += (_, _) => ShowSettings(SettingsPage.UpdatesTab);
         Sidebar.FoldChanged += (_, folded) => SettingsService.Remember(current => current with { IsSidebarCollapsed = folded });
@@ -95,6 +105,9 @@ public partial class MainWindow : MatWindow
 
     public SettingsPage SettingsPage => _settings.Value;
 
+    /// <summary>The company in the middle of the title bar.</summary>
+    public Controls.CompanySwitch CompanySwitch => Company;
+
     public object? CurrentPage => PageHost.Content;
 
     public void ToggleSidebar() => Sidebar.IsFolded = !Sidebar.IsFolded;
@@ -117,6 +130,11 @@ public partial class MainWindow : MatWindow
 
     public void ShowStart() => ShowPage(_start);
 
+    public void ShowConnections() => ShowPage(_connections.Value);
+
+    /// <summary>The form of a connection; null connects a server.</summary>
+    public void ShowConnection(Guid? id) => ShowPage(new ConnectionForm(id));
+
     public void ShowSettings(string? tab = null)
     {
         ShowPage(_settings.Value);
@@ -135,15 +153,19 @@ public partial class MainWindow : MatWindow
         _previous = null;
     }
 
-    private void Navigate(MatNavItem item)
+    private void Navigate(string key)
     {
-        if (item == Sidebar.Settings)
+        switch (key)
         {
-            ShowSettings();
-        }
-        else
-        {
-            ShowStart();
+            case ConnectionsKey:
+                ShowConnections();
+                break;
+            case SettingsKey:
+                ShowSettings();
+                break;
+            default:
+                ShowStart();
+                break;
         }
     }
 
@@ -154,12 +176,13 @@ public partial class MainWindow : MatWindow
             _previous = current;
         }
 
-        Sidebar.Select(page switch
+        Sidebar.CurrentKey = page switch
         {
-            StartPage => _startItem,
-            Pages.SettingsPage => Sidebar.Settings,
+            StartPage => StartKey,
+            ConnectionsPage or ConnectionForm => ConnectionsKey,
+            Pages.SettingsPage => SettingsKey,
             _ => null,
-        });
+        };
         PageHost.Content = page;
     }
 

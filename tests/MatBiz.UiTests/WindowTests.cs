@@ -32,8 +32,10 @@ public sealed class WindowTests : IDisposable
     {
         var window = await TestData.WindowAsync();
         Assert.IsType<StartPage>(window.CurrentPage);
-        Assert.True(Shows(window, "Noch kein Server verbunden."));
-        Assert.Equal(["Start", "Einstellungen"], window.Menu.Items.Append(window.Menu.Settings!).Select(item => item.Label));
+        Assert.True(Shows(window, "Noch kein Server verbunden"));
+        Assert.Equal(["Start", "Verbindungen", "Einstellungen"], window.Menu.Entries.Select(item => item.Label));
+        Assert.Empty(window.Menu.Model!.Problems());
+        Assert.Equal("Server verbinden", window.CompanySwitch.Text);
         Assert.Equal("Start", window.Menu.Current?.Label);
         Close(window);
     }
@@ -47,7 +49,7 @@ public sealed class WindowTests : IDisposable
         Assert.Equal("MatBiz", window.Menu.AppName);
         Assert.Equal("Version 0.1.0 · nightly", window.Menu.VersionText);
         Assert.True(TitleBarTests.WordMark(window)!.IsEffectivelyVisible);
-        foreach (var show in new Action[] { window.ShowStart, () => window.ShowSettings(), () => window.ShowSettings(SettingsPage.UpdatesTab), () => window.ShowSettings(SettingsPage.AdvancedTab) })
+        foreach (var show in new Action[] { window.ShowStart, window.ShowConnections, () => window.ShowConnection(null), () => window.ShowSettings(), () => window.ShowSettings(SettingsPage.UpdatesTab), () => window.ShowSettings(SettingsPage.AdvancedTab) })
         {
             show();
             await TestData.SettleAsync();
@@ -66,10 +68,10 @@ public sealed class WindowTests : IDisposable
     public async Task The_menu_and_the_keys_lead_to_every_page_and_back()
     {
         var window = await TestData.WindowAsync();
-        Click(window.Menu.Settings!);
+        Click(window.Menu.Find("settings")!);
         await TestData.SettleAsync();
         Assert.IsType<SettingsPage>(window.CurrentPage);
-        Assert.Same(window.Menu.Settings, window.Menu.Current);
+        Assert.Same(window.Menu.Find("settings"), window.Menu.Current);
 
         window.ShowAbout();
         await TestData.SettleAsync();
@@ -84,6 +86,15 @@ public sealed class WindowTests : IDisposable
         Press(window, Key.OemComma, Ui.CommandKey.Modifier);
         await TestData.SettleAsync();
         Assert.IsType<SettingsPage>(window.CurrentPage);
+        Click(window.Menu.Find("connections")!);
+        await TestData.SettleAsync();
+        Assert.IsType<ConnectionsPage>(window.CurrentPage);
+        window.ShowConnection(null);
+        await TestData.SettleAsync();
+        Assert.Same(window.Menu.Find("connections"), window.Menu.Current); // the form belongs to the connections
+        Press(window, Key.Escape);
+        await TestData.SettleAsync();
+        Assert.IsType<ConnectionsPage>(window.CurrentPage);
         Press(window, Key.D1, Ui.CommandKey.Modifier);
         await TestData.SettleAsync();
         Assert.IsType<StartPage>(window.CurrentPage);
@@ -247,8 +258,17 @@ public sealed class WindowTests : IDisposable
         foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
         {
             Avalonia.Application.Current!.RequestedThemeVariant = theme;
-            window.ShowStart();
-            await TestData.SettleAsync();
+            foreach (var open in new Action[] { Session.CloseSample, Session.OpenSample })
+            {
+                open();
+                foreach (var show in new Action[] { window.ShowStart, window.ShowConnections, () => window.ShowConnection(ConnectionService.Current?.Id) })
+                {
+                    show();
+                    await TestData.SettleAsync(2);
+                    Assert.NotNull(window.CaptureRenderedFrame());
+                }
+            }
+
             foreach (var tab in new[] { SettingsPage.GeneralTab, SettingsPage.UpdatesTab, SettingsPage.AdvancedTab })
             {
                 window.ShowSettings(tab);
@@ -268,11 +288,14 @@ public sealed class WindowTests : IDisposable
     [AvaloniaFact]
     public async Task Every_page_fits_into_the_smallest_window()
     {
+        Session.OpenSample();
+        AppStore.Save(new Connection { Id = Guid.NewGuid(), ServerUrl = "https://a-server-with-a-long-name.example.com:8443", ServerName = "MatBiz", AccountName = "anna.with.a.long.name@example.com", State = ConnectionState.Lost }, "");
         var window = await TestData.WindowAsync();
         (window.Width, window.Height) = (window.MinWidth, window.MinHeight);
         foreach (var (name, show) in new (string, Action)[]
                  {
-                     ("start", window.ShowStart), ("general", () => window.ShowSettings(SettingsPage.GeneralTab)), ("updates", () => window.ShowSettings(SettingsPage.UpdatesTab)),
+                     ("start", window.ShowStart), ("connections", window.ShowConnections), ("connection", () => window.ShowConnection(SampleCompany.Connection.Id)),
+                     ("general", () => window.ShowSettings(SettingsPage.GeneralTab)), ("updates", () => window.ShowSettings(SettingsPage.UpdatesTab)),
                      ("advanced", () => window.ShowSettings(SettingsPage.AdvancedTab)), ("about", window.ShowAbout),
                  })
         {

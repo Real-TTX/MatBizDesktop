@@ -11,7 +11,7 @@ public sealed class ConfirmDialog : MatWindow
 {
     private bool _confirmed;
 
-    private ConfirmDialog(string title, string message, string confirmText, bool isDestructive, bool hasCancel)
+    private ConfirmDialog(string title, string message, string confirmText, bool isDestructive, bool hasCancel, string? icon = null, (string Text, string Address)? link = null)
     {
         Title = title;
         Message = message;
@@ -24,7 +24,7 @@ public sealed class ConfirmDialog : MatWindow
 
         var confirm = new Button
         {
-            Content = new IconLabel { Icon = isDestructive ? "trash" : "check", Text = confirmText },
+            Content = new IconLabel { Icon = icon ?? (isDestructive ? "trash" : "check"), Text = confirmText },
             IsDefault = !isDestructive,
             Theme = Ui.Theme(isDestructive ? "MatButton.Danger" : "MatButton.Primary"),
         };
@@ -42,6 +42,15 @@ public sealed class ConfirmDialog : MatWindow
             actions.Children.Add(cancel);
         }
 
+        if (link is { } page)
+        {
+            // it answers nothing: the page opens in the browser and the question stays
+            LinkButton = Ui.Button("external", page.Text);
+            LinkButton.Click += (_, _) => Ui.OpenExternal(page.Address);
+            actions.Children.Add(LinkButton);
+            Width = 520;
+        }
+
         var heading = new TextBlock { Text = title, FontSize = MatTokens.Type.FsLg, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
         var text = new SelectableTextBlock { Text = message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 22) }.Use(SelectableTextBlock.ForegroundProperty, "Mat.TextMuted");
 
@@ -57,6 +66,9 @@ public sealed class ConfirmDialog : MatWindow
     /// <summary>The question shown now (tests answer it).</summary>
     internal static ConfirmDialog? Current { get; private set; }
 
+    /// <summary>The button that opens a page, null without one (tests).</summary>
+    internal Button? LinkButton { get; }
+
     /// <summary>What the question says below its title (tests).</summary>
     internal string Message { get; }
 
@@ -67,9 +79,12 @@ public sealed class ConfirmDialog : MatWindow
         Close();
     }
 
-    /// <summary>Asks the question; true when the user confirmed.</summary>
-    public static Task<bool> AskAsync(Window? owner, string title, string message, string confirmText, bool isDestructive = false) =>
-        ShowAsync(new ConfirmDialog(title, message, confirmText, isDestructive, hasCancel: true), owner);
+    /// <summary>
+    /// Asks the question; true when the user confirmed. <paramref name="icon"/> is the one of the confirming button (a check or the bin without it), <paramref name="link"/> a button that
+    /// opens a page about the question.
+    /// </summary>
+    public static Task<bool> AskAsync(Window? owner, string title, string message, string confirmText, bool isDestructive = false, string? icon = null, (string Text, string Address)? link = null) =>
+        ShowAsync(new ConfirmDialog(title, message, confirmText, isDestructive, hasCancel: true, icon, link), owner);
 
     /// <summary>A message with only an "OK" button.</summary>
     public static Task ShowMessageAsync(Window? owner, string title, string message) =>

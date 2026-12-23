@@ -9,8 +9,8 @@ Haupt-Repo [Real-TTX/MatBiz](https://github.com/Real-TTX/MatBiz); hier liegt nur
 
 ## Stand
 
-Das Programm ist im Aufbau. Es startet, installiert und aktualisiert sich selbst; Daten zeigt es noch nicht. Als Nächstes kommt die
-Verbindung zum MatBiz-Server.
+Das Programm ist im Aufbau. Es startet, installiert und aktualisiert sich selbst und meldet sich im Browser an einem MatBiz-Server an;
+Daten zeigt es noch nicht.
 
 | | |
 |---|---|

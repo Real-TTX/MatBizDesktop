@@ -1,12 +1,13 @@
 <mat:MatWindow xmlns="https://github.com/avaloniaui"
                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                xmlns:mat="using:MatDesktop"
+               xmlns:controls="using:MatBiz.Controls"
                x:Class="MatBiz.MainWindow"
                Title="MatBiz" Width="1320" Height="860" MinWidth="960" MinHeight="600"
                WindowStartupLocation="CenterScreen">
   <!--
-    The one window of MatBiz in MatDesktop's chrome: the title bar (logo and word mark, the caption buttons on Windows, the traffic lights on macOS), the menu
-    (its foot: the version = About, and the fold to a rail) and the page.
+    The one window of MatBiz in MatDesktop's chrome: the title bar (logo and word mark, in the middle the company with the state of the connection, the caption
+    buttons on Windows, the traffic lights on macOS), the menu (at its foot Verbindungen and Einstellungen, the version = About, and the fold to a rail) and the page.
   -->
   <Grid RowDefinitions="Auto,*">
     <mat:MatTitleBar x:Name="TitleBar" AppName="MatBiz">
@@ -15,6 +16,9 @@
           <Run Text="Mat" /><Run Text="Biz" Foreground="{DynamicResource Mat.AccentText}" />
         </TextBlock>
       </mat:MatTitleBar.WordMark>
+      <mat:MatTitleBar.Center>
+        <controls:CompanySwitch x:Name="Company" HorizontalAlignment="Center" />
+      </mat:MatTitleBar.Center>
     </mat:MatTitleBar>
 
     <Grid Grid.Row="1" ColumnDefinitions="Auto,*">

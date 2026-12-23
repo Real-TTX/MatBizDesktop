@@ -25,6 +25,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- the server of the tests, one class for both projects -->
+    <Compile Include="..\MatBiz.Tests\FakeMatBiz.cs" Link="FakeMatBiz.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\MatBiz\MatBiz.csproj" />
     <ProjectReference Include="..\..\src\MatBiz.Core\MatBiz.Core.csproj" />
   </ItemGroup>

@@ -6,7 +6,9 @@ using Avalonia.Headless.XUnit;
 using Avalonia.LogicalTree;
 using Avalonia.VisualTree;
 using MatDesktop;
+using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
 using MatBiz.Dialogs;
 using MatBiz.Pages;
 
@@ -61,6 +63,41 @@ public sealed partial class LanguageTests : IDisposable
         }
 
         await Look("Start");
+        window.ShowConnections();
+        await Look("Connections, none");
+        window.ShowConnection(null);
+        var form = (ConnectionForm)window.CurrentPage!;
+        await Look("Connection, new");
+        form.ShowSample("https://biz.example.com", new MatDeviceStart("", "WXYZ-1234", "https://biz.example.com", 5, 600));
+        await Look("Connection, code");
+        Session.OpenSample();
+        window.ShowStart();
+        await Look("Start, connected");
+        window.ShowConnection(SampleCompany.Connection.Id);
+        await Look("Connection");
+        window.ShowConnections();
+        await Look("Connections");
+        foreach (var state in new[] { ConnectionState.Lost, ConnectionState.Refused })
+        {
+            AppStore.SetState(SampleCompany.Connection.Id, SampleCompany.Connection.KeyId, state);
+            foreach (var show in new Action[] { window.ShowStart, window.ShowConnections, () => window.ShowConnection(SampleCompany.Connection.Id) })
+            {
+                show();
+                await Look($"{state}");
+            }
+        }
+
+        // the two questions of "Disconnect": the sample has no key, so the server cannot confirm it
+        AppStore.SetState(SampleCompany.Connection.Id, SampleCompany.Connection.KeyId, ConnectionState.Connected);
+        var disconnect = ConnectionViews.DisconnectAsync(window, ConnectionService.Current!);
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        await Look("Disconnect", ConfirmDialog.Current!);
+        ConfirmDialog.Current!.Answer(true);
+        await TestData.UntilAsync(() => ConfirmDialog.Current is { LinkButton: not null });
+        await Look("Disconnect only here", ConfirmDialog.Current!);
+        ConfirmDialog.Current!.Answer(true);
+        Assert.True(await disconnect);
+
         foreach (var tab in new[] { SettingsPage.GeneralTab, SettingsPage.UpdatesTab, SettingsPage.AdvancedTab })
         {
             window.ShowSettings(tab);

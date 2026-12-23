@@ -6,6 +6,7 @@ using Avalonia.Threading;
 using MatDesktop;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
 using MatBiz.Pages;
 
 namespace MatBiz;
@@ -13,8 +14,8 @@ namespace MatBiz;
 /// <summary>
 /// "MatBiz --snapshot &lt;folder&gt;": draws the windows of MatBiz into PNG files without a screen (Avalonia headless with Skia, the
 /// real windows, themes and fonts of the machine), in light and dark, at 1x and their natural size – the pictures of docs/images. It works in a
-/// temporary data folder (Program sets it), with a pinned clock, version 0.1.0 on the nightly channel and a fixed computer name. No real drive, tray icon,
-/// registry value, network or update check is touched.
+/// temporary data folder (Program sets it), with a pinned clock, version 0.1.0 on the nightly channel and a fixed computer name. The company in them is the sample one
+/// (<see cref="SampleCompany"/>), without a server. No real drive, tray icon, registry value, key store, network or update check is touched.
 /// </summary>
 internal static class Snapshot
 {
@@ -47,7 +48,7 @@ internal static class Snapshot
         .. new[]
         {
             "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
-            "main-start", "settings-general", "settings-updates", "settings-advanced", "about",
+            "main-start", "connection-sign-in", "main-company", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
         }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
     ];
 
@@ -201,8 +202,30 @@ internal static class Snapshot
             Save(window, folder, $"{name}-{theme}.png", report);
         }
 
+        // the first start: no server yet, and the sign-in at one as it stands while the person is in the browser
         window.ShowStart();
         Shot("main-start", waitLonger: true);
+        window.ShowConnection(null);
+        ((ConnectionForm)window.CurrentPage!).ShowSample(SampleCompany.ServerUrl, new MatDeviceStart("", "WXYZ-1234", SampleCompany.ServerUrl, 5, 600));
+        Shot("connection-sign-in");
+
+        // connected, with a second server that removed this computer
+        window.ShowStart();
+        AppClock.Pin(new DateTimeOffset(Moment.Date.AddDays(-1).AddHours(17).AddMinutes(40), Moment.Offset));
+        var removed = new Connection
+        {
+            Id = new Guid("0198c1a0-0000-7000-8000-0000000000c2"), ServerUrl = "https://biz.example.com", ServerName = "MatBiz", AccountName = "anna@example.com",
+            State = ConnectionState.Lost, CheckedAt = AppClock.UtcNow,
+        };
+        AppClock.Pin(new DateTimeOffset(Moment.Date.AddHours(8).AddMinutes(2), Moment.Offset));
+        Session.OpenSample();
+        AppStore.Save(removed, "");
+        AppClock.Pin(Moment);
+        Shot("main-company");
+        window.ShowConnections();
+        Shot("connections");
+        window.ShowConnection(SampleCompany.Connection.Id);
+        Shot("connection");
 
         foreach (var tab in SettingsTabs)
         {
@@ -221,6 +244,8 @@ internal static class Snapshot
 
         window.IsExiting = true;
         window.Close();
+        Session.CloseSample();
+        AppStore.Delete(removed.Id);
     }
 
     /// <summary>Lets the dispatcher, the layout and the render timer run; longer for the background image decoding and animations.</summary>

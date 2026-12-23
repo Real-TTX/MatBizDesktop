@@ -4,9 +4,11 @@ using System.Text;
 using System.Text.Json;
 using Avalonia.Threading;
 using MatBiz.Contracts.Client;
+using MatBiz.Contracts.Devices;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
+using MatDesktop;
 
 namespace MatBiz;
 
@@ -62,11 +64,33 @@ internal static class SelfTest
 
         await Check("MatBiz.Contracts (DTO, JSON)", () =>
         {
-            var sent = SampleMe();
+            var sent = SampleCompany.Me();
             var json = JsonSerializer.Serialize(sent, MatBizJson.Default.MeDto);
             var back = JsonSerializer.Deserialize(json, MatBizJson.Default.MeDto);
             Ensure(back is not null && JsonSerializer.Serialize(back, MatBizJson.Default.MeDto) == json && json.Contains("Klangwerk HiFi GmbH", StringComparison.Ordinal), "MeDto did not come back as it was sent");
             return Task.FromResult($"{json.Length} characters");
+        });
+
+        await Check("MatBiz client API (JSON, sign-in in the browser)", async () =>
+        {
+            DeviceKeys.UseStoreForTests(MatTokenStore.InMemory());
+            ServerHttp.UseHandlerForTests(new SampleServer(), (_, _) => Task.CompletedTask);
+            try
+            {
+                string? page = null;
+                var connection = await ConnectionService.ConnectAsync(SampleCompany.ServerUrl, url => page = url);
+                Ensure(page == SampleServer.Page && connection is { AccountName: "anna@klangwerk.example", IsOpen: true }, "not signed in");
+                Ensure(Session.Company?.Name == SampleCompany.Name && Session.HasModule("contacts"), "me not read");
+                await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+                Ensure(Session.Company?.Name == SampleCompany.OtherName, "the company did not change");
+                Ensure(await ConnectionService.DisconnectAsync(connection!.Id) && Session.Me is null && ConnectionService.List().Count == 0, "not disconnected");
+                return "";
+            }
+            finally
+            {
+                ServerHttp.UseHandlerForTests(null);
+                DeviceKeys.UseStoreForTests(null);
+            }
         });
 
         await Check("install options (installer.json, arguments)", () =>
@@ -118,6 +142,16 @@ internal static class SelfTest
 
             window.ShowAbout();
             await Settle();
+            window.ShowConnections();
+            await Settle();
+            Session.OpenSample();
+            await Settle();
+            Ensure(window.CompanySwitch.Text == SampleCompany.Name, "the title bar does not name the company");
+            window.ShowConnection(SampleCompany.Connection.Id);
+            await Settle();
+            window.ShowStart();
+            await Settle();
+            Session.CloseSample();
             if (OperatingSystem.IsWindows())
             {
                 foreach (var isUninstall in new[] { false, true })
@@ -164,19 +198,26 @@ internal static class SelfTest
         return failures == 0 ? 0 : 1;
     }
 
-    /// <summary>An answer of <c>GET me</c> with every part filled.</summary>
-    private static MeDto SampleMe()
+    /// <summary>A server in memory that allows this computer at once, for the check of the client API.</summary>
+    private sealed class SampleServer : HttpMessageHandler
     {
-        var company = Guid.NewGuid();
-        return new MeDto(
-            new MePersonDto(Guid.NewGuid(), "Anna Beispiel", "anna@example.com", "de", "Europe/Berlin"),
-            new MeDeviceDto(Guid.NewGuid(), "matbiz-desktop", AppInfo.MachineName),
-            new MeServerDto("MatBiz", "0.1.0", AppClock.UtcNow),
-            [new MeCompanyChoiceDto(company, "Klangwerk HiFi GmbH")],
-            new MeCompanyDto(company, "Klangwerk HiFi GmbH", "DE", "EUR"),
-            ["contacts.view"],
-            [new MeModuleDto("contacts", "Kontakte", "sales", "users", 10)],
-            ["contacts.groups"]);
+        public const string Page = SampleCompany.ServerUrl + "/Account/Devices/Link?code=WXYZ-1234";
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Guid? company = request.Headers.TryGetValues(ApiHeaders.Company, out var values) ? Guid.Parse(values.First()) : null;
+            var json = (request.Method.Method, request.RequestUri!.AbsolutePath) switch
+            {
+                ("POST", "/api/apps/v1/device/start") => JsonSerializer.Serialize(new DeviceStartDto("code", "WXYZ-1234", Page, 5, 600), MatBizJson.Default.DeviceStartDto),
+                ("POST", "/api/apps/v1/device/poll") => JsonSerializer.Serialize(new DeviceTokenDto("mbz_self_test", "Anna Beispiel"), MatBizJson.Default.DeviceTokenDto),
+                ("GET", "/api/apps/v1/me") => JsonSerializer.Serialize(SampleCompany.Me(company), MatBizJson.Default.MeDto),
+                _ => null,
+            };
+            var isSignedOff = request.Method == HttpMethod.Delete && request.Headers.Authorization?.Parameter == "mbz_self_test";
+            return Task.FromResult(json is not null
+                ? new HttpResponseMessage { Content = new StringContent(json, Encoding.UTF8, "application/json") }
+                : new HttpResponseMessage(isSignedOff ? System.Net.HttpStatusCode.NoContent : System.Net.HttpStatusCode.NotFound));
+        }
     }
 
     private static void Ensure(bool condition, string message)

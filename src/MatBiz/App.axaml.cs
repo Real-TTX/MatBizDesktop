@@ -144,13 +144,14 @@ public partial class App : Application
 
         UpdateCoordinator.Checked += (_, result) =>
         {
-            _trayIcon?.SetUpdateAvailable(result.IsUpdateAvailable);
-            if (result is { IsUpdateAvailable: true, Manifest: { } manifest } && !UpdateCoordinator.InstallsWithoutAsking(manifest))
+            _trayIcon?.SetUpdateAvailable(result is { IsUpdateAvailable: true, CanInstall: true }); // its entry says "installieren"
+            if (UpdateCoordinator.Announcement(result) is { } announcement)
             {
-                _trayIcon?.ShowNotification(T("Update verfügbar", "Update available"), F("{0} {1} kann installiert werden (Einstellungen › Updates).", "{0} {1} can be installed (Settings › Updates).", AppInfo.DisplayName, manifest.Version));
+                _trayIcon?.ShowNotification(T("Update verfügbar", "Update available"), announcement);
             }
         };
         UpdateCoordinator.Start();
+        SessionCoordinator.Start();
     }
 
     /// <summary>Opens the main window (tray, second start, Dock) and optionally navigates.</summary>

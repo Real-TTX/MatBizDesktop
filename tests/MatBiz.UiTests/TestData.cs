@@ -48,6 +48,8 @@ internal sealed class TestData : IDisposable
         AppPaths.UseDirectoryForTests(Path.Combine(Folder, "data"));
         SettingsStore.Reset();
         DeviceKeys.UseStoreForTests(MatDesktop.MatTokenStore.InMemory());
+        ServerHttp.UseHandlerForTests(new MatBiz.Tests.NoNetwork()); // a test that needs a server makes a FakeMatBiz
+        Session.Reset();
         AccessPolicy.UsePolicyReaderForTests(_ => false);
         AutostartService.UseInMemoryEntry(false);
         LauncherLink.Folder = Path.Combine(Folder, "launcher");
@@ -82,8 +84,20 @@ internal sealed class TestData : IDisposable
         }
     }
 
+    /// <summary>Waits until something is true, in counted rounds; fails when it never is.</summary>
+    public static async Task UntilAsync(Func<bool> condition, [CallerArgumentExpression(nameof(condition))] string what = "")
+    {
+        for (var round = 0; round < 250 && !condition(); round++)
+        {
+            await SettleAsync(1);
+        }
+
+        Assert.True(condition(), "It never came to: " + what);
+        await SettleAsync(2); // what follows from it is drawn
+    }
+
     /// <summary>Keeps a picture of the window for a person to look at (MATBIZ_SCREENSHOTS=&lt;folder&gt;; nothing without it).</summary>
-    public static void Keep(MainWindow window, string name)
+    public static void Keep(Avalonia.Controls.Window window, string name)
     {
         if (Environment.GetEnvironmentVariable("MATBIZ_SCREENSHOTS") is { Length: > 0 } folder)
         {
@@ -99,6 +113,8 @@ internal sealed class TestData : IDisposable
         AccessPolicy.UsePolicyReaderForTests(null);
         AutostartService.UseInMemoryEntry(null);
         DeviceKeys.UseStoreForTests(null);
+        ServerHttp.UseHandlerForTests(null);
+        Session.Reset();
         LauncherLink.Folder = LauncherLink.DefaultFolder();
         LauncherLink.Forget();
         SettingsStore.Reset();
