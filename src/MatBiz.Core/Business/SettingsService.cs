@@ -9,10 +9,16 @@ namespace MatBiz.Core.Business;
 /// </summary>
 public static class SettingsService
 {
+    /// <summary>The server is never asked for changes more often than this (seconds).</summary>
+    public const int ShortestSyncInterval = 3;
+
     /// <summary>Raised after every saved change (any thread).</summary>
     public static event EventHandler<AppSettings>? Changed;
 
     public static AppSettings Get() => SettingsStore.Read();
+
+    /// <summary>The pause between two questions for changes, whatever somebody wrote into settings.json.</summary>
+    public static TimeSpan SyncInterval => TimeSpan.FromSeconds(Math.Clamp(Get().SyncIntervalSeconds, ShortestSyncInterval, 3600));
 
     /// <summary>Changes the settings a person makes.</summary>
     public static AppSettings Update(Func<AppSettings, AppSettings> change) => Save(current =>

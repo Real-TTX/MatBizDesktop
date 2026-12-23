@@ -1,7 +1,7 @@
 namespace MatBiz.Core.Infrastructure;
 
 /// <summary>
-/// Where MatBiz keeps its own files on this computer: the connections (matbiz.db), the settings, downloaded updates and the logs. The records themselves
+/// Where MatBiz keeps its own files on this computer: the connections (matbiz.db), the cache, the settings, downloaded updates and the logs. The records themselves
 /// live on the MatBiz server.
 ///   Windows: %LocalAppData%\MatBiz
 ///   macOS:   ~/Library/Application Support/MatBiz
@@ -17,6 +17,9 @@ public static class AppPaths
 
     /// <summary>The database of this computer (SQLite), see <see cref="Business.Database"/>.</summary>
     public static string DatabaseFile => Path.Combine(DataDirectory, "matbiz.db");
+
+    /// <summary>The copies of the records for reading, a file per connection and company (<see cref="CacheStore"/>). May be deleted at any time.</summary>
+    public static string CacheDirectory => Path.Combine(DataDirectory, "cache");
 
     public static string SettingsFile => Path.Combine(DataDirectory, "settings.json");
 

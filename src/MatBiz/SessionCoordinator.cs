@@ -5,7 +5,7 @@ namespace MatBiz;
 
 /// <summary>
 /// When to ask the server who is signed in: at the start of the program, then every quarter of an hour, and every minute as long as it has not answered. What a person does (check, change the
-/// company, sign in) asks by itself.
+/// company, sign in) asks by itself. From the start on <see cref="SyncService"/> keeps the cache of the open company up to date.
 /// </summary>
 internal static class SessionCoordinator
 {
@@ -15,7 +15,15 @@ internal static class SessionCoordinator
     {
         Timer.Tick += async (_, _) => await RefreshIfDueAsync();
         Timer.Start();
+        SyncService.Start();
         Ui.Post(async () => await ConnectionService.OpenLastAsync());
+    }
+
+    /// <summary>The program ends.</summary>
+    public static void Stop()
+    {
+        Timer.Stop();
+        SyncService.Stop();
     }
 
     internal static Task RefreshIfDueAsync() => Session.IsDue ? ConnectionService.QuietlyAsync(() => Session.RefreshAsync()) : Task.CompletedTask;

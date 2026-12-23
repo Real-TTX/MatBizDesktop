@@ -24,6 +24,9 @@ internal sealed class ServerAccess
 
     public Guid? Company { get; }
 
+    /// <summary>The server without the scheme (<c>biz.example.com</c>).</summary>
+    public string Host => _server.Authority;
+
     public MatBizClient Client { get; }
 
     /// <summary>The same key for a connection that is there already (null: this one).</summary>

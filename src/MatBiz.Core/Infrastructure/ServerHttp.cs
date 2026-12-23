@@ -7,6 +7,8 @@ internal static class ServerHttp
 {
     private static readonly Lazy<HttpClient> Shared = new(() => Create(NewHandler()));
 
+    private static readonly AsyncLocal<RetryAfter?> Asked = new();
+
     private static HttpClient? _forTests;
 
     public static HttpClient Client => _forTests ?? Shared.Value;
@@ -28,10 +30,35 @@ internal static class ServerHttp
         (HandlerForTests, DelayForTests) = (handler, delay);
     }
 
+    /// <summary>From now on the calls of the caller note here how long a server asks to wait (<c>Retry-After</c>): <see cref="Contracts.Client.MatBizClient"/> does not pass the header on.</summary>
+    public static RetryAfter WatchRetryAfter() => Asked.Value = new RetryAfter();
+
     internal static HttpClient Create(HttpMessageHandler handler)
     {
-        var client = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
+        var client = new HttpClient(new RetryAfterReader(handler), disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
         client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgent);
         return client;
+    }
+
+    /// <summary>How long the server asked to wait; null when it did not.</summary>
+    internal sealed class RetryAfter
+    {
+        public TimeSpan? Time { get; set; }
+    }
+
+    private sealed class RetryAfterReader(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var asked = Asked.Value;
+            var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (asked is not null && !response.IsSuccessStatusCode && response.Headers.RetryAfter is { } header)
+            {
+                // a moment is measured with the clock of the server: the one of this computer may be wrong
+                asked.Time = header.Delta ?? header.Date - (response.Headers.Date ?? DateTimeOffset.UtcNow);
+            }
+
+            return response;
+        }
     }
 }

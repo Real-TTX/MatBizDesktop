@@ -22,6 +22,11 @@ public sealed record AppSettings
     /// </summary>
     public bool MinimizeToTray { get; init; }
 
+    // ---- Sync ----
+
+    /// <summary>The seconds between two questions for changes (settings.json only, at least <see cref="Business.SettingsService.ShortestSyncInterval"/>).</summary>
+    public int SyncIntervalSeconds { get; init; } = 10;
+
     // ---- Updates ----
 
     public bool CheckForUpdates { get; init; } = true;

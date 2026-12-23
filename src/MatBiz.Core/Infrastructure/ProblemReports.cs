@@ -5,7 +5,11 @@ using Microsoft.Win32.SafeHandles;
 namespace MatBiz.Core.Infrastructure;
 
 /// <summary>A crash or a hang, written to the log folder; the app shows it on its next start.</summary>
-public sealed record ProblemReport(string FilePath, DateTime Time, bool IsHang, string Text);
+public sealed record ProblemReport(string FilePath, DateTime Time, bool IsHang, string Text)
+{
+    /// <summary>A mistake of MatBiz it went on after (<see cref="ProblemReports.WriteFault"/>).</summary>
+    public bool IsFault => Path.GetFileName(FilePath).StartsWith("fault-", StringComparison.Ordinal);
+}
 
 /// <summary>
 /// Makes crashes and hangs visible instead of letting MatBiz vanish:
@@ -14,6 +18,7 @@ public sealed record ProblemReport(string FilePath, DateTime Time, bool IsHang, 
 ///  - a hang (the UI thread does not answer, App's watchdog) goes to logs/hang-*.txt, on Windows with a memory dump
 ///    hang-*.dmp next to it (only the newest one is kept: it holds the memory of the process, the open records included,
 ///    and stays on this computer unless the user passes it on);
+///  - a mistake MatBiz goes on after (WriteFault) goes to logs/fault-*.txt;
 ///  - the next start shows every report that has not been shown yet (<see cref="TakeUnseen"/>).
 /// Reports name exceptions and stacks, never the contents of files.
 /// </summary>
@@ -60,6 +65,9 @@ public static class ProblemReports
             e.SetObserved();
         };
     }
+
+    /// <summary>Writes a report about a mistake of MatBiz that ended nothing (the server refused what only a mistake can send). Never with contents of records.</summary>
+    public static string? WriteFault(string what) => Write("fault", T("In MatBiz ist ein Fehler passiert.", "Something went wrong in MatBiz."), what);
 
     /// <summary>Writes a hang report (and on Windows a dump); returns the report file.</summary>
     public static string? WriteHang(TimeSpan blockedFor, bool withDump = true)
@@ -158,7 +166,8 @@ public static class ProblemReports
 
     private static IEnumerable<string> ReportFiles() =>
         Directory.EnumerateFiles(AppPaths.LogDirectory, "crash-*.txt")
-            .Concat(Directory.EnumerateFiles(AppPaths.LogDirectory, "hang-*.txt"));
+            .Concat(Directory.EnumerateFiles(AppPaths.LogDirectory, "hang-*.txt"))
+            .Concat(Directory.EnumerateFiles(AppPaths.LogDirectory, "fault-*.txt"));
 
     /// <summary>"crash-20261115-181200.txt" -> "20261115-181200": sorts by time across both kinds.</summary>
     private static string Stamp(string path)

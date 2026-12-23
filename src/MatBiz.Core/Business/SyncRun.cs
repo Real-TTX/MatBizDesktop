@@ -1,0 +1,550 @@
+using System.Text.Json;
+using MatBiz.Contracts.Client;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
+
+namespace MatBiz.Core.Business;
+
+/// <summary>
+/// The sync of one company with one key, from its opening to its end: the cache file, the records in memory and the loop that asks <c>GET changes</c>. It belongs to one client and never changes
+/// company, so whatever comes late lands in its own cache or nowhere. All of it runs in the background; <see cref="SyncService"/> starts and ends it and tells the pages.
+/// </summary>
+internal sealed class SyncRun
+{
+    /// <summary>The answers one sync takes at most (2000 records each); what is left comes with the next one.</summary>
+    internal const int MostAnswers = 200;
+
+    /// <summary>The records fetched one by one in one sync: the server allows 600 calls a minute, for everything this computer does.</summary>
+    internal const int MostFetched = 50;
+
+    /// <summary>A server may ask for patience, but not for ever.</summary>
+    private static readonly TimeSpan LongestPatience = TimeSpan.FromMinutes(10);
+
+    private static readonly TimeSpan LastSyncIsWritten = TimeSpan.FromMinutes(5);
+    private static readonly int[] Backoff = [5, 10, 20, 40, 60];
+
+    private readonly CacheOwner _owner;
+    private readonly string _host;
+    private readonly CancellationTokenSource _end = new();
+    private readonly Lock _writing = new(); // the file and the lists change in the same order
+    private readonly Lock _gate = new();
+    private readonly HashSet<Guid> _givenUp = [];
+    private CacheStore? _store;
+    private TaskCompletionSource<bool>? _wish;
+    private TaskCompletionSource? _wake;
+    private bool _isWoken;
+    private bool _isOver;
+    private bool _isRebuildWanted;
+    private volatile bool _isMeWanted;
+    private MeDto? _rememberedMe;
+    private DateTimeOffset? _lastSync;
+    private DateTimeOffset? _writtenSync;
+    private bool _hasAnswered;
+    private int _failures;
+    private int _storeFailures;
+
+    public SyncRun(ServerAccess access, CacheOwner owner)
+    {
+        (Client, _owner, _host) = (access.Client, owner, access.Host);
+        Tables = CacheKinds.All.ToDictionary(kind => kind, kind => kind.NewTable());
+        Status = new SyncStatus(SyncState.Syncing, _host);
+    }
+
+    public MatBizClient Client { get; }
+
+    public Guid ConnectionId => _owner.ConnectionId;
+
+    public Guid CompanyId => _owner.CompanyId;
+
+    /// <summary>The records in memory.</summary>
+    public IReadOnlyDictionary<CacheKind, CacheTable> Tables { get; }
+
+    public SyncStatus Status { get; private set; }
+
+    /// <summary>Completes, never with an error, when nothing of this sync runs any more and its file is closed.</summary>
+    public Task Ended { get; private set; } = Task.CompletedTask;
+
+    /// <summary>Starts once <paramref name="before"/> has ended: a cache file has one user.</summary>
+    public void Begin(Task before) => Ended = Task.Run(() => RunAsync(before));
+
+    /// <summary>Ends it: a call on its way is given up, an answer that comes all the same is dropped.</summary>
+    public void End() => _ = EndAsync();
+
+    /// <summary>The token is cancelled when this returns; what hangs on it ends on other threads, never on the one of the window.</summary>
+    private async Task EndAsync()
+    {
+        try
+        {
+            await _end.CancelAsync().ConfigureAwait(false);
+        }
+        catch (AggregateException exception)
+        {
+            Log.Error("A sync did not end cleanly", exception);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- what others ask for
+
+    /// <summary>Asks the server at once. Without waiting for it (after a change of one's own).</summary>
+    public void Wake()
+    {
+        lock (_gate)
+        {
+            _isWoken = true;
+            _wake?.TrySetResult();
+        }
+    }
+
+    /// <summary>The server said no to a right, a module or the key: who is signed in and what they may do is asked again.</summary>
+    public void AskWhoIsSignedIn()
+    {
+        _isMeWanted = true;
+        Wake();
+    }
+
+    /// <summary>Asks the server at once; true when everything it had is here then, false when it was not reached. <paramref name="fromTheStart"/>: the cache is filled anew.</summary>
+    public Task<bool> SyncAsync(bool fromTheStart)
+    {
+        lock (_gate)
+        {
+            if (_isOver || _end.IsCancellationRequested)
+            {
+                return Task.FromResult(false);
+            }
+
+            _isRebuildWanted |= fromTheStart;
+            _wish ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _isWoken = true;
+            _wake?.TrySetResult();
+            return _wish.Task;
+        }
+    }
+
+    /// <summary>
+    /// Takes a record the server answered to a change or a conflict; returns it as its DTO, null when this client cannot read it. It is in the cache at once, unless the company was left meanwhile
+    /// or a newer one is there.
+    /// </summary>
+    public T? Take<T>(CacheKind<T> kind, Guid id, JsonElement record)
+        where T : class
+    {
+        var json = record.GetRawText();
+        var read = kind.Read(json) as T;
+        if (IdOf(record) == id && RevisionOf(record) is { } revision)
+        {
+            EditOwn(() => _store?.Take(kind.Module, kind.Type, id, revision, json, isOwnChange: true) == true ? [new CacheEdit(kind.Type, id, json)] : []);
+        }
+
+        return read;
+    }
+
+    /// <summary>A record this computer deleted at the server.</summary>
+    public void Remove(CacheKind kind, Guid id, long revision) =>
+        EditOwn(() => _store?.Remove(kind.Module, kind.Type, id, revision) == true ? [new CacheEdit(kind.Type, id, null)] : []);
+
+    public static Guid? IdOf(JsonElement record) =>
+        record.ValueKind == JsonValueKind.Object && record.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String && id.TryGetGuid(out var value) ? value : null;
+
+    public static long? RevisionOf(JsonElement record) =>
+        record.ValueKind == JsonValueKind.Object && record.TryGetProperty("revision", out var revision) && revision.ValueKind == JsonValueKind.Number && revision.TryGetInt64(out var value) ? value : null;
+
+    /// <summary>The server has the change; a cache that does not take it is no reason to say that it failed. The sync finds out what is wrong with it.</summary>
+    private void EditOwn(Func<IReadOnlyList<CacheEdit>> change)
+    {
+        try
+        {
+            Edit(change);
+        }
+        catch (CacheStoreException exception)
+        {
+            Log.Warning($"The cache did not take a change of this computer: {exception.Message}");
+        }
+    }
+
+    private void Edit(Func<IReadOnlyList<CacheEdit>> change)
+    {
+        IReadOnlyList<CacheEdit> edits;
+        lock (_writing)
+        {
+            edits = change();
+            Show(edits, isFull: false);
+        }
+
+        Tell(edits, isFull: false);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- the loop
+
+    private async Task RunAsync(Task before)
+    {
+        var ct = _end.Token;
+        try
+        {
+            await before.ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                Open();
+            }
+            catch (CacheStoreException exception)
+            {
+                Replace(exception);
+            }
+
+            while (true)
+            {
+                TaskCompletionSource<bool>? wish;
+                lock (_gate)
+                {
+                    (wish, _wish, _isWoken) = (_wish, null, false);
+                }
+
+                var isDone = false;
+                TimeSpan pause;
+                try
+                {
+                    (isDone, pause) = await TryAsync(ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    wish?.TrySetResult(isDone);
+                }
+
+                await PauseAsync(pause, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            Log.Error("The sync ended", exception);
+        }
+        finally
+        {
+            Close();
+        }
+    }
+
+    /// <summary>One sync, and how long to wait for the next one. Nothing but the end of the run comes out of it as an exception.</summary>
+    private async Task<(bool IsDone, TimeSpan Pause)> TryAsync(CancellationToken ct)
+    {
+        var retryAfter = ServerHttp.WatchRetryAfter();
+        try
+        {
+            var isDone = await SyncOnceAsync(ct).ConfigureAwait(false);
+            (_failures, _storeFailures) = (0, 0);
+            return (isDone, Longer(SettingsService.SyncInterval, retryAfter.Time));
+        }
+        catch (Exception) when (ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ct); // the end of the run says nothing about the server
+        }
+        catch (CacheStoreException exception)
+        {
+            Replace(exception);
+            return (false, TimeSpan.FromSeconds(Backoff[0]));
+        }
+        catch (Exception exception)
+        {
+            await FailAsync(exception, ct).ConfigureAwait(false);
+            return (false, Longer(TimeSpan.FromSeconds(Backoff[Math.Min(_failures, Backoff.Length) - 1]), retryAfter.Time));
+        }
+    }
+
+    private static TimeSpan Longer(TimeSpan pause, TimeSpan? asked) => asked is { } time && time > pause ? time < LongestPatience ? time : LongestPatience : pause;
+
+    private async Task FailAsync(Exception exception, CancellationToken ct)
+    {
+        if (++_failures == 1)
+        {
+            if (ApiErrors.IsServerFault(exception))
+            {
+                Log.Info($"No sync with {_host}: {ApiErrors.Kind(exception)}");
+            }
+            else
+            {
+                Log.Error("The sync failed", exception);
+            }
+        }
+
+        if (exception is MatBizApiException { Status: 401 } or MatBizApiException { Code: ApiCodes.CompanyForbidden or ApiCodes.ModuleOff })
+        {
+            // the key is no good any more, or the person works in another company: me says so, and the session goes on from there (which ends this run)
+            await ReadMeAsync(ct).ConfigureAwait(false);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        SetStatus(SyncState.Offline);
+    }
+
+    private async Task<bool> SyncOnceAsync(CancellationToken ct)
+    {
+        var store = _store!;
+        bool fromTheStart;
+        lock (_gate)
+        {
+            (fromTheStart, _isRebuildWanted) = (_isRebuildWanted, false);
+        }
+
+        if (_isMeWanted)
+        {
+            _isMeWanted = false;
+            await ReadMeAsync(ct).ConfigureAwait(false);
+        }
+
+        RememberMe(store);
+        var wasAway = _failures > 0;
+        var isOther = false;
+        var beginnings = 0;
+        var cursor = fromTheStart ? null : store.Cursor;
+        for (var answers = 1; ; answers++)
+        {
+            var asked = store.Ask();
+            var answer = await AskAsync(store, cursor, ct).ConfigureAwait(false);
+            if (answer.Cursor is null || answer.Changes is null)
+            {
+                throw new JsonException("The answer is none of GET changes.");
+            }
+
+            ct.ThrowIfCancellationRequested();
+            if (!Session.IsCurrent(Client))
+            {
+                return false; // the company was left while the answer was on its way: this run ends in a moment
+            }
+
+            var isFull = answer.Full || cursor is null;
+            if (isFull && cursor is not null)
+            {
+                isOther = true; // rights or modules changed
+                _givenUp.Clear();
+                if (++beginnings > 2)
+                {
+                    throw new JsonException("The server starts again and again.");
+                }
+            }
+
+            _hasAnswered = true;
+            if (isFull || answer.Changes.Count > 0 || answer.Cursor != cursor)
+            {
+                Apply(store, answer, isFull, asked);
+            }
+
+            if (!answer.HasMore || answer.Cursor == cursor) // a cursor that stands still would go on for ever
+            {
+                break;
+            }
+
+            cursor = answer.Cursor;
+            SetStatus(SyncState.Syncing);
+            if (answers == MostAnswers)
+            {
+                return false;
+            }
+        }
+
+        _lastSync = AppClock.UtcNow;
+        if (_writtenSync is not { } written || (_lastSync.Value - written).Duration() >= LastSyncIsWritten)
+        {
+            store.SetSynced(_lastSync.Value);
+            _writtenSync = _lastSync;
+        }
+
+        SetStatus(SyncState.Online);
+        if (isOther || (wasAway && Session.IsDue))
+        {
+            await ReadMeAsync(ct).ConfigureAwait(false);
+            RememberMe(store);
+        }
+
+        await FetchMissingAsync(store, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task<ChangesDto> AskAsync(CacheStore store, string? cursor, CancellationToken ct)
+    {
+        try
+        {
+            return await Client.ChangesAsync(cursor, ct).ConfigureAwait(false);
+        }
+        catch (MatBizApiException exception) when (cursor is not null && exception.Status is 400 or 414 or 422)
+        {
+            store.ForgetCursor(); // the server cannot even read it: from the beginning
+            return await Client.ChangesAsync(null, ct).ConfigureAwait(false);
+        }
+    }
+
+    private void Apply(CacheStore store, ChangesDto answer, bool isFull, long asked)
+    {
+        IReadOnlyList<CacheEdit> edits;
+        lock (_writing)
+        {
+            edits = store.Apply(answer.Changes, answer.Cursor, isFull, asked);
+            Show(edits, isFull);
+        }
+
+        Tell(edits, isFull);
+    }
+
+    /// <summary>
+    /// The records the server only named (their kind has no reader in the stream): one after the other from their modules. What cannot be fetched now stays marked in the file, so nothing is lost
+    /// when the program ends in the middle.
+    /// </summary>
+    private async Task FetchMissingAsync(CacheStore store, CancellationToken ct)
+    {
+        var kinds = Tables.Keys.ToDictionary(kind => kind.Type);
+        foreach (var missing in store.Missing(kinds.Keys.ToHashSet()).Where(missing => !_givenUp.Contains(missing.Id)).Take(MostFetched))
+        {
+            try
+            {
+                var record = await Client.GetAsync(kinds[missing.Type].Paths.Record(missing.Id), MatBizJson.Default.JsonElement, ct).ConfigureAwait(false);
+                if (!Session.IsCurrent(Client))
+                {
+                    return;
+                }
+
+                if (record.ValueKind != JsonValueKind.Object)
+                {
+                    _givenUp.Add(missing.Id);
+                    continue;
+                }
+
+                var (json, revision) = (record.GetRawText(), Math.Max(missing.Revision, RevisionOf(record) ?? 0));
+                Edit(() => store.Take(missing.Module, missing.Type, missing.Id, revision, json, isOwnChange: false) ? [new CacheEdit(missing.Type, missing.Id, json)] : []);
+            }
+            catch (MatBizApiException exception) when (exception is { Status: 404, Code: ApiCodes.NotFound })
+            {
+                Edit(() => store.Remove(missing.Module, missing.Type, missing.Id, missing.Revision) ? [new CacheEdit(missing.Type, missing.Id, null)] : []);
+            }
+            catch (MatBizApiException exception) when (exception.Status == 429)
+            {
+                return; // the stream itself was answered: the rest has time
+            }
+            catch (MatBizApiException exception) when (exception.Status is not (401 or 502 or 503 or 504))
+            {
+                _givenUp.Add(missing.Id); // this one record: the others are not to wait for it
+                Log.Info($"A record of {missing.Type} could not be fetched: {ApiErrors.Kind(exception)}");
+            }
+        }
+    }
+
+    /// <summary>Asks who is signed in; what follows from it (another company, no key any more) the session does.</summary>
+    private static Task ReadMeAsync(CancellationToken ct) => ConnectionService.QuietlyAsync(() => Session.RefreshAsync(ct));
+
+    private void RememberMe(CacheStore store)
+    {
+        if (Session.MeOf(Client) is { } me && !ReferenceEquals(me, _rememberedMe) && me.Company?.Id == CompanyId)
+        {
+            store.SetMe(me);
+            _rememberedMe = me;
+        }
+    }
+
+    /// <summary>Waits, but no longer than until somebody wants a sync.</summary>
+    private async Task PauseAsync(TimeSpan time, CancellationToken ct)
+    {
+        Task wake;
+        lock (_gate)
+        {
+            if (_isWoken)
+            {
+                return;
+            }
+
+            _wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            wake = _wake.Task;
+        }
+
+        using var over = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var pause = Pause.WaitAsync(time, over.Token);
+        await Task.WhenAny(pause, wake).ConfigureAwait(false);
+        await over.CancelAsync().ConfigureAwait(false);
+        await pause.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        ct.ThrowIfCancellationRequested();
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- the file and the lists
+
+    private void Open()
+    {
+        lock (_writing)
+        {
+            _store = CacheStore.Open(_owner);
+            _lastSync = _writtenSync = _store.LastSync;
+            foreach (var (kind, table) in Tables)
+            {
+                table.Change([.. _store.All(kind.Type).Select(record => (record.Id, kind.Read(record.Json!)))], isFull: true);
+            }
+        }
+
+        SetStatus(SyncState.Syncing);
+        Tell([], isFull: true);
+    }
+
+    /// <summary>
+    /// The file failed in the middle of the work. A damaged one is made anew; when that does not help, or the disk is full or locked, the cache lives in memory. The lists stay as they are until the
+    /// server has sent everything again.
+    /// </summary>
+    private void Replace(CacheStoreException exception)
+    {
+        Log.Warning($"The cache is filled again: {exception.Message}");
+        lock (_writing)
+        {
+            _store?.Dispose();
+            _store = null;
+            _store = CacheStore.Open(_owner, discard: true, inMemory: !exception.IsBroken || ++_storeFailures > 1);
+            (_rememberedMe, _writtenSync) = (null, null);
+        }
+    }
+
+    private void Close()
+    {
+        lock (_writing)
+        {
+            try
+            {
+                if (_store is not null && _lastSync is { } synced && synced != _writtenSync)
+                {
+                    _store.SetSynced(synced);
+                }
+            }
+            catch (CacheStoreException exception)
+            {
+                Log.Warning($"The cache was not closed properly: {exception.Message}");
+            }
+
+            _store?.Dispose();
+            _store = null;
+        }
+
+        lock (_gate)
+        {
+            _isOver = true;
+            _wish?.TrySetResult(false);
+            _wish = null;
+        }
+    }
+
+    /// <summary>Brings the lists to where the file is.</summary>
+    private void Show(IReadOnlyList<CacheEdit> edits, bool isFull)
+    {
+        var byType = edits.ToLookup(edit => edit.Type);
+        foreach (var (kind, table) in Tables)
+        {
+            if (isFull || byType.Contains(kind.Type))
+            {
+                table.Change([.. byType[kind.Type].Select(edit => (edit.Id, edit.Json is null ? null : kind.Read(edit.Json)))], isFull);
+            }
+        }
+    }
+
+    private void Tell(IReadOnlyList<CacheEdit> edits, bool isFull)
+    {
+        if (isFull || edits.Count > 0)
+        {
+            SyncService.TellChanged(this, edits.Select(edit => edit.Type).ToHashSet(), isFull);
+        }
+    }
+
+    private void SetStatus(SyncState state) =>
+        SyncService.TellStatus(this, () => Status = new SyncStatus(state, _host, _lastSync, state == SyncState.Online || (state == SyncState.Syncing && _hasAnswered)));
+}

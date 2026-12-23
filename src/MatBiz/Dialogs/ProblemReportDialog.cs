@@ -18,7 +18,9 @@ public sealed class ProblemReportDialog : MatWindow
     private ProblemReportDialog(IReadOnlyList<ProblemReport> reports)
     {
         var report = reports[^1];
-        Title = report.IsHang ? T("MatBiz hat nicht reagiert", "MatBiz stopped responding") : T("MatBiz wurde unerwartet beendet", "MatBiz quit unexpectedly");
+        Title = report.IsHang ? T("MatBiz hat nicht reagiert", "MatBiz stopped responding")
+            : report.IsFault ? T("In MatBiz ist ein Fehler passiert", "Something went wrong in MatBiz")
+            : T("MatBiz wurde unerwartet beendet", "MatBiz quit unexpectedly");
         Width = 640;
         SizeToContent = SizeToContent.Height;
         CanResize = false;
@@ -33,7 +35,7 @@ public sealed class ProblemReportDialog : MatWindow
             Margin = new Thickness(0, 0, 0, 8),
             Children =
             {
-                new MatIcon { Icon = "alert", Size = 22 }.Use(MatIcon.ForegroundProperty, report.IsHang ? "Mat.WarningText" : "Mat.DangerText"),
+                new MatIcon { Icon = "alert", Size = 22 }.Use(MatIcon.ForegroundProperty, report.IsHang || report.IsFault ? "Mat.WarningText" : "Mat.DangerText"),
                 new TextBlock { Text = Title, FontSize = MatTokens.Type.FsLg, FontWeight = FontWeight.SemiBold, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center },
             },
         };

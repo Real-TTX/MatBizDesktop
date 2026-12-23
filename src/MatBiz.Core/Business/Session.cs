@@ -23,7 +23,10 @@ public static class Session
     /// <summary>Another connection, another company or a new answer of the server (any thread).</summary>
     public static event EventHandler? Changed;
 
-    /// <summary>The answer of <c>GET me</c>; null while nothing is open and until the server answered.</summary>
+    /// <summary>
+    /// The answer of <c>GET me</c>; null while nothing is open and until the server answered. At a start without the server it is the last answer the cache remembers, so what is here can be read
+    /// (<see cref="IsDue"/> is true then, <see cref="SyncService.Status"/> says that the server is away).
+    /// </summary>
     public static MeDto? Me => _open.Me;
 
     /// <summary>The company the person works in; null without one.</summary>
@@ -63,6 +66,9 @@ public static class Session
 
     internal static ServerAccess? Access => _open.Access;
 
+    /// <summary>Who is signed in there, as long as <paramref name="client"/> is the one of the open connection.</summary>
+    internal static MeDto? MeOf(MatBizClient client) => _open is { Access: { } access } open && ReferenceEquals(access.Client, client) ? open.Me : null;
+
     /// <summary>A person opens a connection or chooses a company: from now on every wish before this one is out of date.</summary>
     internal static long Wish()
     {
@@ -91,8 +97,9 @@ public static class Session
 
     /// <summary>
     /// Works from now on with <paramref name="access"/>, unless a newer wish came or <paramref name="store"/> says that the connection is gone. False: nothing changed.
+    /// <paramref name="isRemembered"/>: <paramref name="me"/> is the answer of an earlier day (<see cref="CacheStore.ReadMe"/>); the server is still to be asked.
     /// </summary>
-    internal static bool Begin(long wish, ServerAccess access, MeDto? me, Func<bool> store)
+    internal static bool Begin(long wish, ServerAccess access, MeDto? me, Func<bool> store, bool isRemembered = false)
     {
         lock (Gate)
         {
@@ -101,7 +108,7 @@ public static class Session
                 return false;
             }
 
-            _open = new OpenConnection(access, me, me is null ? null : AppClock.UtcNow, ++_question);
+            _open = new OpenConnection(access, me, me is null || isRemembered ? null : AppClock.UtcNow, ++_question);
         }
 
         Raise();

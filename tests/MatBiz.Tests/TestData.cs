@@ -23,6 +23,8 @@ internal sealed class TestData : IDisposable
         DeviceKeys.UseStoreForTests(MatDesktop.MatTokenStore.InMemory());
         ServerHttp.UseHandlerForTests(new NoNetwork()); // a test that needs a server makes a FakeMatBiz
         Session.Reset();
+        CacheKinds.Reset();
+        Pause.ForTests = (time, ct) => time < TimeSpan.FromSeconds(3) ? Task.CompletedTask : Task.Delay(Timeout.Infinite, ct); // the sync goes on when a test says so (SyncNowAsync)
         AccessPolicy.UsePolicyReaderForTests(_ => false);
         LauncherLink.Folder = Path.Combine(Folder, "launcher");
         LauncherLink.Forget();
@@ -38,6 +40,9 @@ internal sealed class TestData : IDisposable
 
     public void Dispose()
     {
+        Task.Run(SyncService.StopAsync).GetAwaiter().GetResult(); // nothing of it runs on this thread
+        CacheKinds.Reset();
+        Pause.ForTests = null;
         Database.Close();
         FileSystemActions.ForTests = null;
         AccessPolicy.UsePolicyReaderForTests(null);

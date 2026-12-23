@@ -168,6 +168,10 @@ public static class ConnectionService
         foreach (var old in twins.Append(before).OfType<Connection>())
         {
             DeviceKeys.Delete(old.KeyId);
+            if (!IsSameAccount(old) || old.Id != connection.Id)
+            {
+                await SyncService.ForgetAsync(old.Id).ConfigureAwait(false); // another account has other rights, another server other records
+            }
         }
 
         Log.Info($"Connected to {server}");
@@ -217,12 +221,16 @@ public static class ConnectionService
         return AppStore.Find(id) ?? throw Gone();
     }
 
-    /// <summary>Works with this connection from now on and reads who is signed in there. The connection is open even when the server cannot be reached (a <see cref="BusinessException"/>).</summary>
+    /// <summary>
+    /// Works with this connection from now on and reads who is signed in there. The connection is open even when the server cannot be reached (a <see cref="BusinessException"/>); then what the
+    /// cache has can be read.
+    /// </summary>
     public static async Task OpenAsync(Guid id, CancellationToken ct = default)
     {
         var wish = Session.Wish();
         var connection = AppStore.Find(id) ?? throw Gone();
-        if (await Task.Run(() => Load(connection), ct).ConfigureAwait(false) is not { } access)
+        var (access, me) = await Task.Run(() => (Load(connection), Remembered(connection, connection.CompanyId)), ct).ConfigureAwait(false);
+        if (access is null)
         {
             // the key is gone from this computer: signing in again is the way
             if (Session.IsWanted(wish))
@@ -235,7 +243,7 @@ public static class ConnectionService
             return;
         }
 
-        if (Session.Begin(wish, access, me: null, () => AppStore.SetOpen(id)))
+        if (Session.Begin(wish, access, me, () => AppStore.SetOpen(id), isRemembered: true))
         {
             Raise();
             await RefreshAsync(ct).ConfigureAwait(false);
@@ -266,7 +274,7 @@ public static class ConnectionService
 
     /// <summary>
     /// Works in another company of the open connection. The old company stays until the server answered for the new one, then everything changes at once; what was chosen last counts. When the
-    /// person may not work there any more, it is the first company the server names.
+    /// person may not work there any more, it is the first company the server names. Without the server it is what the cache has of the company; when it has nothing, the old one stays.
     /// </summary>
     public static async Task ChooseCompanyAsync(Guid companyId, CancellationToken ct = default)
     {
@@ -291,10 +299,23 @@ public static class ConnectionService
         }
         catch (Exception exception) when (IsServerFault(exception) && !ct.IsCancellationRequested)
         {
-            if (Session.IsWanted(wish) && AppStore.Find(access.ConnectionId) is { } connection)
+            if (!Session.IsWanted(wish) || AppStore.Find(access.ConnectionId) is not { } connection)
             {
-                LoseOrThrow(exception, connection.ServerUrl, access.KeyId, access.ConnectionId);
+                return;
             }
+
+            // without the server a company that was open here before can still be read
+            if (!IsNo(exception) && await Task.Run(() => Remembered(connection, companyId), CancellationToken.None).ConfigureAwait(false) is { } me)
+            {
+                if (Session.Begin(wish, access.In(companyId), me, () => AppStore.SetCompany(access.ConnectionId, access.KeyId, companyId, me.Company?.Name ?? ""), isRemembered: true))
+                {
+                    Raise();
+                }
+
+                return;
+            }
+
+            LoseOrThrow(exception, connection.ServerUrl, access.KeyId, access.ConnectionId);
         }
     }
 
@@ -354,7 +375,7 @@ public static class ConnectionService
     // ---------------------------------------------------------------------------------------------------------------- disconnect
 
     /// <summary>
-    /// "Trennen": signs this computer off at the server, then removes the key and the connection here; the data at the server stays. False (and nothing is removed) when the server did not
+    /// "Trennen": signs this computer off at the server, then removes the key, the connection and its cache here; the data at the server stays. False (and nothing is removed) when the server did not
     /// confirm it: then the person decides whether to disconnect <paramref name="onlyHere"/>. A server that does not take the key any more has disconnected this computer already. When the open
     /// connection goes, the oldest of the others opens.
     /// </summary>
@@ -379,6 +400,7 @@ public static class ConnectionService
         connection = AppStore.Find(id) ?? connection;
         Session.End(access => access.ConnectionId == id, () => AppStore.Delete(id));
         await Task.Run(() => DeviceKeys.Delete(connection.KeyId), CancellationToken.None).ConfigureAwait(false);
+        await SyncService.ForgetAsync(id).ConfigureAwait(false);
         Log.Info($"Disconnected from {connection.ServerUrl}{(onlyHere ? " (only here)" : "")}");
         Raise();
         if (connection.IsOpen && AppStore.List() is [var next, ..])
@@ -446,17 +468,18 @@ public static class ConnectionService
 
     private static bool IsSignedOff(Exception exception) => exception is MatBizApiException { Status: 401 };
 
+    /// <summary>The server answered and refuses; not that it is away, busy or in trouble.</summary>
+    private static bool IsNo(Exception exception) => exception is MatBizApiException { Status: >= 400 and < 500 and not 429 };
+
+    /// <summary>What the cache remembers of <c>GET me</c> in a company of this connection.</summary>
+    private static MeDto? Remembered(Connection connection, Guid? company) =>
+        company is { } id ? CacheStore.ReadMe(new CacheOwner(connection.Id, id, connection.AccountId, connection.ServerUrl)) : null;
+
     /// <summary>What a call to a server may end with: its no, no network, no answer in time, an answer that is none of MatBiz.</summary>
-    private static bool IsServerFault(Exception exception) =>
-        exception is MatBizApiException or HttpRequestException or OperationCanceledException or JsonException or NotSupportedException or IOException;
+    private static bool IsServerFault(Exception exception) => ApiErrors.IsServerFault(exception);
 
     /// <summary>What happened, for the log: never the words of the server, which could be anything.</summary>
-    private static string Kind(Exception exception) => exception switch
-    {
-        MatBizApiException api => $"status {api.Status}",
-        HttpRequestException http => http.HttpRequestError.ToString(),
-        _ => exception.GetType().Name,
-    };
+    private static string Kind(Exception exception) => ApiErrors.Kind(exception);
 
     private static BusinessException Told(Exception exception, string server)
     {

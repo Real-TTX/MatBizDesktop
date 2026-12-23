@@ -218,6 +218,7 @@ public partial class App : Application
             _mainWindow.Close();
         }
 
+        SessionCoordinator.Stop();
         Database.Close();
         _instance?.Dispose();
     }
