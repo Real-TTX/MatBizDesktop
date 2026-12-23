@@ -32,7 +32,6 @@
     <PackageReference Include="MatBiz.Domain" Version="$(MatBizDomainVersion)" />
     <PackageReference Include="MatBiz.Contracts" Version="$(MatBizContractsVersion)" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
   </ItemGroup>
 
 </Project>

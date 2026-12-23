@@ -1,3 +1,4 @@
+using MatDesktop;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
@@ -50,61 +51,40 @@ public sealed class StorageTests : IDisposable
             return; // macOS: the Keychain, not touched by tests
         }
 
-        TokenStore.UseMemoryForTests(false);
-        var stored = TokenStore.Save("test", "mbz_secret");
+        DeviceKeys.UseStoreForTests(null); // Windows only protects the value, it stores nothing
+        var id = Guid.NewGuid();
+        var stored = DeviceKeys.Save(id, "mbz_secret");
         Assert.DoesNotContain("mbz_secret", stored);
         Assert.DoesNotContain("mbz_secret", System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(stored)));
-        Assert.Equal("mbz_secret", TokenStore.Read("test", stored));
-        Assert.Null(TokenStore.Read("test", "bm90IHByb3RlY3RlZA=="));
+        Assert.Equal("mbz_secret", DeviceKeys.Read(id, stored));
+        Assert.Null(DeviceKeys.Read(id, "bm90IHByb3RlY3RlZA=="));
     }
 
     [Fact]
     public void A_device_key_never_stands_on_a_command_line()
     {
-        // everybody on the computer reads the command lines of its processes; the Keychain is asked through Security.framework (MacKeychain)
-        var offenders = Directory.EnumerateFiles(Path.Combine(Repository.Root, "src"), "*.cs", SearchOption.AllDirectories)
+        // everybody on the computer reads the command lines of its processes: only MatDesktop's key store calls the tool of the Keychain, and the key goes to its input
+        var calls = Directory.EnumerateFiles(Path.Combine(Repository.Root, "src"), "*.cs", SearchOption.AllDirectories)
             .Where(file => !Path.GetRelativePath(Repository.Root, file).Split(Path.DirectorySeparatorChar).Any(folder => folder is "obj" or "bin"))
-            .Where(file => File.ReadAllText(file) is var text && (text.Contains("\"/usr/bin/security\"", StringComparison.Ordinal) || text.Contains("generic-password\"", StringComparison.Ordinal)))
+            .Where(file => File.ReadAllText(file) is var text && (text.Contains("/usr/bin/security", StringComparison.Ordinal) || text.Contains("generic-password", StringComparison.Ordinal)))
             .Select(Path.GetFileName);
-        Assert.Empty(offenders);
-    }
+        Assert.Equal(["MatTokenStore.cs"], calls);
 
-    [Fact]
-    public void The_answers_of_the_Keychain_add_replace_find_and_remove_a_key()
-    {
-        // answers as SecItemAdd, SecItemUpdate, SecItemCopyMatching and SecItemDelete do
-        string? stored = null;
-        void Save(string key) => KeychainAnswer.Save(
-            add: () =>
+        var (arguments, inputs) = (new List<string>(), new List<string>());
+        string? kept = null;
+        DeviceKeys.UseStoreForTests(new MatTokenStore(DeviceKeys.Service, MatTokenKeeper.Keychain, (args, input) =>
+        {
+            arguments.AddRange(args);
+            inputs.Add(input ?? "");
+            if (input is not null)
             {
-                if (stored is not null)
-                {
-                    return KeychainAnswer.DuplicateItem;
-                }
+                kept = "mbz_secret";
+            }
 
-                stored = key;
-                return KeychainAnswer.Success;
-            },
-            update: () =>
-            {
-                stored = key;
-                return KeychainAnswer.Success;
-            });
-
-        Save("first");
-        Assert.Equal("first", stored);
-        Save("second"); // the device was connected again
-        Assert.Equal("second", stored);
-        Assert.True(KeychainAnswer.WasFound(KeychainAnswer.Success));
-        Assert.False(KeychainAnswer.WasFound(KeychainAnswer.ItemNotFound));
-        Assert.True(KeychainAnswer.WasRemoved(KeychainAnswer.Success));
-        Assert.False(KeychainAnswer.WasRemoved(KeychainAnswer.ItemNotFound));
-
-        // a locked Keychain (-25308) and a person who refuses (-128) are neither "stored" nor "there is none"
-        const int locked = -25308, refused = -128;
-        Assert.Contains("-25308", Assert.Throws<InvalidOperationException>(() => KeychainAnswer.Save(() => locked, () => KeychainAnswer.Success)).Message);
-        Assert.Throws<InvalidOperationException>(() => KeychainAnswer.Save(() => KeychainAnswer.DuplicateItem, () => refused));
-        Assert.Throws<InvalidOperationException>(() => KeychainAnswer.WasFound(refused));
-        Assert.Throws<InvalidOperationException>(() => KeychainAnswer.WasRemoved(locked));
+            return (0, args.Contains("-i") ? "" : kept + "\n");
+        }));
+        Assert.Equal("", DeviceKeys.Save(Guid.NewGuid(), "mbz_secret")); // nothing for the row: the key is in the Keychain
+        Assert.Contains(inputs, input => input.Contains("mbz_secret", StringComparison.Ordinal));
+        Assert.DoesNotContain(arguments, argument => argument.Contains("mbz_secret", StringComparison.Ordinal));
     }
 }

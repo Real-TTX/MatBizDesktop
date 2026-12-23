@@ -251,12 +251,12 @@ internal static class Snapshot
         AppClock.Pin(Moment);
         AppInfo.Pin(Version, Channel, buildNumber: 1, MachineName);
         AutostartService.UseInMemoryEntry(false);
-        TokenStore.UseMemoryForTests(true);
+        DeviceKeys.UseStoreForTests(MatDesktop.MatTokenStore.InMemory());
         AccessPolicy.UsePolicyReaderForTests(_ => false);
         return new Restore(() =>
         {
             AccessPolicy.UsePolicyReaderForTests(null);
-            TokenStore.UseMemoryForTests(false);
+            DeviceKeys.UseStoreForTests(null);
             AutostartService.UseInMemoryEntry(null);
             AppInfo.Pin(null);
             AppClock.Pin(null);

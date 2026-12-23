@@ -318,8 +318,18 @@ public sealed class WindowTests : IDisposable
     [Fact]
     public void The_matdesktop_copy_is_unchanged()
     {
-        // MatDesktop is copied from MatDesign (tools/matdesktop-copy.js) and never edited here: every file has the hash its manifest names, and there is no other.
-        var folder = Path.Combine(Repository.Root, "src", "MatBiz", "MatDesktop");
+        // MatDesktop is copied from MatDesign (tools/matdesktop-copy.js) in two parts and never edited here: every file has the hash its manifest names, and there is no other.
+        var core = CheckCopy(Path.Combine(Repository.Root, "src", "MatBiz.Core", "MatDesktop"));
+        var app = CheckCopy(Path.Combine(Repository.Root, "src", "MatBiz", "MatDesktop"));
+        Assert.EndsWith("(tools/matdesktop-copy.js --client)", core.Head);
+        Assert.EndsWith("(tools/matdesktop-copy.js --no-client)", app.Head);
+        Assert.Equal(core.Version, app.Version); // both parts from the same MatDesign
+        Assert.Contains("Client/MatDeviceClient.cs", core.Files);
+        Assert.Empty(core.Files.Intersect(app.Files));
+    }
+
+    private static (string Head, string Version, List<string> Files) CheckCopy(string folder)
+    {
         var lines = File.ReadAllLines(Path.Combine(folder, "matdesktop.version"));
         Assert.StartsWith("MatDesktop ", lines[0]);
         var listed = new List<string>();
@@ -328,11 +338,12 @@ public sealed class WindowTests : IDisposable
             var (hash, file) = (line[..64], line[66..]);
             listed.Add(file);
             var text = File.ReadAllText(Path.Combine(folder, file)).Replace("\r\n", "\n", StringComparison.Ordinal);
-            Assert.True(hash == Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text))), $"MatDesktop/{file} was changed: copy it again from MatDesign instead of editing it");
+            Assert.True(hash == Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text))), $"{folder}: {file} was changed: copy it again from MatDesign instead of editing it");
         }
 
         var present = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Select(file => Path.GetRelativePath(folder, file).Replace('\\', '/')).Where(file => file != "matdesktop.version");
         Assert.Equal(listed.Order(StringComparer.Ordinal), present.Order(StringComparer.Ordinal));
+        return (lines[0], lines[0].Split(' ')[1], listed);
     }
 
     internal static void Click(Control control) => control.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

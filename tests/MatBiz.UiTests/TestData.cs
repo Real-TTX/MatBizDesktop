@@ -47,7 +47,7 @@ internal sealed class TestData : IDisposable
         Database.Close();
         AppPaths.UseDirectoryForTests(Path.Combine(Folder, "data"));
         SettingsStore.Reset();
-        TokenStore.UseMemoryForTests(true);
+        DeviceKeys.UseStoreForTests(MatDesktop.MatTokenStore.InMemory());
         AccessPolicy.UsePolicyReaderForTests(_ => false);
         AutostartService.UseInMemoryEntry(false);
         LauncherLink.Folder = Path.Combine(Folder, "launcher");
@@ -98,7 +98,7 @@ internal sealed class TestData : IDisposable
         Database.Close();
         AccessPolicy.UsePolicyReaderForTests(null);
         AutostartService.UseInMemoryEntry(null);
-        TokenStore.UseMemoryForTests(false);
+        DeviceKeys.UseStoreForTests(null);
         LauncherLink.Folder = LauncherLink.DefaultFolder();
         LauncherLink.Forget();
         SettingsStore.Reset();

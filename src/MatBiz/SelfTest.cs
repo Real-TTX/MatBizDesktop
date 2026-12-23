@@ -79,14 +79,15 @@ internal static class SelfTest
 
         await Check("token store", () =>
         {
-            var stored = TokenStore.Save("self-test", "geheim");
+            var id = Guid.NewGuid();
+            var stored = DeviceKeys.Save(id, "geheim");
             try
             {
-                Ensure(TokenStore.Read("self-test", stored) == "geheim", "token not read back");
+                Ensure(DeviceKeys.Read(id, stored) == "geheim", "token not read back");
             }
             finally
             {
-                TokenStore.Delete("self-test");
+                DeviceKeys.Delete(id);
             }
 
             return Task.FromResult("");
