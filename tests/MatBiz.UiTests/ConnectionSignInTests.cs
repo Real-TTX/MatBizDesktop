@@ -120,7 +120,6 @@ public sealed class ConnectionSignInTests : IDisposable
         var bar = window.CompanySwitch;
         Assert.Equal(("Klangwerk HiFi GmbH", true, "Mat.Success"), (bar.Text, bar.HasArrow, bar.DotColour));
         Assert.Equal("Verbunden mit biz.example.com.", ToolTip.GetTip(bar.Button)); // never the colour alone
-        Assert.Equal(window.Bounds.Width / 2, bar.Button.TranslatePoint(new(bar.Button.Bounds.Width / 2, 0), window)!.Value.X, 90.0);
 
         var changes = 0;
         void Count(object? sender, EventArgs e) => Interlocked.Increment(ref changes);
@@ -149,6 +148,35 @@ public sealed class ConnectionSignInTests : IDisposable
         await TestData.SettleAsync();
         Assert.IsType<ConnectionForm>(window.CurrentPage);
         Assert.Null(bar.Menu);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_company_stands_in_the_middle_of_the_window_on_every_system()
+    {
+        _biz.Companies = [new MeCompanyChoiceDto(SampleCompany.Id, "Klangwerk HiFi und Veranstaltungstechnik Gesellschaft mit beschränkter Haftung"), new MeCompanyChoiceDto(SampleCompany.OtherId, "Alpenklang")];
+        await ConnectAsync();
+        var window = await TestData.WindowAsync();
+        Rect Place(Control control) => new(control.TranslatePoint(default, window)!.Value, control.Bounds.Size);
+        foreach (var width in new[] { window.Width, window.MinWidth })
+        {
+            window.Width = width;
+            for (var round = 0; round < 4; round++)
+            {
+                window.ToggleSidebar();
+                window.TitleBar.ShowCaptionButtons = round >= 2; // Windows has them, macOS does not: what stands beside the company never moves it
+                await TestData.SettleAsync();
+                var company = Place(window.CompanySwitch.Button);
+                Assert.Equal(width / 2, company.Center.X, 1.0);
+                Assert.Equal(Place(window.TitleBar.WordMark!).Center.Y, company.Center.Y, 2.0);
+
+                // also a long name leaves the word mark at the left and the caption buttons at the right alone (macOS has none there, its traffic lights push the word mark)
+                Assert.True(company.Left > Place(window.TitleBar.WordMark!).Right, $"{width}: the company covers the word mark");
+                Assert.All(window.TitleBar.CaptionButtons.Where(button => button.IsEffectivelyVisible), button => Assert.True(company.Right < Place(button).Left, $"{width}: the company covers a caption button"));
+            }
+        }
+
+        TestData.Keep(window, "company-long-name-small");
         WindowTests.Close(window);
     }
 

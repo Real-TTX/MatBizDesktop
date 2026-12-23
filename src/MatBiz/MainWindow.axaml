@@ -16,10 +16,9 @@
           <Run Text="Mat" /><Run Text="Biz" Foreground="{DynamicResource Mat.AccentText}" />
         </TextBlock>
       </mat:MatTitleBar.WordMark>
-      <mat:MatTitleBar.Center>
-        <controls:CompanySwitch x:Name="Company" HorizontalAlignment="Center" />
-      </mat:MatTitleBar.Center>
     </mat:MatTitleBar>
+    <!-- Over the bar and not in its Center: that is the middle of the room between the logo and the caption buttons, another place on each system. This is the middle of the window. -->
+    <controls:CompanySwitch x:Name="Company" HorizontalAlignment="Center" VerticalAlignment="Center" />
 
     <Grid Grid.Row="1" ColumnDefinitions="Auto,*">
       <mat:MatNav x:Name="Sidebar" AppName="MatBiz" />
