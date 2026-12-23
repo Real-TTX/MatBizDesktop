@@ -106,7 +106,7 @@ internal static class SelfTest
             {
                 var connection = await ConnectionService.ConnectAsync(SampleCompany.ServerUrl, _ => { });
                 Ensure(await SyncService.SyncNowAsync() && Cache.Find<MeCompanyChoiceDto>(SampleCompany.Id) is { Name: SampleCompany.Name }, "the record did not arrive");
-                var made = await Records.CreateAsync<MeCompanyChoiceDto>(RecordInput.Of(new MeCompanyChoiceDto(Guid.Empty, "Neu"), MatBizJson.Default.MeCompanyChoiceDto));
+                var made = await Records.CreateAsync<MeCompanyChoiceDto>(RecordInput.Of(new MeCompanyChoiceDto(Guid.Empty, "Neu"), MatBizJson.Default.MeCompanyChoiceDto), new WriteAttempt());
                 Ensure(Cache.Count<MeCompanyChoiceDto>() == 2 && Cache.Search("neu").Single().Id == made.Id, "the change is not in the cache");
 
                 // the next start, without the server: what is there comes out of the file

@@ -2,49 +2,71 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
+using MatBiz.Core.Infrastructure;
 
 namespace MatBiz.Core.Business;
 
+/// <summary>What is known about the calls of a <see cref="WriteAttempt"/>.</summary>
+internal enum AttemptState
+{
+    /// <summary>Nothing is open: not sent yet, refused, or done.</summary>
+    Settled = 0,
+
+    /// <summary>No answer came to <see cref="WriteAttempt.Open"/>: the server may have done it.</summary>
+    Unanswered = 1,
+
+    /// <summary>The server said last that it still works on <see cref="WriteAttempt.Open"/>.</summary>
+    Running = 2,
+}
+
+/// <summary>One change on its way to the server. The same words go with the same <c>Idempotency-Key</c>, other words are another call.</summary>
+internal sealed record WriteCall(HttpMethod Method, string Path, string Body)
+{
+    public string Key { get; } = Guid.NewGuid().ToString("D");
+
+    public bool Says(HttpMethod method, string path, string body) => (Method, Path, Body) == (method, path, body);
+}
+
 /// <summary>
-/// One thing a person does, however often it is sent. A form keeps one from its opening to its end and gives it to every call of <see cref="Records"/>: pressing "Speichern" again after the
-/// server did not answer then saves once, not twice. The same words go with the same <c>Idempotency-Key</c>, other words with a new one; a new record keeps its id all the time.
+/// One thing a person does, however often it is sent. A form makes one when it opens, keeps it to its end and gives it to every call of <see cref="Records"/>; a button without a form makes one
+/// for each press. Pressing "Speichern" again after the server did not answer then saves once, not twice, and what was typed for one company is never written into another: the attempt belongs
+/// to the connection and the company that are open when it is made.
 /// </summary>
 public sealed class WriteAttempt
 {
-    private string? _request;
+    private readonly Guid? _connection;
+    private readonly Guid? _company;
 
-    /// <summary>The id of a record that is being created.</summary>
+    public WriteAttempt()
+    {
+        var access = Session.Access;
+        (_connection, _company) = (access?.ConnectionId, access?.Company);
+    }
+
+    /// <summary>The id of a record that is being created: the same until it is there.</summary>
     internal Guid NewId { get; private set; } = Guid.CreateVersion7();
 
-    internal string Key { get; private set; } = "";
+    internal AttemptState State { get; private set; }
 
-    /// <summary>The last call ended without an answer: the server may have done it.</summary>
-    internal bool IsUncertain { get; set; }
+    /// <summary>The call nobody knows the end of; null when the attempt is <see cref="AttemptState.Settled"/>.</summary>
+    internal WriteCall? Open { get; private set; }
 
-    internal bool IsSame(string request) => _request == request;
+    internal bool BelongsTo(SyncRun run) => run.ConnectionId == _connection && run.CompanyId == _company;
 
-    /// <summary>The key that goes with these words.</summary>
-    internal string KeyFor(string request)
+    /// <summary>The call with these words: the open one once more, or a new one.</summary>
+    internal WriteCall CallFor(HttpMethod method, string path, string body) => Open is { } open && open.Says(method, path, body) ? open : new WriteCall(method, path, body);
+
+    /// <summary>A call did not succeed. What says nothing about an open call leaves it open.</summary>
+    internal void Failed(WriteCall call, ChangeOutcome outcome) => (Open, State) = outcome switch
     {
-        if (_request != request)
-        {
-            (_request, Key) = (request, Guid.NewGuid().ToString("D"));
-        }
+        ChangeOutcome.Running => (call, AttemptState.Running),
+        ChangeOutcome.Unknown => (call, AttemptState.Unanswered),
+        ChangeOutcome.Refused when call == Open => (null, AttemptState.Settled),
+        _ => (Open, Open is null ? AttemptState.Settled : AttemptState.Unanswered),
+    };
 
-        return Key;
-    }
-
-    /// <summary>The next call gets a new key, whatever it says.</summary>
-    internal void DropKey() => _request = null;
-
-    internal void TakeNewId() => NewId = Guid.CreateVersion7();
-
-    /// <summary>The server did it: what comes next is another thing.</summary>
-    internal void Finish()
-    {
-        (_request, Key, IsUncertain) = (null, "", false);
-        TakeNewId();
-    }
+    /// <summary>The server did it, or the id is taken: what comes next is another thing.</summary>
+    internal void StartAnew() => (NewId, Open, State) = (Guid.CreateVersion7(), null, AttemptState.Settled);
 }
 
 /// <summary>What a person typed, for the server: the input DTO of the module as JSON. <see cref="Records"/> adds the id and the revision itself.</summary>

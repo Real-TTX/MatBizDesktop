@@ -9,7 +9,7 @@ using MatBiz.Core.Business;
 namespace MatBiz.Tests;
 
 /// <summary>The record of the tests, a kind no module of MatBiz has: the real ones come with their packages (D-05).</summary>
-internal sealed record NoteDto(Guid Id, long Revision, string Title, string? Text = null, bool IsDone = false);
+internal sealed record NoteDto(Guid Id, long Revision, string Title, string? Text = null, bool IsDone = false, bool IsLocked = false);
 
 internal sealed record NoteInput(string? Title, string? Text = null);
 
@@ -33,6 +33,7 @@ internal sealed class FakeNotes(Lock gate, Guid company)
     private int _generation;
     private readonly List<(string Type, Guid Id, long Revision, bool IsDeleted)> _log = [];
     private readonly Dictionary<string, (string Request, HttpStatusCode Status, string? Answer, string? Code, string? Field)> _done = [];
+    private readonly Dictionary<string, (string Method, string Path, JsonObject? Body)> _slow = [];
 
     /// <summary>The stream only names the records, without what stands in them: their kind has no reader at the server.</summary>
     public bool NamesOnly { get; set; }
@@ -51,6 +52,15 @@ internal sealed class FakeNotes(Lock gate, Guid company)
 
     /// <summary>So many of the next calls with an <c>Idempotency-Key</c> find the first one still running.</summary>
     public int StillRunning { get; set; }
+
+    /// <summary>So many of the next calls with an <c>Idempotency-Key</c> are begun and not done before <see cref="FinishSlow"/>: nobody sees anything of them until then.</summary>
+    public int SlowCalls { get; set; }
+
+    /// <summary>The code every change is refused with, for a reason that lies elsewhere (a link that is still there); null: none is.</summary>
+    public string? Refusal { get; set; }
+
+    /// <summary>What a retained document names: deleting it locks it, the answer is <c>200</c> with the record. Deleting it once more changes nothing and answers the same.</summary>
+    public HashSet<Guid> Retained { get; } = [];
 
     public static bool Has(string path) => path == List || path.StartsWith(List + "/", StringComparison.Ordinal);
 
@@ -86,7 +96,7 @@ internal sealed class FakeNotes(Lock gate, Guid company)
         }
     }
 
-    /// <summary>The server is set up again with only this note: the old cursors are no good any more.</summary>
+    /// <summary>The server is set up again with only this note, from a backup: the old cursors are no good any more. The real server does the same, its cursor changes with every restore.</summary>
     public void StartAgain(NoteDto note)
     {
         lock (gate)
@@ -106,6 +116,29 @@ internal sealed class FakeNotes(Lock gate, Guid company)
         }
     }
 
+    /// <summary>A note is gone and the stream never says so.</summary>
+    public void Forget(Guid id)
+    {
+        lock (gate)
+        {
+            _notes.Remove(id);
+        }
+    }
+
+    /// <summary>The server is done with its slow calls.</summary>
+    public void FinishSlow()
+    {
+        lock (gate)
+        {
+            foreach (var (key, (method, path, body)) in _slow)
+            {
+                Remember(key, $"{method} {path} {body?.ToJsonString()}", Do(method, path, body));
+            }
+
+            _slow.Clear();
+        }
+    }
+
     /// <summary>A record of a kind this client does not know, or of one it has no content for.</summary>
     public Guid AddOther(string type)
     {
@@ -119,7 +152,7 @@ internal sealed class FakeNotes(Lock gate, Guid company)
 
     /// <summary>
     /// <c>GET changes</c>: the lines after the cursor, of every record only the newest line of the page, with the record as it is now. The cursor holds the company, what the person may see and
-    /// the position; any other one starts from the beginning.
+    /// the position; any other one starts from the beginning. The generation in it is the one of the real server's cursor: a restore of the server renews it.
     /// </summary>
     public ChangesDto Changes(string? since, int pageSize, string modules)
     {
@@ -150,6 +183,14 @@ internal sealed class FakeNotes(Lock gate, Guid company)
             return (HttpStatusCode.Conflict, null, ApiCodes.IdempotencyInProgress, null);
         }
 
+        if (_slow.ContainsKey(idempotencyKey) || SlowCalls > 0)
+        {
+            SlowCalls -= _slow.TryAdd(idempotencyKey, (method, path, body)) ? 1 : 0;
+            return (HttpStatusCode.Conflict, null, ApiCodes.IdempotencyInProgress, null);
+        }
+
+        FinishSlow(); // another change of the record waits in the database for the slow one
+
         if (_done.TryGetValue(idempotencyKey, out var done))
         {
             return done.Request == request
@@ -158,9 +199,12 @@ internal sealed class FakeNotes(Lock gate, Guid company)
         }
 
         var answer = Do(method, path, body);
-        _done[idempotencyKey] = (request, answer.Status, answer.Answer?.ToJsonString(), answer.Code, answer.Field);
+        Remember(idempotencyKey, request, answer);
         return answer;
     }
+
+    private void Remember(string key, string request, (HttpStatusCode Status, JsonNode? Answer, string? Code, string? Field) answer) =>
+        _done[key] = (request, answer.Status, answer.Answer?.ToJsonString(), answer.Code, answer.Field);
 
     private (HttpStatusCode Status, JsonNode? Answer, string? Code, string? Field) Do(string method, string path, JsonObject? body)
     {
@@ -189,6 +233,10 @@ internal sealed class FakeNotes(Lock gate, Guid company)
         {
             case ("PUT", [_]):
                 return Rule(body!) ?? Ok(Store(note with { Revision = note.Revision + 1, Title = Title(body!), Text = body!["text"]?.GetValue<string>() }));
+            case ("DELETE", [_]) when Refusal is { } code:
+                return (HttpStatusCode.UnprocessableEntity, null, code, null);
+            case ("DELETE", [_]) when Retained.Contains(id):
+                return Ok(note.IsLocked ? note : Store(note with { Revision = note.Revision + 1, IsLocked = true }));
             case ("DELETE", [_]):
                 Delete(id);
                 return (HttpStatusCode.NoContent, null, null, null);
@@ -212,8 +260,9 @@ internal sealed class FakeNotes(Lock gate, Guid company)
             : Rule(body) ?? (HttpStatusCode.Created, Json(Store(new NoteDto(id, 1, Title(body), body["text"]?.GetValue<string>()))), null, null);
     }
 
-    private static (HttpStatusCode, JsonNode?, string?, string?)? Rule(JsonObject body) =>
-        Title(body).Length == 0 ? (HttpStatusCode.UnprocessableEntity, null, "required", "title") : null;
+    private (HttpStatusCode, JsonNode?, string?, string?)? Rule(JsonObject body) =>
+        Refusal is { } code ? (HttpStatusCode.UnprocessableEntity, null, code, null)
+        : Title(body).Length == 0 ? (HttpStatusCode.UnprocessableEntity, null, "required", "title") : null;
 
     private static string Title(JsonObject body) => body["title"]?.GetValue<string>() ?? "";
 

@@ -9,6 +9,7 @@ namespace MatBiz.Core.Business;
 /// The one way to change a record: online, at the server, which decides. Its answer goes into the <see cref="Cache"/> at once and comes back as the record. Without a connection nothing is sent and
 /// nothing is kept for later. Every change names the revision the person saw; when somebody was faster it is a <see cref="ConflictException"/> with the record of now, and nothing is overwritten.
 /// Every other no is a <see cref="BusinessException"/> with the field it belongs to.
+/// <para>Every change needs a <see cref="WriteAttempt"/>: it says for which company the change was meant, and it knows a change that was sent before without an answer.</para>
 /// </summary>
 public static class Records
 {
@@ -23,71 +24,75 @@ public static class Records
     /// the page goes on with that record.
     /// </summary>
     /// <param name="input">What the person typed.</param>
-    /// <param name="attempt">The form's; null for a single try.</param>
+    /// <param name="attempt">The form's, made when it opened.</param>
     /// <param name="type">The kind, where several have the same DTO.</param>
     /// <param name="ct">Ends the waiting; the server may have done it all the same.</param>
-    public static Task<T> CreateAsync<T>(RecordInput input, WriteAttempt? attempt = null, string? type = null, CancellationToken ct = default)
+    public static Task<T> CreateAsync<T>(RecordInput input, WriteAttempt attempt, string? type = null, CancellationToken ct = default)
         where T : class
     {
         ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(attempt);
         var kind = CacheKinds.One<T>(type);
-        return Task.Run(() => CreateAsync(kind, input, attempt ?? new WriteAttempt(), ct), CancellationToken.None);
+        return Task.Run(() => CreateAsync(kind, input, attempt, ct), CancellationToken.None);
     }
 
     /// <summary>Saves a record the person changed. <paramref name="expectedRevision"/> is the one of the record the form was filled with.</summary>
-    public static Task<T> SaveAsync<T>(Guid id, RecordInput input, long expectedRevision, WriteAttempt? attempt = null, string? type = null, CancellationToken ct = default)
+    public static Task<T> SaveAsync<T>(Guid id, RecordInput input, long expectedRevision, WriteAttempt attempt, string? type = null, CancellationToken ct = default)
         where T : class
     {
         ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(attempt);
         var kind = CacheKinds.One<T>(type);
-        return Task.Run(() => ChangeAsync(kind, id, HttpMethod.Put, kind.Paths.Record(id), RecordInput.Body(input, id, expectedRevision), attempt ?? new WriteAttempt(), ct), CancellationToken.None);
+        return Task.Run(() => ChangeAsync(kind, id, HttpMethod.Put, kind.Paths.Record(id), RecordInput.Body(input, id, expectedRevision), attempt, ct), CancellationToken.None);
     }
 
     /// <summary>Runs an action of a record (<c>issue</c>); which ones there are now says the record. <paramref name="body"/> is what the action asks for, the revision included.</summary>
-    public static Task<T> ActionAsync<T>(Guid id, string action, RecordInput? body = null, WriteAttempt? attempt = null, string? type = null, CancellationToken ct = default)
+    public static Task<T> ActionAsync<T>(Guid id, string action, WriteAttempt attempt, RecordInput? body = null, string? type = null, CancellationToken ct = default)
         where T : class
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(action);
+        ArgumentNullException.ThrowIfNull(attempt);
         var kind = CacheKinds.One<T>(type);
-        return Task.Run(() => ChangeAsync(kind, id, HttpMethod.Post, kind.Paths.Action(id, action), RecordInput.Body(body, null, null), attempt ?? new WriteAttempt(), ct), CancellationToken.None);
+        return Task.Run(() => ChangeAsync(kind, id, HttpMethod.Post, kind.Paths.Action(id, action), RecordInput.Body(body, null, null), attempt, ct), CancellationToken.None);
     }
 
-    /// <summary>Deletes a record as the person saw it.</summary>
-    public static Task DeleteAsync<T>(Guid id, long revision, WriteAttempt? attempt = null, string? type = null, CancellationToken ct = default)
+    /// <summary>
+    /// Deletes a record as the person saw it. Null: it is gone. A record: the server keeps it (a contact a retained document names is locked instead), and this is how it is now.
+    /// </summary>
+    public static Task<T?> DeleteAsync<T>(Guid id, long revision, WriteAttempt attempt, string? type = null, CancellationToken ct = default)
         where T : class
     {
+        ArgumentNullException.ThrowIfNull(attempt);
         var kind = CacheKinds.One<T>(type);
-        return Task.Run(() => DeleteAsync(kind, id, revision, attempt ?? new WriteAttempt(), ct), CancellationToken.None);
+        return Task.Run(() => DeleteAsync(kind, id, revision, attempt, ct), CancellationToken.None);
     }
 
     private static async Task<T> CreateAsync<T>(CacheKind<T> kind, RecordInput input, WriteAttempt attempt, CancellationToken ct)
         where T : class
     {
-        var run = Writable();
+        var run = Writable(attempt);
         for (var isAgain = false; ; isAgain = true)
         {
             var id = attempt.NewId;
-            var body = RecordInput.Body(input, id, null);
+            var call = attempt.CallFor(HttpMethod.Post, kind.Paths.List, RecordInput.Body(input, id, null));
             try
             {
-                if (attempt.IsUncertain && !attempt.IsSame(Request(HttpMethod.Post, kind.Paths.List, body)))
+                if (attempt.Open is { } open && open != call)
                 {
-                    // the server answers a second post with the record of the first one: with other words now, it would look saved and be lost
-                    await RefuseWhenThereAsync(run, kind, id, ct).ConfigureAwait(false);
+                    // the server answers a second create with the record of the first one: with other words now, it would look saved and be lost
+                    await RefuseWhenThereAsync(run, kind, id, attempt, open, ct).ConfigureAwait(false);
                 }
 
-                var answer = await SendAsync(run, HttpMethod.Post, kind.Paths.List, body, attempt, ct).ConfigureAwait(false);
-                return Done(run, kind, SyncRun.IdOf(answer) ?? id, answer, attempt);
+                var answer = await SendAsync(run, attempt, call, ct).ConfigureAwait(false);
+                return await DoneAsync(run, kind, SyncRun.IdOf(answer) ?? id, answer, attempt, ct).ConfigureAwait(false);
             }
             catch (MatBizApiException exception) when (exception.Code == "id_taken" && !isAgain)
             {
-                attempt.TakeNewId();
-                attempt.IsUncertain = false;
+                attempt.StartAnew();
             }
             catch (Exception exception) when (ApiErrors.IsServerFault(exception))
             {
-                ct.ThrowIfCancellationRequested();
-                throw Told(run, kind, id, exception);
+                throw await ToldAsync(run, kind, id, attempt, exception, ct).ConfigureAwait(false);
             }
         }
     }
@@ -95,111 +100,168 @@ public static class Records
     private static async Task<T> ChangeAsync<T>(CacheKind<T> kind, Guid id, HttpMethod method, string path, string body, WriteAttempt attempt, CancellationToken ct)
         where T : class
     {
-        var run = Writable();
+        var run = Writable(attempt);
         try
         {
-            return Done(run, kind, id, await SendAsync(run, method, path, body, attempt, ct).ConfigureAwait(false), attempt);
+            var answer = await SendAsync(run, attempt, attempt.CallFor(method, path, body), ct).ConfigureAwait(false);
+            return await DoneAsync(run, kind, id, answer, attempt, ct).ConfigureAwait(false);
         }
         catch (Exception exception) when (ApiErrors.IsServerFault(exception))
         {
-            ct.ThrowIfCancellationRequested();
-            throw Told(run, kind, id, exception);
+            throw await ToldAsync(run, kind, id, attempt, exception, ct).ConfigureAwait(false);
         }
     }
 
-    private static async Task DeleteAsync<T>(CacheKind<T> kind, Guid id, long revision, WriteAttempt attempt, CancellationToken ct)
+    private static async Task<T?> DeleteAsync<T>(CacheKind<T> kind, Guid id, long revision, WriteAttempt attempt, CancellationToken ct)
         where T : class
     {
-        var run = Writable();
+        var run = Writable(attempt);
         try
         {
-            await SendAsync(run, HttpMethod.Delete, kind.Paths.Record(id), RecordInput.Body(null, null, revision), attempt, ct).ConfigureAwait(false);
+            await SendAsync(run, attempt, attempt.CallFor(HttpMethod.Delete, kind.Paths.Record(id), RecordInput.Body(null, null, revision)), ct).ConfigureAwait(false);
         }
-        catch (MatBizApiException exception) when (attempt.IsUncertain && exception is { Status: 404, Code: ApiCodes.NotFound })
+        catch (MatBizApiException exception) when (ApiErrors.IsNotFound(exception))
         {
-            // the try nobody answered did it
+            // gone is what the person wanted, whoever did it
         }
         catch (Exception exception) when (ApiErrors.IsServerFault(exception))
         {
-            ct.ThrowIfCancellationRequested();
-            throw Told(run, kind, id, exception);
+            throw await ToldAsync(run, kind, id, attempt, exception, ct).ConfigureAwait(false);
         }
 
-        attempt.Finish();
-        run.Remove(kind, id, revision);
+        attempt.StartAnew();
+        var kept = await LookAsync(run, kind, id, revision, ct).ConfigureAwait(false); // the client of the contracts does not say whether the server deleted or kept it
         run.Wake();
+        return kept;
     }
 
-    /// <summary>The sync of the open company while its server answers; otherwise nothing is sent at all.</summary>
-    private static SyncRun Writable() => SyncService.CanWrite && SyncService.Open is { } run ? run : throw new BusinessException(ApiErrors.Offline);
+    /// <summary>The sync of the company the attempt was made for, while it is open and its server answers; otherwise nothing is sent at all.</summary>
+    private static SyncRun Writable(WriteAttempt attempt)
+    {
+        var run = SyncService.Open;
+        if (run is not null && !attempt.BelongsTo(run))
+        {
+            throw new BusinessException(CoreLanguage.T("Das gehört zu einer anderen Firma, wechsle zuerst dorthin.", "This belongs to another company, switch to it first."));
+        }
 
-    private static string Request(HttpMethod method, string path, string body) => $"{method} {path} {body}";
+        return run is not null && SyncService.CanWrite ? run : throw new BusinessException(attempt.Open is null ? ApiErrors.Offline : ApiErrors.MaybeSaved);
+    }
 
     /// <summary>
     /// Sends one change. When nobody knows what became of it (no answer in time, the connection broke) it goes once more with the same key: the server then answers what it did the first time.
+    /// <paramref name="isAskedAnew"/>: a no to a call that was open may be as old as its first try, whose reason can be gone. It did nothing, so the words go again as a new call.
     /// </summary>
-    private static async Task<JsonElement> SendAsync(SyncRun run, HttpMethod method, string path, string body, WriteAttempt attempt, CancellationToken ct)
+    private static async Task<JsonElement> SendAsync(SyncRun run, WriteAttempt attempt, WriteCall call, CancellationToken ct, bool isAskedAnew = true)
     {
-        var key = attempt.KeyFor(Request(method, path, body));
-        var (isAgain, waits) = (false, 0);
+        var (isRepeated, waits) = (false, 0);
         while (true)
         {
+            var wasOpen = attempt.Open == call;
+            TimeSpan pause;
             try
             {
-                using var content = RecordInput.Content(body);
-                if (method == HttpMethod.Delete)
+                return await SendOnceAsync(run.Client, call, ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (ApiErrors.IsServerFault(exception))
+            {
+                var outcome = ApiErrors.OutcomeOf(exception);
+                attempt.Failed(call, outcome);
+                switch (outcome)
                 {
-                    await run.Client.DeleteAsync(path, content, key, ct).ConfigureAwait(false);
-                    return default;
+                    case ChangeOutcome.Unknown when !isRepeated && !ct.IsCancellationRequested:
+                        (isRepeated, pause) = (true, RepeatPause);
+                        break;
+                    case ChangeOutcome.Running when waits < InProgressPauses.Length:
+                        pause = InProgressPauses[waits++];
+                        break;
+                    case ChangeOutcome.Refused when wasOpen && isAskedAnew:
+                        call = attempt.CallFor(call.Method, call.Path, call.Body);
+                        continue;
+                    default:
+                        throw;
                 }
+            }
 
-                return method == HttpMethod.Put
-                    ? await run.Client.PutAsync(path, content, MatBizJson.Default.JsonElement, key, ct).ConfigureAwait(false)
-                    : await run.Client.PostAsync(path, content, MatBizJson.Default.JsonElement, key, ct).ConfigureAwait(false);
-            }
-            catch (MatBizApiException exception) when (exception.Code == ApiCodes.IdempotencyInProgress && waits < InProgressPauses.Length)
-            {
-                attempt.IsUncertain = true;
-                await Pause.WaitAsync(InProgressPauses[waits++], ct).ConfigureAwait(false);
-            }
-            catch (MatBizApiException exception) when (exception.Code == ApiCodes.IdempotencyMismatch)
-            {
-                attempt.DropKey(); // pressing the button again is to work
-                throw;
-            }
-            catch (Exception exception) when (ApiErrors.IsUncertain(exception))
-            {
-                attempt.IsUncertain = true;
-                if (isAgain || ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-
-                isAgain = true;
-                await Pause.WaitAsync(RepeatPause, ct).ConfigureAwait(false);
-            }
+            await Pause.WaitAsync(pause, ct).ConfigureAwait(false);
         }
     }
 
-    private static async Task RefuseWhenThereAsync<T>(SyncRun run, CacheKind<T> kind, Guid id, CancellationToken ct)
+    private static async Task<JsonElement> SendOnceAsync(MatBizClient client, WriteCall call, CancellationToken ct)
+    {
+        using var content = RecordInput.Content(call.Body);
+        if (call.Method == HttpMethod.Delete)
+        {
+            await client.DeleteAsync(call.Path, content, call.Key, ct).ConfigureAwait(false);
+            return default;
+        }
+
+        return call.Method == HttpMethod.Put
+            ? await client.PutAsync(call.Path, content, MatBizJson.Default.JsonElement, call.Key, ct).ConfigureAwait(false)
+            : await client.PostAsync(call.Path, content, MatBizJson.Default.JsonElement, call.Key, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Before other words are created under the id of an open call: is the record of the first words there? While the server works on them a look would not find it yet, so it is asked for the end
+    /// of that call first. A call nobody answered is not sent again: it may never have arrived, and would create the words the person has just corrected.
+    /// </summary>
+    private static async Task RefuseWhenThereAsync<T>(SyncRun run, CacheKind<T> kind, Guid id, WriteAttempt attempt, WriteCall open, CancellationToken ct)
+        where T : class
+    {
+        if (attempt.State == AttemptState.Running)
+        {
+            try
+            {
+                await SendAsync(run, attempt, open, ct, isAskedAnew: false).ConfigureAwait(false);
+            }
+            catch (MatBizApiException) when (attempt.State == AttemptState.Settled)
+            {
+                return; // the first words were refused: these may go
+            }
+        }
+
+        if (await ReadAsync(run, kind, id, seen: 0, ct).ConfigureAwait(false) is { } there)
+        {
+            throw Conflict(run, kind, id, there);
+        }
+    }
+
+    /// <summary>The record as the server has it now. Null: the server does not have it, and the cache neither from now on.</summary>
+    private static async Task<JsonElement?> ReadAsync(SyncRun run, CacheKind kind, Guid id, long seen, CancellationToken ct)
+    {
+        try
+        {
+            return await run.Client.GetAsync(kind.Paths.Record(id), MatBizJson.Default.JsonElement, ct).ConfigureAwait(false);
+        }
+        catch (MatBizApiException exception) when (ApiErrors.IsNotFound(exception))
+        {
+            run.Remove(kind, id, seen);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Brings the cache to how the server has the record now, and returns it; null when it is gone. When the server does not say it, the cache stays as it is (also null): the stream will tell.
+    /// </summary>
+    private static async Task<T?> LookAsync<T>(SyncRun run, CacheKind<T> kind, Guid id, long seen, CancellationToken ct)
         where T : class
     {
         try
         {
-            var there = await run.Client.GetAsync(kind.Paths.Record(id), MatBizJson.Default.JsonElement, ct).ConfigureAwait(false);
-            throw Conflict(run, kind, id, there);
+            return await ReadAsync(run, kind, id, seen, ct).ConfigureAwait(false) is { } record ? run.Take(kind, id, record) : null;
         }
-        catch (MatBizApiException exception) when (exception is { Status: 404, Code: ApiCodes.NotFound })
+        catch (Exception exception) when (ApiErrors.IsServerFault(exception))
         {
-            // it never arrived
+            return null;
         }
     }
 
-    private static T Done<T>(SyncRun run, CacheKind<T> kind, Guid id, JsonElement answer, WriteAttempt attempt)
+    private static async Task<T> DoneAsync<T>(SyncRun run, CacheKind<T> kind, Guid id, JsonElement answer, WriteAttempt attempt, CancellationToken ct)
         where T : class
     {
-        attempt.Finish();
-        var record = run.Take(kind, id, answer);
+        // the answer to a call that was open may be an old one, and others changed or deleted the record since: the sync is past that and would never correct it
+        var isOld = attempt.State != AttemptState.Settled;
+        attempt.StartAnew();
+        var record = isOld ? await LookAsync(run, kind, id, seen: 0, ct).ConfigureAwait(false) ?? kind.Read(answer.GetRawText()) as T : run.Take(kind, id, answer);
         run.Wake();
         return record ?? throw new BusinessException(CoreLanguage.T("Gespeichert, aber diese Version von MatBiz kann die Antwort nicht lesen.", "Saved, but this version of MatBiz can’t read the answer."));
     }
@@ -209,9 +271,10 @@ public static class Records
         new(CoreLanguage.T("Dieser Datensatz wurde inzwischen geändert.", "This record has been changed meanwhile."), run.Take(kind, id, current));
 
     /// <summary>What a no of the server means for the rest of the program, and what the person reads about it.</summary>
-    private static BusinessException Told<T>(SyncRun run, CacheKind<T> kind, Guid id, Exception exception)
+    private static async Task<BusinessException> ToldAsync<T>(SyncRun run, CacheKind<T> kind, Guid id, WriteAttempt attempt, Exception exception, CancellationToken ct)
         where T : class
     {
+        ct.ThrowIfCancellationRequested();
         Log.Info($"A change of {kind.Type} was not saved: {ApiErrors.Kind(exception)}");
         switch (exception)
         {
@@ -225,11 +288,14 @@ public static class Records
                 break;
             case MatBizApiException { Status: 429 }:
                 break; // it asked for fewer questions, not for one more
+            case MatBizApiException api when ApiErrors.IsNotFound(api):
+                await LookAsync(run, kind, id, seen: 0, ct).ConfigureAwait(false); // the record, or only the action
+                break;
             default:
-                run.Wake(); // the server is away, or the record is: the sync finds out
+                run.Wake(); // the server is away: the sync finds out
                 break;
         }
 
-        return ApiErrors.ToBusiness(exception);
+        return ApiErrors.ToBusiness(exception, isOpen: attempt.State != AttemptState.Settled);
     }
 }

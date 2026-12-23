@@ -136,10 +136,10 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
     public async Task The_fake_server_of_the_tests_answers_as_the_real_one()
     {
         using var network = new HttpClient(ServerHttp.NewHandler());
-        var real = await TalkAsync(network, LiveServer.Address, (page, allow) => _browser.DecideAsync(page, code: null, allow));
+        var real = await TalkAsync(network, LiveServer.Address, "contacts", "name", (page, allow) => _browser.DecideAsync(page, code: null, allow));
         using var biz = new FakeMatBiz();
         using var memory = new HttpClient(biz, disposeHandler: false);
-        var fake = await TalkAsync(memory, "https://biz.example.com", (_, allow) =>
+        var fake = await TalkAsync(memory, "https://biz.example.com", FakeNotes.List, "title", (_, allow) =>
         {
             (allow ? (Action)biz.Approve : biz.Deny)();
             return Task.CompletedTask;
@@ -207,11 +207,14 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
 
     // ---------------------------------------------------------------------------------------------------------------- the same talk with both servers
 
-    /// <summary>One talk about everything the program asks today; each line is a question with the status and the form of the answer: its fields and their kinds, no value but the code and the pause.</summary>
-    private static async Task<List<string>> TalkAsync(HttpClient http, string server, Func<string, bool, Task> decide)
+    /// <summary>
+    /// One talk about everything the program asks today; each line is a question with the status and the form of the answer: its fields and their kinds, no value but the code and the pause.
+    /// A record is a contact at the real server and a note at the other one: <paramref name="list"/> is where it lives, <paramref name="name"/> the field a person types.
+    /// </summary>
+    private static async Task<List<string>> TalkAsync(HttpClient http, string server, string list, string name, Func<string, bool, Task> decide)
     {
         var lines = new List<string>();
-        async Task<JsonNode?> AskAsync(string what, string method, string path, JsonObject? body = null, string? key = null, string? company = null)
+        async Task<JsonNode?> AskAsync(string what, string method, string path, JsonObject? body = null, string? key = null, string? company = null, string? idempotencyKey = null)
         {
             using var request = new HttpRequestMessage(new HttpMethod(method), $"{server}/api/apps/v1/{path}");
             request.Content = body is null ? null : new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
@@ -219,6 +222,11 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
             if (company is not null)
             {
                 request.Headers.Add(ApiHeaders.Company, company);
+            }
+
+            if (idempotencyKey is not null)
+            {
+                request.Headers.Add(ApiHeaders.IdempotencyKey, idempotencyKey);
             }
 
             using var response = await http.SendAsync(request);
@@ -260,6 +268,44 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await ChangesAsync("changes after a cursor of nobody", "?since=nobody");
         await AskAsync("changes of a foreign company", "GET", "changes", key: key, company: Guid.NewGuid().ToString("D"));
         await AskAsync("changes, no key", "GET", "changes");
+
+        // one record from its beginning to its end, as Records changes it: every change with a key of its own unless it is sent again
+        var id = Guid.NewGuid().ToString("D");
+        async Task<long> RecordAsync(string what, string method, string? words = null, long? revision = null, string? idempotencyKey = null)
+        {
+            var body = method == "GET" ? null : new JsonObject { ["id"] = id };
+            if (words is not null)
+            {
+                body![name] = words;
+            }
+
+            if (revision is not null)
+            {
+                body!["revision"] = revision;
+            }
+
+            var answer = await AskAsync(what, method, method == "POST" ? list : $"{list}/{id}", body, key, company, method == "GET" ? null : idempotencyKey ?? Guid.NewGuid().ToString("D"));
+            var status = lines[^1].Split(' ').First(part => int.TryParse(part, out var number) && number is >= 200 and < 600);
+            var record = answer?["code"] is null ? answer : answer["current"];
+            // a contact has other fields than a note: the line says what the program builds on
+            lines[^1] = $"{what}: {method} {status} {answer?["code"]}, the record {record?["id"]?.GetValue<string>() == id} {record?[name]}, in current {answer?["current"] is not null}";
+            return record?["revision"]?.GetValue<long>() ?? 0;
+        }
+
+        var once = Guid.NewGuid().ToString("D");
+        var first = await RecordAsync("a new record", "POST", "The talk of the tests", idempotencyKey: once);
+        await RecordAsync("the same call again", "POST", "The talk of the tests", idempotencyKey: once);
+        await RecordAsync("other words with its key", "POST", "Other words", idempotencyKey: once);
+        await RecordAsync("other words with its id", "POST", "Other words"); // the first words come back: what Records looks for before
+        await RecordAsync("how it is now", "GET");
+        var second = await RecordAsync("a change", "PUT", "The talk of the tests, changed", first);
+        await RecordAsync("a change of what was", "PUT", "Too late", first);
+        await RecordAsync("deleting what was", "DELETE", revision: first);
+        await RecordAsync("deleted", "DELETE", revision: second);
+        await RecordAsync("is it gone", "GET"); // asked after every delete
+        await RecordAsync("deleted again", "DELETE", revision: second);
+        await RecordAsync("a change of what is gone", "PUT", "Too late", second);
+        await RecordAsync("a new record with the id of a deleted one", "POST", "Too late");
         await AskAsync("the company of before", "GET", "me", key: key);
         await AskAsync("a foreign company", "GET", "me", key: key, company: Guid.NewGuid().ToString("D"));
         await AskAsync("no such way", "GET", "no-such-way", key: key);

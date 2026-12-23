@@ -165,10 +165,10 @@ public sealed class SyncTests : SyncWorld
         var calls = Biz.Calls.Count;
         var refused = new[]
         {
-            await Assert.ThrowsAsync<BusinessException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("Neu"))),
-            await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Neu"), 1)),
-            await Assert.ThrowsAsync<BusinessException>(() => Records.ActionAsync<NoteDto>(note.Id, "finish")),
-            await Assert.ThrowsAsync<BusinessException>(() => Records.DeleteAsync<NoteDto>(note.Id, 1)),
+            await Assert.ThrowsAsync<BusinessException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("Neu"), new WriteAttempt())),
+            await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Neu"), 1, new WriteAttempt())),
+            await Assert.ThrowsAsync<BusinessException>(() => Records.ActionAsync<NoteDto>(note.Id, "finish", new WriteAttempt())),
+            await Assert.ThrowsAsync<BusinessException>(() => Records.DeleteAsync<NoteDto>(note.Id, 1, new WriteAttempt())),
         };
         Assert.All(refused, error => Assert.Equal("Ohne Verbindung zum Server lässt sich nichts speichern.", error.Message));
         Assert.Equal(calls, Biz.Calls.Count); // before any call
@@ -379,7 +379,7 @@ public sealed class SyncTests : SyncWorld
 
         // a change that is answered after the switch: the server did it, this company's cache does not get it
         var save = Biz.HoldCall($"POST {FakeNotes.List}");
-        var created = Records.CreateAsync<NoteDto>(FakeNotes.Input("Noch in Alpenklang"));
+        var created = Records.CreateAsync<NoteDto>(FakeNotes.Input("Noch in Alpenklang"), new WriteAttempt());
         await Until(() => Biz.CallsOf($"POST {FakeNotes.List}").Count == 1);
         await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
         Assert.True(await SyncService.SyncNowAsync());

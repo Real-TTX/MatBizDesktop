@@ -27,6 +27,9 @@ public abstract class SyncWorld : IDisposable
 
     private protected FakeNotes Notes => Biz.Notes();
 
+    /// <summary>What happens in the moment before a change is sent again.</summary>
+    protected Action? BeforeRepeat { get; set; }
+
     /// <summary>Every state the pages were told, one after the other without repetitions.</summary>
     protected List<SyncState> States { get; } = [];
 
@@ -104,13 +107,14 @@ public abstract class SyncWorld : IDisposable
 
     private Task WaitAsync(TimeSpan time, CancellationToken ct)
     {
+        if (time < TimeSpan.FromSeconds(3))
+        {
+            BeforeRepeat?.Invoke();
+            return Task.CompletedTask; // a change that is sent again
+        }
+
         lock (_pauses)
         {
-            if (time < TimeSpan.FromSeconds(3))
-            {
-                return Task.CompletedTask; // a change that is sent again
-            }
-
             _pauses.Add(time);
             _pause = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             return _pause.Task.WaitAsync(ct);

@@ -426,6 +426,10 @@ internal sealed class CacheStore : IDisposable
         return () => _own[(type, id)] = new OwnChange(revision, IsDeleted: true, ++_moment);
     }).Count > 0;
 
+    /// <summary>The state in which a record is here; null when it is not.</summary>
+    public long? RevisionOf(string type, Guid id) =>
+        Query("SELECT Revision FROM Record WHERE Type = $type AND Id = $id", reader => reader.GetInt64(0), ("$type", type), ("$id", Text(id))) is [var revision, ..] ? revision : null;
+
     /// <summary>Every record of a kind.</summary>
     public IReadOnlyList<CacheEdit> All(string type) =>
         Query("SELECT Id, Json FROM Record WHERE Type = $type AND Json IS NOT NULL", reader => new CacheEdit(type, Guid.Parse(reader.GetString(0)), reader.GetString(1)), ("$type", type));

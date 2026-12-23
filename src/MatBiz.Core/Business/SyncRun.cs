@@ -137,9 +137,15 @@ internal sealed class SyncRun
         return read;
     }
 
-    /// <summary>A record this computer deleted at the server.</summary>
-    public void Remove(CacheKind kind, Guid id, long revision) =>
-        EditOwn(() => _store?.Remove(kind.Module, kind.Type, id, revision) == true ? [new CacheEdit(kind.Type, id, null)] : []);
+    /// <summary>
+    /// A record the server does not have (any more), whatever the stream said. It stays away until the server has a newer state of it than the one here and the one that was
+    /// <paramref name="seen"/> (0: none).
+    /// </summary>
+    public void Remove(CacheKind kind, Guid id, long seen) => EditOwn(() =>
+    {
+        var revision = Math.Max(_store?.RevisionOf(kind.Type, id) ?? 0, seen);
+        return revision > 0 && _store?.Remove(kind.Module, kind.Type, id, revision) == true ? [new CacheEdit(kind.Type, id, null)] : [];
+    });
 
     public static Guid? IdOf(JsonElement record) =>
         record.ValueKind == JsonValueKind.Object && record.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String && id.TryGetGuid(out var value) ? value : null;

@@ -11,6 +11,8 @@ namespace MatBiz.Tests;
 public sealed class RecordTests : SyncWorld
 {
     private const string Post = "POST " + FakeNotes.List;
+    private const string MaybeSaved = "Vielleicht ist es schon gespeichert, versuch es noch einmal.";
+    private const string StillWorking = "Der Server arbeitet noch daran, versuch es gleich noch einmal.";
 
     [Fact]
     public async Task What_is_written_is_in_the_cache_at_once_and_comes_back_as_the_server_has_it()
@@ -20,14 +22,14 @@ public sealed class RecordTests : SyncWorld
         void Note(object? sender, CacheChangedEventArgs e) => changes += e.Affects<NoteDto>() ? 1 : 0;
         Cache.Changed += Note;
         var held = Biz.HoldCall("GET changes"); // the stream has no part in it
-        var note = await Records.CreateAsync<NoteDto>(FakeNotes.Input("Neu", "Text"));
+        var note = await Records.CreateAsync<NoteDto>(FakeNotes.Input("Neu", "Text"), new WriteAttempt());
         Assert.Equal((1, "Neu", "Text"), (note.Revision, note.Title, note.Text));
         Assert.Equal(note, Assert.Single(Cache.All<NoteDto>()));
-        var saved = await Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Geändert"), note.Revision);
+        var saved = await Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Geändert"), note.Revision, new WriteAttempt());
         Assert.Equal((2, "Geändert"), (saved.Revision, Cache.Find<NoteDto>(note.Id)!.Title));
-        var finished = await Records.ActionAsync<NoteDto>(note.Id, "finish");
+        var finished = await Records.ActionAsync<NoteDto>(note.Id, "finish", new WriteAttempt());
         Assert.True(finished.IsDone && Cache.Find<NoteDto>(note.Id)!.IsDone);
-        await Records.DeleteAsync<NoteDto>(note.Id, finished.Revision);
+        await Records.DeleteAsync<NoteDto>(note.Id, finished.Revision, new WriteAttempt());
         Assert.Empty(Cache.All<NoteDto>());
         Assert.Equal(4, changes);
         held.SetResult();
@@ -52,7 +54,7 @@ public sealed class RecordTests : SyncWorld
         await Open();
         await Until(() => Pauses.Count == 1);
         var calls = Biz.CallsOf("GET changes").Count;
-        await Records.CreateAsync<NoteDto>(FakeNotes.Input("Neu"));
+        await Records.CreateAsync<NoteDto>(FakeNotes.Input("Neu"), new WriteAttempt());
         await Until(() => Biz.CallsOf("GET changes").Count == calls + 1); // not after ten seconds
     }
 
@@ -63,15 +65,15 @@ public sealed class RecordTests : SyncWorld
         await Open();
         var theirs = Notes.ChangeOnServer(note.Id, old => old with { Title = "Von jemand anderem" });
         var held = Biz.HoldCall("GET changes");
-        var conflict = await Assert.ThrowsAsync<ConflictException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Von mir"), note.Revision));
+        var conflict = await Assert.ThrowsAsync<ConflictException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Von mir"), note.Revision, new WriteAttempt()));
         Assert.Equal("Dieser Datensatz wurde inzwischen geändert.", conflict.Message);
         Assert.Equal(theirs, conflict.Current);
         Assert.Equal(theirs, Cache.Find<NoteDto>(note.Id)); // before the stream brings it
         Assert.Equal(theirs, Notes.Find(note.Id)); // nothing was overwritten
         held.SetResult();
-        await Assert.ThrowsAsync<ConflictException>(() => Records.DeleteAsync<NoteDto>(note.Id, note.Revision));
+        await Assert.ThrowsAsync<ConflictException>(() => Records.DeleteAsync<NoteDto>(note.Id, note.Revision, new WriteAttempt()));
         Assert.NotNull(Notes.Find(note.Id));
-        Assert.Equal("Von mir", (await Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Von mir"), theirs.Revision)).Title); // after "Neu laden"
+        Assert.Equal("Von mir", (await Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Von mir"), theirs.Revision, new WriteAttempt())).Title); // after "Neu laden"
     }
 
     [Fact]
@@ -79,17 +81,17 @@ public sealed class RecordTests : SyncWorld
     {
         await Open();
         Biz.LostAnswers = 1; // the server did it, the answer never came
-        var note = await Records.CreateAsync<NoteDto>(FakeNotes.Input("Einmal"));
+        var note = await Records.CreateAsync<NoteDto>(FakeNotes.Input("Einmal"), new WriteAttempt());
         var calls = Biz.CallsOf(Post);
         Assert.Equal(2, calls.Count);
         Assert.Equal((calls[0].IdempotencyKey, calls[0].Body), (calls[1].IdempotencyKey, calls[1].Body));
         Assert.Equal(note, Assert.Single(Notes.All));
 
         Biz.LostAnswers = 1;
-        var saved = await Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Einmal geändert"), note.Revision);
+        var saved = await Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Einmal geändert"), note.Revision, new WriteAttempt());
         Assert.Equal(2, saved.Revision); // no conflict with the change of one's own
         Biz.LostAnswers = 1;
-        await Records.DeleteAsync<NoteDto>(note.Id, saved.Revision);
+        await Records.DeleteAsync<NoteDto>(note.Id, saved.Revision, new WriteAttempt());
         Assert.Empty(Notes.All);
         Assert.DoesNotContain(SyncState.Offline, States);
     }
@@ -141,20 +143,239 @@ public sealed class RecordTests : SyncWorld
     }
 
     [Fact]
+    public async Task A_form_of_one_company_never_writes_into_another()
+    {
+        var (saved, deleted, untouched) = (Notes.AddOnServer("Eins"), Notes.AddOnServer("Zwei"), Notes.AddOnServer("Drei"));
+        var connection = await Open();
+        var (never, lost, save, delete, finish) = (new WriteAttempt(), new WriteAttempt(), new WriteAttempt(), new WriteAttempt(), new WriteAttempt());
+        Func<Task>[] forms =
+        [
+            () => Records.CreateAsync<NoteDto>(FakeNotes.Input("Nie gesendet"), never),
+            () => Records.CreateAsync<NoteDto>(FakeNotes.Input("Ohne Antwort"), lost),
+            () => Records.SaveAsync<NoteDto>(saved.Id, FakeNotes.Input("Eins, geändert"), saved.Revision, save),
+            () => Records.DeleteAsync<NoteDto>(deleted.Id, deleted.Revision, delete),
+            () => Records.ActionAsync<NoteDto>(untouched.Id, "finish", finish),
+        ];
+        foreach (var form in forms[1..4])
+        {
+            Biz.LostAnswers = 2;
+            await Assert.ThrowsAsync<BusinessException>(form);
+        }
+
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        Assert.True(await SyncService.SyncNowAsync());
+        var there = Biz.Notes(SampleCompany.OtherId).AddOnServer("Alpenklang");
+        var calls = Biz.Calls.Count(call => call.IdempotencyKey is not null);
+        foreach (var form in forms)
+        {
+            Assert.Equal("Das gehört zu einer anderen Firma, wechsle zuerst dorthin.", (await Assert.ThrowsAsync<BusinessException>(form)).Message);
+        }
+
+        Assert.Equal(calls, Biz.Calls.Count(call => call.IdempotencyKey is not null)); // before any call
+        Assert.Equal([there], Biz.Notes(SampleCompany.OtherId).All);
+
+        // back in the company, also with a new key, the forms go on: each thing is there once
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
+        await SignIn(connection.Id);
+        Assert.True(await SyncService.SyncNowAsync());
+        foreach (var form in forms)
+        {
+            await form();
+        }
+
+        Assert.Equal(["Drei", "Eins, geändert", "Nie gesendet", "Ohne Antwort"], Notes.All.Select(note => note.Title).Order());
+        Assert.Equal(["Drei", "Eins, geändert", "Nie gesendet", "Ohne Antwort"], Titles());
+        Assert.True(Notes.Find(untouched.Id)!.IsDone);
+    }
+
+    [Fact]
+    public async Task A_record_the_server_locks_instead_of_deleting_stays()
+    {
+        var (note, gone) = (Notes.AddOnServer("Mit Rechnung"), Notes.AddOnServer("Weg"));
+        Notes.Retained.Add(note.Id);
+        await Open();
+        var held = Biz.HoldCall("GET changes"); // the stream has no part in it
+        var locked = await Records.DeleteAsync<NoteDto>(note.Id, note.Revision, new WriteAttempt());
+        Assert.Equal((2, true), (locked!.Revision, locked.IsLocked)); // the page can say so
+        Assert.Equal(locked, Cache.Find<NoteDto>(note.Id));
+
+        // once more: nothing changes at the server, so the stream never names the record again
+        Assert.Equal(locked, await Records.DeleteAsync<NoteDto>(note.Id, locked.Revision, new WriteAttempt()));
+        Assert.Equal(locked, Cache.Find<NoteDto>(note.Id));
+        held.SetResult();
+        Assert.True(await SyncService.SyncNowAsync());
+        await Restart();
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal(locked, Cache.Find<NoteDto>(note.Id));
+
+        // nobody can say what became of it: it stays until the stream names it
+        (Biz.Trouble, Biz.TroubleOnly) = (HttpStatusCode.InternalServerError, "GET " + FakeNotes.List);
+        held = Biz.HoldCall("GET changes");
+        Assert.Null(await Records.DeleteAsync<NoteDto>(gone.Id, gone.Revision, new WriteAttempt()));
+        Assert.NotNull(Cache.Find<NoteDto>(gone.Id));
+        held.SetResult();
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal([locked], Cache.All<NoteDto>());
+    }
+
+    [Fact]
+    public async Task The_same_words_are_looked_at_again_after_a_refusal()
+    {
+        var note = Notes.AddOnServer("Alt");
+        await Open();
+        var attempt = new WriteAttempt();
+        Notes.Refusal = "still_linked";
+        await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Neu"), note.Revision, attempt));
+        Notes.Refusal = null; // the link went in another window
+        var saved = await Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Neu"), note.Revision, attempt);
+        Assert.Equal((2, "Neu"), (saved.Revision, saved.Title));
+
+        // nobody heard the no: what comes later is not that old one
+        Notes.Refusal = "still_linked";
+        Biz.LostAnswers = 2;
+        await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Neuer"), saved.Revision, attempt));
+        Notes.Refusal = null;
+        Assert.Equal("Neuer", (await Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Neuer"), saved.Revision, attempt)).Title);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)] // nobody heard of the conflict
+    public async Task A_record_deleted_after_a_conflict_stays_away(int lostAnswers)
+    {
+        var note = Notes.AddOnServer("Anfang");
+        await Open();
+        Notes.ChangeOnServer(note.Id, old => old with { Title = "Von jemand anderem" });
+        var attempt = new WriteAttempt();
+        Biz.LostAnswers = lostAnswers;
+        await Assert.ThrowsAnyAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Von mir"), note.Revision, attempt));
+        Notes.DeleteOnServer(note.Id);
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Empty(Cache.All<NoteDto>());
+        await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Von mir"), note.Revision, attempt)); // not there, and no conflict
+        Assert.Empty(Cache.All<NoteDto>());
+    }
+
+    [Fact]
+    public async Task A_late_answer_never_undoes_what_others_did_since()
+    {
+        var (deleted, changed) = (Notes.AddOnServer("Eins"), Notes.AddOnServer("Zwei"));
+        await Open();
+        var (first, second) = (new WriteAttempt(), new WriteAttempt());
+        Biz.LostAnswers = 2;
+        await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(deleted.Id, FakeNotes.Input("Eins, neu"), deleted.Revision, first));
+        Biz.LostAnswers = 2;
+        await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(changed.Id, FakeNotes.Input("Zwei, neu"), changed.Revision, second));
+        Notes.DeleteOnServer(deleted.Id);
+        var theirs = Notes.ChangeOnServer(changed.Id, note => note with { Title = "Zwei, von jemand anderem" });
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal([theirs], Cache.All<NoteDto>());
+
+        Assert.Equal("Eins, neu", (await Records.SaveAsync<NoteDto>(deleted.Id, FakeNotes.Input("Eins, neu"), deleted.Revision, first)).Title); // it was saved, and has gone since
+        Assert.Equal(theirs, await Records.SaveAsync<NoteDto>(changed.Id, FakeNotes.Input("Zwei, neu"), changed.Revision, second));
+        Assert.Equal([theirs], Cache.All<NoteDto>());
+        await Restart();
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal([theirs], Cache.All<NoteDto>()); // in the file as well
+    }
+
+    [Fact]
+    public async Task A_record_the_server_does_not_have_leaves_the_cache()
+    {
+        var notes = new[] { "Speichern", "Aktion", "Löschen", "Bleibt" }.Select(title => Notes.AddOnServer(title)).ToList();
+        await Open();
+        foreach (var note in notes[..3])
+        {
+            Notes.Forget(note.Id); // whatever the cause: the stream does not say it
+        }
+
+        await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(notes[0].Id, FakeNotes.Input("Neu"), 1, new WriteAttempt()));
+        Assert.Equal(["Aktion", "Bleibt", "Löschen"], Titles());
+        await Assert.ThrowsAsync<BusinessException>(() => Records.ActionAsync<NoteDto>(notes[1].Id, "finish", new WriteAttempt()));
+        Assert.Equal(["Bleibt", "Löschen"], Titles());
+        Assert.Null(await Records.DeleteAsync<NoteDto>(notes[2].Id, 1, new WriteAttempt())); // gone is what the person wanted
+        Assert.Equal(["Bleibt"], Titles());
+
+        // an action an older server does not know is a 404 as well, and the record is there
+        await Assert.ThrowsAsync<BusinessException>(() => Records.ActionAsync<NoteDto>(notes[3].Id, "of-tomorrow", new WriteAttempt()));
+        Assert.Equal(["Bleibt"], Titles());
+    }
+
+    [Fact]
+    public async Task Nobody_reads_that_nothing_was_saved_when_it_may_be()
+    {
+        await Open();
+        var attempt = new WriteAttempt();
+        Biz.LostAnswers = 1;
+        BeforeRepeat = Biz.GoOffline; // the server has it, and the network goes away
+        Assert.Equal(MaybeSaved, (await Assert.ThrowsAsync<BusinessException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("Einmal"), attempt))).Message);
+        await Until(() => SyncService.Status.State == SyncState.Offline);
+        Assert.Equal(MaybeSaved, (await Assert.ThrowsAsync<BusinessException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("Einmal"), attempt))).Message);
+        Assert.Equal("Ohne Verbindung zum Server lässt sich nichts speichern.",
+            (await Assert.ThrowsAsync<BusinessException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("Nie gesendet"), new WriteAttempt()))).Message);
+
+        BeforeRepeat = null;
+        Biz.GoOnline();
+        Assert.True(await SyncService.SyncNowAsync());
+        var note = await Records.CreateAsync<NoteDto>(FakeNotes.Input("Einmal"), attempt);
+        Assert.Equal(note, Assert.Single(Notes.All));
+
+        foreach (var status in new[] { HttpStatusCode.TooManyRequests, HttpStatusCode.InternalServerError })
+        {
+            Biz.LostAnswers = 1;
+            BeforeRepeat = () => (Biz.Trouble, Biz.TroubleOnly) = (status, "PUT");
+            Assert.Equal(MaybeSaved, (await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input($"Mit {status}"), note.Revision, attempt))).Message);
+            (BeforeRepeat, Biz.Trouble) = (null, null);
+            note = await Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input($"Mit {status}"), note.Revision, attempt);
+        }
+
+        Assert.Equal(3, note.Revision); // each change once
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // the first words are refused in the end
+    public async Task Other_words_wait_while_the_server_works_on_the_first_ones(bool isRefused)
+    {
+        await Open();
+        var attempt = new WriteAttempt();
+        (Notes.SlowCalls, Biz.LostAnswers) = (1, 1);
+        Assert.Equal(StillWorking, (await Assert.ThrowsAsync<BusinessException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("Erster Text"), attempt))).Message);
+        Assert.Equal(StillWorking, (await Assert.ThrowsAsync<BusinessException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("Besserer Text"), attempt))).Message);
+        Notes.Refusal = isRefused ? "still_linked" : null;
+        Notes.FinishSlow();
+        Notes.Refusal = null;
+        if (!isRefused)
+        {
+            for (var press = 0; press < 2; press++)
+            {
+                var conflict = await Assert.ThrowsAsync<ConflictException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("Besserer Text"), attempt));
+                Assert.Equal("Erster Text", ((NoteDto)conflict.Current!).Title);
+            }
+
+            Assert.Equal("Erster Text", Assert.Single(Notes.All).Title);
+            return;
+        }
+
+        Assert.Equal("Besserer Text", (await Records.CreateAsync<NoteDto>(FakeNotes.Input("Besserer Text"), attempt)).Title);
+        Assert.Equal("Besserer Text", Assert.Single(Notes.All).Title);
+    }
+
+    [Fact]
     public async Task Problem_details_become_a_message_at_the_field()
     {
         var note = Notes.AddOnServer("Alt");
         await Open();
-        var rule = await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input(""), note.Revision));
+        var rule = await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input(""), note.Revision, new WriteAttempt()));
         Assert.Equal(("title", $"Words of the server about {FakeMatBiz.Key}."), (rule.Field, rule.Message)); // the sentence of the rule is the one of the server
         Assert.Equal([note], Cache.All<NoteDto>());
-        Assert.Equal("title", (await Assert.ThrowsAsync<BusinessException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("")))).Field);
+        Assert.Equal("title", (await Assert.ThrowsAsync<BusinessException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input(""), new WriteAttempt()))).Field);
 
         // trouble that is not about what the person typed gets words of MatBiz
         async Task<string> Refusal(HttpStatusCode status, string code)
         {
             (Biz.Trouble, Biz.TroubleCode, Biz.TroubleOnly) = (status, code, "PUT");
-            var refused = await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Neu"), note.Revision));
+            var refused = await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Neu"), note.Revision, new WriteAttempt()));
             Assert.Null(refused.Field);
             Biz.Trouble = null;
             return refused.Message;
@@ -171,7 +392,7 @@ public sealed class RecordTests : SyncWorld
 
         Biz.RemoveDevice();
         Assert.Equal("Dieser Computer ist am Server nicht mehr angemeldet.",
-            (await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Neu"), note.Revision))).Message);
+            (await Assert.ThrowsAsync<BusinessException>(() => Records.SaveAsync<NoteDto>(note.Id, FakeNotes.Input("Neu"), note.Revision, new WriteAttempt()))).Message);
         await Until(() => SyncService.Status.State == SyncState.Lost);
     }
 
@@ -180,7 +401,7 @@ public sealed class RecordTests : SyncWorld
     {
         await Open();
         Notes.StillRunning = 3;
-        Assert.Equal("Neu", (await Records.CreateAsync<NoteDto>(FakeNotes.Input("Neu"))).Title);
+        Assert.Equal("Neu", (await Records.CreateAsync<NoteDto>(FakeNotes.Input("Neu"), new WriteAttempt())).Title);
         Assert.Single(Biz.CallsOf(Post).Select(call => call.IdempotencyKey).Distinct());
         Assert.Equal(4, Biz.CallsOf(Post).Count);
 
@@ -208,7 +429,7 @@ public sealed class RecordTests : SyncWorld
         await Open();
         using var leave = new CancellationTokenSource();
         var held = Biz.HoldCall(Post);
-        var create = Records.CreateAsync<NoteDto>(FakeNotes.Input("Seite verlassen"), ct: leave.Token);
+        var create = Records.CreateAsync<NoteDto>(FakeNotes.Input("Seite verlassen"), new WriteAttempt(), ct: leave.Token);
         await Until(() => Biz.CallsOf(Post).Count == 1);
         await leave.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => create);
@@ -219,7 +440,7 @@ public sealed class RecordTests : SyncWorld
 
         // the network goes away in the middle: the person hears it, and the state follows at once
         Biz.GoOffline();
-        Assert.Equal("Ohne Verbindung zum Server lässt sich nichts speichern.", (await Assert.ThrowsAsync<BusinessException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("Zu spät")))).Message);
+        Assert.Equal("Ohne Verbindung zum Server lässt sich nichts speichern.", (await Assert.ThrowsAsync<BusinessException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("Zu spät"), new WriteAttempt()))).Message);
         await Until(() => SyncService.Status.State == SyncState.Offline);
     }
 
@@ -234,8 +455,8 @@ public sealed class RecordTests : SyncWorld
         Assert.Single(Cache.All<NoteDto>(FakeNotes.Type));
         Assert.Single(Cache.All<NoteDto>("sample.other"));
         Assert.Equal((2, 2), (Cache.All<NoteDto>().Count, Cache.Count<NoteDto>()));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("Wohin?")));
-        Assert.Equal("Dorthin", (await Records.CreateAsync<NoteDto>(FakeNotes.Input("Dorthin"), type: FakeNotes.Type)).Title);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Records.CreateAsync<NoteDto>(FakeNotes.Input("Wohin?"), new WriteAttempt()));
+        Assert.Equal("Dorthin", (await Records.CreateAsync<NoteDto>(FakeNotes.Input("Dorthin"), new WriteAttempt(), type: FakeNotes.Type)).Title);
         Assert.Throws<InvalidOperationException>(() => CacheKinds.Register(FakeNotes.Module, "sample.late", new RecordPaths("x"), NoteJson.Default.NoteDto, note => note.Title, _ => "")); // a cache is open
     }
 
