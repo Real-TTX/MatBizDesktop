@@ -331,6 +331,11 @@ internal sealed class CacheStore : IDisposable
             var own = _own.Where(change => change.Value is { IsDeleted: false } && change.Value.Moment > asked).Select(change => change.Key).ToHashSet();
             var kept = own.Select(key => ReadRow(key.Type, key.Id)).OfType<Row>().ToList();
             Run("DELETE FROM Record");
+            foreach (var key in _own.Where(change => change.Value.Moment <= asked).Select(change => change.Key).ToList())
+            {
+                _own.Remove(key); // the server knew of it when it began anew (it may have been set up from a backup, where the deleted record is back)
+            }
+
             foreach (var row in kept)
             {
                 Put(row.Module, row.Type, row.Id, row.Revision, row.Json, row.ChangedAt);

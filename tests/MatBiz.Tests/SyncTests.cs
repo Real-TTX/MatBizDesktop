@@ -347,6 +347,9 @@ public sealed class SyncTests : SyncWorld
         Assert.Null(Json());
         store.Apply([Entry(8)], "g", isFull: false, store.Ask()); // restored at the server
         Assert.Equal("""{"revision":8}""", Json());
+        Assert.True(store.Remove("sample", FakeNotes.Type, id, 8));
+        store.Apply([Entry(2)], "h", isFull: true, store.Ask()); // the server was set up from a backup of before
+        Assert.Equal("""{"revision":2}""", Json());
     }
 
     [Fact]
