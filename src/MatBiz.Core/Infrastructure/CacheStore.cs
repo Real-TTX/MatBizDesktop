@@ -201,7 +201,7 @@ internal sealed class CacheStore : IDisposable
         }
     }
 
-    internal static bool IsDamage(SqliteException exception) => exception.SqliteErrorCode is 11 or 26; // SQLITE_CORRUPT, SQLITE_NOTADB
+    internal static bool IsDamage(SqliteException exception) => exception.SqliteErrorCode is 1 or 11 or 26; // SQLITE_ERROR (a table is missing), SQLITE_CORRUPT, SQLITE_NOTADB
 
     private static SqliteConnection OpenFile(string path, CacheOwner owner)
     {

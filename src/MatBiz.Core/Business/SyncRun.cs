@@ -212,12 +212,14 @@ internal sealed class SyncRun
                 await PauseAsync(pause, ct).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (Exception) when (ct.IsCancellationRequested)
         {
+            // the company or the connection was left, or the program ends
         }
         catch (Exception exception)
         {
             Log.Error("The sync ended", exception);
+            SetStatus(SyncState.Offline); // nothing comes any more: the pages must not say that it does
         }
         finally
         {
@@ -428,7 +430,17 @@ internal sealed class SyncRun
     }
 
     /// <summary>Asks who is signed in; what follows from it (another company, no key any more) the session does.</summary>
-    private static Task ReadMeAsync(CancellationToken ct) => ConnectionService.QuietlyAsync(() => Session.RefreshAsync(ct));
+    private static async Task ReadMeAsync(CancellationToken ct)
+    {
+        try
+        {
+            await ConnectionService.QuietlyAsync(() => Session.RefreshAsync(ct)).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (!ct.IsCancellationRequested)
+        {
+            Log.Warning($"Who is signed in could not be asked: {ApiErrors.Kind(exception)}"); // the records go on without it
+        }
+    }
 
     private void RememberMe(CacheStore store)
     {

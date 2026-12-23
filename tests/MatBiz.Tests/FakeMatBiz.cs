@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Web;
 using MatBiz.Contracts.Client;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
@@ -9,9 +10,10 @@ using MatBiz.Core.Infrastructure;
 namespace MatBiz.Tests;
 
 /// <summary>
-/// MatBiz's client API in memory (docs/API.md of the server), as the real one answers: the sign-in of a device, <c>me</c> per company, <c>DELETE device</c>, problem details with a fixed code. It
-/// answers for every address, each one a server of its own; the packages of the modules add their endpoints here. While it lives, no call of MatBiz leaves the test. That it answers as the real
-/// one is what <c>LiveServerTests.The_fake_server_of_the_tests_answers_as_the_real_one</c> compares.
+/// MatBiz's client API in memory (docs/API.md of the server), as the real one answers: the sign-in of a device, <c>me</c> per company, <c>changes</c>, <c>DELETE device</c>, problem details with a
+/// fixed code. The records of its companies are notes (<see cref="FakeNotes"/>, a kind only the tests have). It answers for every address, each one a server of its own; the packages of the
+/// modules add their endpoints here. While it lives, no call of MatBiz leaves the test. That it answers as the real one is what
+/// <c>LiveServerTests.The_fake_server_of_the_tests_answers_as_the_real_one</c> compares.
 /// </summary>
 internal sealed class FakeMatBiz : HttpMessageHandler
 {
@@ -24,12 +26,14 @@ internal sealed class FakeMatBiz : HttpMessageHandler
     private const string DeviceCode = "secret-code-of-the-device";
 
     /// <summary>What there is behind a key; any other path is 404, with a key or without.</summary>
-    private static readonly string[] Paths = ["me", "device"];
+    private static readonly string[] Paths = ["me", "device", "changes"];
 
     private readonly Lock _gate = new();
     private readonly List<Device> _devices = [];
     private readonly List<Call> _calls = [];
     private readonly Dictionary<Guid, TaskCompletionSource> _held = [];
+    private readonly Dictionary<Guid, FakeNotes> _notes = [];
+    private readonly List<(string Name, TaskCompletionSource Source)> _heldCalls = [];
     private TaskCompletionSource _decision = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string _signIn = "none";
     private int _keys;
@@ -60,6 +64,55 @@ internal sealed class FakeMatBiz : HttpMessageHandler
 
     /// <summary>The status of every answer but the sign-in's (503: a server that is just starting).</summary>
     public HttpStatusCode? Trouble { get; set; }
+
+    /// <summary>How long the server asks to wait when it is in <see cref="Trouble"/>.</summary>
+    public TimeSpan? RetryAfter { get; set; }
+
+    /// <summary>Only the calls whose name starts with this are in <see cref="Trouble"/> (<c>GET changes</c>); null: all.</summary>
+    public string? TroubleOnly { get; set; }
+
+    /// <summary>The code of <see cref="Trouble"/>.</summary>
+    public string TroubleCode { get; set; } = "trouble";
+
+    /// <summary>So many of the next changes are done, but their answers never arrive: the program waits until it gives up.</summary>
+    public int LostAnswers { get; set; }
+
+    /// <summary>The modules that are on beside the ones of the sample company.</summary>
+    public IReadOnlyList<string> MoreModules { get; set; } = [FakeNotes.Module];
+
+    /// <summary>The entries of one answer of <c>changes</c>.</summary>
+    public int PageSize { get; set; } = 2000;
+
+    /// <summary>What <c>changes</c> answers instead, given the cursor it was asked with.</summary>
+    public Func<string?, ChangesDto>? ChangesInstead { get; set; }
+
+    /// <summary>The notes of a company; null: the sample one.</summary>
+    public FakeNotes Notes(Guid? company = null)
+    {
+        lock (_gate)
+        {
+            var id = company ?? SampleCompany.Id;
+            return _notes.TryGetValue(id, out var notes) ? notes : _notes[id] = new FakeNotes(_gate, id);
+        }
+    }
+
+    public void GoOffline() => IsReachable = false;
+
+    public void GoOnline() => IsReachable = true;
+
+    /// <summary>The calls of this name, in their order.</summary>
+    public IReadOnlyList<Call> CallsOf(string name) => [.. Calls.Where(call => call.Name == name)];
+
+    /// <summary>The answer to the next call of this name (<c>GET changes</c>) is made at once and comes only when the returned source is completed.</summary>
+    public TaskCompletionSource HoldCall(string name)
+    {
+        lock (_gate)
+        {
+            var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _heldCalls.Add((name, source));
+            return source;
+        }
+    }
 
     /// <summary>The body of the last <c>device/start</c>.</summary>
     public JsonObject? LastSignIn { get; private set; }
@@ -135,13 +188,27 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         Task held = Task.CompletedTask;
         lock (_gate)
         {
-            _calls.Add(new Call(uri.Authority, $"{request.Method} {path}", key, company, request.Headers.UserAgent.ToString()));
+            var name = $"{request.Method} {path}";
+            var idempotencyKey = request.Headers.TryGetValues(ApiHeaders.IdempotencyKey, out var keys) ? keys.Single() : null;
+            _calls.Add(new Call(uri.Authority, name, key, company, request.Headers.UserAgent.ToString(), idempotencyKey, body?.ToJsonString(), Uri.UnescapeDataString(uri.Query)));
             if (!IsReachable)
             {
                 throw new HttpRequestException(HttpRequestError.ConnectionError, "No connection could be made.");
             }
 
-            answer = Answer(uri, request.Method, path, key, company, body);
+            answer = Answer(uri, request.Method, path, key, company, body, idempotencyKey);
+            if (idempotencyKey is not null && LostAnswers > 0)
+            {
+                LostAnswers--;
+                throw new TaskCanceledException("No answer in time.", new TimeoutException()); // as HttpClient ends a call that takes too long
+            }
+
+            if (_heldCalls.FindIndex(call => call.Name == name) is var at and >= 0)
+            {
+                held = _heldCalls[at].Source.Task;
+                _heldCalls.RemoveAt(at);
+            }
+
             if (path == "me" && Guid.TryParse(company, out var id) && _held.Remove(id, out var source))
             {
                 held = source.Task;
@@ -152,7 +219,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         return answer;
     }
 
-    private HttpResponseMessage Answer(Uri uri, HttpMethod method, string path, string? key, string? company, JsonObject? body)
+    private HttpResponseMessage Answer(Uri uri, HttpMethod method, string path, string? key, string? company, JsonObject? body, string? idempotencyKey)
     {
         if (RedirectTo is { } target)
         {
@@ -177,12 +244,14 @@ internal sealed class FakeMatBiz : HttpMessageHandler
                 return Error(HttpStatusCode.NotFound, ApiCodes.NotFound);
         }
 
-        if (Trouble is { } trouble)
+        if (Trouble is { } trouble && (TroubleOnly is null || $"{method} {path}".StartsWith(TroubleOnly, StringComparison.Ordinal)))
         {
-            return Error(trouble, "trouble");
+            var answer = Error(trouble, TroubleCode);
+            answer.Headers.RetryAfter = RetryAfter is { } time ? new System.Net.Http.Headers.RetryConditionHeaderValue(time) : null;
+            return answer;
         }
 
-        if (!Paths.Contains(path))
+        if (!Paths.Contains(path) && !FakeNotes.Has(path))
         {
             return Error(HttpStatusCode.NotFound, ApiCodes.NotFound);
         }
@@ -204,6 +273,11 @@ internal sealed class FakeMatBiz : HttpMessageHandler
             return Error(HttpStatusCode.Forbidden, ApiCodes.CompanyForbidden);
         }
 
+        if (path == "changes" || FakeNotes.Has(path))
+        {
+            return Records(method.Method, path, HttpUtility.ParseQueryString(uri.Query)["since"], body, idempotencyKey, Notes(wanted ?? LastCompany));
+        }
+
         return (method.Method, path) switch
         {
             ("GET", "me") => new HttpResponseMessage(HttpStatusCode.OK)
@@ -213,6 +287,22 @@ internal sealed class FakeMatBiz : HttpMessageHandler
             _ => Error(HttpStatusCode.NotFound, ApiCodes.NotFound),
         };
     }
+
+    private HttpResponseMessage Records(string method, string path, string? since, JsonObject? body, string? idempotencyKey, FakeNotes notes)
+    {
+        if (path == "changes")
+        {
+            var changes = ChangesInstead?.Invoke(since) ?? notes.Changes(since, PageSize, string.Join(',', MoreModules));
+            return Text(HttpStatusCode.OK, JsonSerializer.Serialize(changes, MatBizJson.Default.ChangesDto));
+        }
+
+        var (status, answer, code, field) = notes.Answer(method, path, body, idempotencyKey);
+        return code is null ? Text(status, answer?.ToJsonString()) : Error(status, code, field: field, current: answer);
+    }
+
+    private static HttpResponseMessage Text(HttpStatusCode status, string? json) => json is null
+        ? new HttpResponseMessage(status)
+        : new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
     private MeDto Me(string account, Guid? company)
     {
@@ -224,7 +314,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
             Companies = Companies,
             Company = named is null ? null : sample.Company! with { Id = named.Id, Name = named.Name },
             Rights = named is null ? [] : sample.Rights,
-            Modules = named is null ? [] : sample.Modules,
+            Modules = named is null ? [] : [.. sample.Modules, .. MoreModules.Select((module, at) => new MeModuleDto(module, module, "operations", "box", 200 + at))],
             Features = named is null ? [] : sample.Features,
         };
     }
@@ -270,13 +360,23 @@ internal sealed class FakeMatBiz : HttpMessageHandler
     }
 
     /// <summary>Problem details; those of the sign-in name the code and the sentence a second time, as every Mat server does there.</summary>
-    private static HttpResponseMessage Error(HttpStatusCode status, string code, bool ofSignIn = false)
+    private static HttpResponseMessage Error(HttpStatusCode status, string code, bool ofSignIn = false, string? field = null, JsonNode? current = null)
     {
         var sentence = $"Words of the server about {Key}."; // it may hold anything, also the key: MatBiz shows its own
         var problem = new JsonObject
         {
             ["type"] = $"https://biz.example.com/docs/API.md#{code.Replace('_', '-')}", ["title"] = code, ["status"] = (int)status, ["detail"] = sentence, ["code"] = code,
         };
+        if (field is not null)
+        {
+            problem["field"] = field;
+        }
+
+        if (current is not null)
+        {
+            problem["current"] = current;
+        }
+
         if (ofSignIn)
         {
             (problem["error"], problem["message"]) = (code, sentence);
@@ -288,7 +388,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
     private static HttpResponseMessage Json(JsonObject body) => new(HttpStatusCode.OK) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
 
     /// <summary>One call as the server saw it.</summary>
-    internal sealed record Call(string Host, string Name, string? Key, string? Company, string UserAgent);
+    internal sealed record Call(string Host, string Name, string? Key, string? Company, string UserAgent, string? IdempotencyKey = null, string? Body = null, string Query = "");
 
     private sealed record Device(string Host, string Key, string Account);
 }
