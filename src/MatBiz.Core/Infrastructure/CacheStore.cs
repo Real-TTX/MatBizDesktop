@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using MatBiz.Contracts.Client;
+using MatBiz.Core.Models;
 using Microsoft.Data.Sqlite;
 
 namespace MatBiz.Core.Infrastructure;
@@ -129,8 +130,8 @@ internal sealed class CacheStore : IDisposable
         }
     }
 
-    /// <summary>Deletes what is cached of a connection, but the file somebody works with (it belongs to who is signed in now).</summary>
-    public static void DeleteAll(Guid connection)
+    /// <summary>Deletes what is cached of a connection, but the file somebody works with (it belongs to who is signed in now) and those of the companies in <paramref name="kept"/>.</summary>
+    public static void DeleteAll(Guid connection, IReadOnlySet<Guid>? kept = null)
     {
         lock (InUse)
         {
@@ -142,7 +143,7 @@ internal sealed class CacheStore : IDisposable
                     return;
                 }
 
-                foreach (var path in Directory.EnumerateFiles(folder, "*.db").Where(path => !InUse.Contains(path)).ToList())
+                foreach (var path in Free(folder).Where(path => CompanyOf(path) is not { } company || kept?.Contains(company) != true))
                 {
                     DeleteFile(path);
                 }
@@ -160,8 +161,8 @@ internal sealed class CacheStore : IDisposable
         }
     }
 
-    /// <summary>Deletes the caches of connections that are gone (MatBiz ended while it disconnected, a file was locked).</summary>
-    public static void DeleteOrphans(Func<IEnumerable<Guid>> connections)
+    /// <summary>Deletes what nobody reads any more because MatBiz ended or a file was locked at the time: the caches of connections that are gone, and those of the account a connection had before.</summary>
+    public static void DeleteOrphans(Func<IEnumerable<Connection>> connections)
     {
         try
         {
@@ -172,10 +173,19 @@ internal sealed class CacheStore : IDisposable
 
             // the folders first: a connection that is made meanwhile is in the list by then
             var folders = Directory.EnumerateDirectories(AppPaths.CacheDirectory).Select(Path.GetFileName).ToList();
-            var known = connections().ToHashSet();
+            var known = connections().ToDictionary(connection => connection.Id);
             foreach (var name in folders)
             {
-                if (Guid.TryParse(name, out var id) && !known.Contains(id))
+                if (!Guid.TryParse(name, out var id))
+                {
+                    continue;
+                }
+
+                if (known.TryGetValue(id, out var connection))
+                {
+                    DeleteForeign(connection);
+                }
+                else
                 {
                     DeleteAll(id);
                 }
@@ -186,6 +196,40 @@ internal sealed class CacheStore : IDisposable
             Log.Warning($"The caches could not be looked through: {Reason(exception)}");
         }
     }
+
+    private static void DeleteForeign(Connection owner)
+    {
+        lock (InUse)
+        {
+            foreach (var path in Free(FolderOf(owner.Id)))
+            {
+                try
+                {
+                    if (CompanyOf(path) is { } company && !IsFileOf(path, new CacheOwner(owner.Id, company, owner.AccountId, owner.ServerUrl)))
+                    {
+                        DeleteFile(path);
+                    }
+                }
+                catch (Exception exception) when (exception is SqliteException or IOException or UnauthorizedAccessException)
+                {
+                    Log.Warning($"A cache could not be looked at: {Reason(exception)}"); // whoever opens it finds out
+                }
+            }
+        }
+    }
+
+    private static bool IsFileOf(string path, CacheOwner owner)
+    {
+        using var connection = NewConnection(path, SqliteOpenMode.ReadWrite);
+        connection.Open();
+        Execute(connection, "PRAGMA busy_timeout = 1000");
+        return IsOf(connection, owner);
+    }
+
+    /// <summary>The files of a connection nobody works with.</summary>
+    private static List<string> Free(string folder) => [.. Directory.EnumerateFiles(folder, "*.db").Where(path => !InUse.Contains(path))];
+
+    private static Guid? CompanyOf(string path) => Guid.TryParse(Path.GetFileNameWithoutExtension(path), out var company) ? company : null;
 
     /// <summary>The bytes the cache of a company takes on the disk.</summary>
     public static long SizeOf(Guid connection, Guid company)

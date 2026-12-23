@@ -1,3 +1,4 @@
+using MatBiz.Contracts.Client;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
 
@@ -18,6 +19,7 @@ public static class SyncService
     private static volatile SyncRun? _run;
     private static volatile SyncStatus _status = new(SyncState.None);
     private static string _modules = "";
+    private static MeDto? _tidied;
     private static bool _isStarted;
 
     /// <summary>The state, the time of the last sync or what can be written changed (any thread).</summary>
@@ -156,12 +158,15 @@ public static class SyncService
     private static void Follow()
     {
         bool isOther;
+        var answer = Session.Answer;
         lock (Gate)
         {
             if (!_isStarted)
             {
                 return;
             }
+
+            (answer, _tidied) = ReferenceEquals(answer?.Me, _tidied) ? (null, _tidied) : (answer, answer?.Me);
 
             var access = Session.Access;
             var modules = string.Join(' ', Session.Me?.Modules.Select(module => module.Id) ?? []);
@@ -180,6 +185,11 @@ public static class SyncService
             }
 
             _status = _run?.Status ?? (ConnectionService.Current is { State: not ConnectionState.Connected } lost ? new SyncStatus(SyncState.Lost, lost.Host) : new SyncStatus(SyncState.None));
+        }
+
+        if (answer is { } news)
+        {
+            _ = Task.Run(() => DeleteLeftAsync(news.Connection, news.Me));
         }
 
         if (isOther)
@@ -209,11 +219,28 @@ public static class SyncService
         }
     }
 
+    /// <summary>The records of a company the person may not work in any more leave this computer; those of the one that was open as soon as its sync has ended.</summary>
+    private static async Task DeleteLeftAsync(Guid connection, MeDto me)
+    {
+        try
+        {
+            await EndedAsync(run => run.ConnectionId == connection).ConfigureAwait(false);
+            if (ReferenceEquals(Session.Answer?.Me, me)) // else a newer answer does it
+            {
+                CacheStore.DeleteAll(connection, me.Companies.Select(company => company.Id).ToHashSet());
+            }
+        }
+        catch (Exception exception)
+        {
+            Log.Error("The cache of a company that was left was not deleted", exception); // nobody waits for this work
+        }
+    }
+
     private static void DeleteOrphans()
     {
         try
         {
-            CacheStore.DeleteOrphans(() => ConnectionService.List().Select(connection => connection.Id));
+            CacheStore.DeleteOrphans(ConnectionService.List);
         }
         catch (Exception exception)
         {

@@ -66,6 +66,9 @@ public static class Session
 
     internal static ServerAccess? Access => _open.Access;
 
+    /// <summary>What the server of the open connection said last about who is signed in; null while it is only remembered (<see cref="Begin"/>).</summary>
+    internal static (Guid Connection, MeDto Me)? Answer => _open is { Access: { } access, Me: { } me, ReadAt: not null } ? (access.ConnectionId, me) : null;
+
     /// <summary>Who is signed in there, as long as <paramref name="client"/> is the one of the open connection.</summary>
     internal static MeDto? MeOf(MatBizClient client) => _open is { Access: { } access } open && ReferenceEquals(access.Client, client) ? open.Me : null;
 

@@ -630,6 +630,49 @@ public sealed class SyncTests : SyncWorld
     }
 
     [Fact]
+    public async Task The_cache_of_a_company_the_person_left_is_deleted()
+    {
+        var connection = await Open();
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        Assert.True(await SyncService.SyncNowAsync());
+        var (first, second) = (FileOf(connection), FileOf(connection, SampleCompany.OtherId));
+        Assert.True(File.Exists(first) && File.Exists(second));
+
+        // the company that is not open
+        var both = Biz.Companies;
+        Biz.Companies = [new MeCompanyChoiceDto(SampleCompany.OtherId, SampleCompany.OtherName)];
+        await Session.RefreshAsync();
+        await Until(() => !File.Exists(first));
+        Assert.True(File.Exists(second));
+
+        // the one that is open: its file is free only when its sync has ended
+        Biz.Companies = both;
+        await Session.RefreshAsync();
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
+        Assert.True(await SyncService.SyncNowAsync());
+        Biz.Companies = [new MeCompanyChoiceDto(SampleCompany.OtherId, SampleCompany.OtherName)];
+        Biz.LastCompany = SampleCompany.OtherId;
+        Assert.False(await SyncService.SyncNowAsync());
+        await Until(() => !File.Exists(first));
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.True(File.Exists(second));
+    }
+
+    [Fact]
+    public async Task A_cache_of_the_account_before_is_deleted_at_the_next_start()
+    {
+        var connection = await Open();
+        await SyncService.StopAsync();
+        CacheStore.Open(OwnerOf(connection) with { CompanyId = SampleCompany.OtherId, AccountId = Guid.NewGuid() }).Dispose(); // it was locked when the account changed
+        var file = FileOf(connection, SampleCompany.OtherId);
+        Assert.True(File.Exists(file));
+        Biz.GoOffline(); // no answer of the server has a part in it
+        await Restart();
+        await Until(() => !File.Exists(file));
+        Assert.True(File.Exists(FileOf(connection)));
+    }
+
+    [Fact]
     public async Task A_module_that_is_switched_off_hides_its_records_and_a_company_that_is_gone_gives_way()
     {
         Notes.AddOnServer("Versteckt");
