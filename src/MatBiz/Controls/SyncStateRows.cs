@@ -37,7 +37,7 @@ public sealed class SyncStateRows : UserControl
         _words = new StackPanel { Children = { _state, _host }, VerticalAlignment = VerticalAlignment.Center };
         _server = new StackPanel { Children = { Row(new Panel { Width = 18, Height = 18, VerticalAlignment = VerticalAlignment.Center, Children = { server, _dot } }, _words) } };
         _syncedRow = Row(Icon("refresh"), _synced);
-        _rows = new StackPanel { Spacing = 8, Margin = new Thickness(13, 8, 8, 8), Background = Brushes.Transparent, Children = { _server, _syncedRow } };
+        _rows = new StackPanel { Spacing = 8, Margin = new Thickness(13, 8, 8, 8), Children = { _server, _syncedRow } };
         Content = _rows;
         _timer.Tick += (_, _) => Refresh();
         Ui.WhileShown(this, Subscribe, Unsubscribe, Load);

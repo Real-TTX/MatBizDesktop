@@ -223,6 +223,8 @@ public static class Records
             case MatBizApiException { Code: ApiCodes.IdempotencyMismatch }:
                 ProblemReports.WriteFault($"{kind.Type}: the server got the same Idempotency-Key with other words.");
                 break;
+            case MatBizApiException { Status: 429 }:
+                break; // it asked for fewer questions, not for one more
             default:
                 run.Wake(); // the server is away, or the record is: the sync finds out
                 break;
