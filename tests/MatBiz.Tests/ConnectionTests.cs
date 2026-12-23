@@ -586,10 +586,4 @@ public sealed class ConnectionTests : IDisposable
 
         Assert.True(condition());
     }
-
-    /// <summary>Reports at once, where it is called.</summary>
-    private sealed class Report<T>(Action<T> report) : IProgress<T>
-    {
-        void IProgress<T>.Report(T value) => report(value);
-    }
 }

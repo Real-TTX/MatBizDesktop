@@ -31,6 +31,7 @@ The product is called **MatBiz** everywhere; "MatBiz Desktop" stands only in Abo
     dark and in the smallest window (960 × 600; `MATBIZ_SCREENSHOTS=<folder>` keeps those pictures), About, the name rule, no colour of its own, the copy of MatDesktop unchanged), `TitleBarTests`, `UpdateTests` (the page and the check in the background), `ConnectionSignInTests` (the pages of the connections and the company in the title bar), `LanguageTests` (no German text in the English program). Every UI test ends
     with no exception a handler threw on the dispatcher (`TestApp.LateErrors`): the end of its `TestData` checks it.
   - What only macOS can do (Security.framework, `access`, the update script) is a thin call; what its answers mean is a pure function every system tests.
+  - `LiveServerTests` walk through the connections against a real MatBiz server on this computer and compare `FakeMatBiz` with it; skipped unless `MATBIZ_LIVE_SERVER` (localhost only), `MATBIZ_LIVE_USER` and `MATBIZ_LIVE_PASSWORD` (a test account of a server with demo data) are set. Run them (`--filter LiveServerTests`) when the sign-in or `me` changes on either side.
   - Tests never touch real data, the key store, the network, the registry (but a key of their own) or LaunchAgents (`TestData`: the keys lie in memory, a call to a server fails without a `FakeMatBiz`).
 - **Snapshots**: `dotnet run --project src/MatBiz -- --snapshot docs/images [--language en]` draws every window headless, light and dark: clock 14.12.2026 09:47,
   version 0.1.0, channel nightly, computer ANNA-PC, company Klangwerk HiFi GmbH (`SampleCompany`, no server). A new page goes into `Snapshot.cs` (`FileNames` and `RenderMainWindow`). Look at the pictures after a change of the UI.
@@ -62,7 +63,7 @@ src/MatBiz.Core       (no UI) models, business layer (static classes), infrastru
   Platform/            WindowActivation, FileSystemActions, StorageException, Windows/ (ShellLink, EnvironmentChange), Mac/ (ObjC, MacTrash)
 src/MatBiz            the app (Avalonia)
   Program, App         start, one instance, setup, tray, language, theme (the accent #17b0a7 stands only in the call of MatTheme.Install)
-  MainWindow           title bar (in the middle the company: CompanySwitch), menu (MatDesktop's MatNav with a MatNavModel) and the page; Esc goes back
+  MainWindow           title bar (over it, in the middle of the window, the company: CompanySwitch), menu (MatDesktop's MatNav with a MatNavModel) and the page; Esc goes back
   Pages/               StartPage, ConnectionsPage, ConnectionForm, SettingsPage (tabs Allgemein, Updates, Erweitert), AboutPage; ConnectionViews (states in words, "Trennen"), PageActions (errors at the field)
   Controls/, Dialogs/  CompanySwitch, InfoBar, ActionBar, FormErrors, IconLabel, Spinner, Formats; ConfirmDialog, ProblemReportDialog. New pages take MatDesktop's MatPage, MatFormFields, MatEntryList
   Setup/, Tray/        MatBizSetup (the program is its own setup), TrayIcon; TrayBehavior ("Anwendung ins Tray minimieren", off by default)

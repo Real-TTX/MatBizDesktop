@@ -1,0 +1,418 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using MatBiz.Contracts.Client;
+using MatBiz.Core.Business;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
+using MatDesktop;
+
+namespace MatBiz.Tests;
+
+/// <summary>
+/// The connections against a real MatBiz server on this computer, over the network and with the waits of the program: what <see cref="FakeMatBiz"/> only plays. Skipped unless
+/// <c>MATBIZ_LIVE_SERVER</c>, <c>MATBIZ_LIVE_USER</c> and <c>MATBIZ_LIVE_PASSWORD</c> name a server on localhost and a test account with several companies (the demo data of the server makes them).
+/// The person in the browser is a <see cref="LiveBrowser"/>. The server takes 30 calls of the sign-in a minute, one run needs most of them: wait a minute before the next.
+/// </summary>
+public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>, IAsyncLifetime
+{
+    private readonly TestData _data = new();
+    private readonly LiveBrowser _browser;
+
+    public LiveServerTests(LiveBrowser browser)
+    {
+        _browser = browser;
+        ServerHttp.UseHandlerForTests(null); // the network, exactly as the program takes it; keys and database stay those of the test
+    }
+
+    private static string ThisComputer => MatDeviceClient.DefaultDeviceName(AppInfo.ProductName);
+
+    /// <summary>What a run that failed left at the server is gone; without a server the tests are skipped and there is nothing to do.</summary>
+    public async Task InitializeAsync()
+    {
+        if (LiveServer.Missing is null && (await _browser.DevicesAsync()).Any(device => device.Name == ThisComputer))
+        {
+            await _browser.RemoveAsync(ThisComputer);
+        }
+    }
+
+    public Task DisposeAsync()
+    {
+        _data.Dispose();
+        return Task.CompletedTask;
+    }
+
+    [LiveServerFact]
+    public async Task This_computer_signs_in_and_reads_who_works_where()
+    {
+        using var network = new Recorder();
+        ServerHttp.UseHandlerForTests(network);
+        var connection = await SignInAsync(allow: true, before: () => UntilAsync(() => network.Answers.Contains("POST device/poll 428"))); // asked once before the person decided
+        Assert.NotNull(connection);
+        Assert.Equal((LiveServer.Address, LiveServer.User, ConnectionState.Connected, true), (connection.ServerUrl, connection.AccountName, connection.State, connection.IsOpen));
+        Assert.Equal(connection, Assert.Single(ConnectionService.List()));
+
+        var me = Session.Me!;
+        Assert.Equal(LiveServer.User, me.Person!.Email);
+        Assert.Equal(("matbiz-desktop", ThisComputer), (me.Device!.Client, me.Device.Name));
+        Assert.True(me.Companies.Count > 1, "The account needs several companies: make the demo data of the server.");
+        Assert.Equal((connection.CompanyId, connection.CompanyName), (me.Company!.Id, me.Company.Name));
+        Assert.True(Session.Can(me.Rights[0]) && Session.HasModule(me.Modules[0].Id) && Session.Has(me.Features[0]));
+        var device = Assert.Single(await _browser.DevicesAsync(), device => device.Name == ThisComputer);
+        Assert.Contains(OperatingSystem.IsWindows() ? "Windows" : OperatingSystem.IsMacOS() ? "macOS" : "Linux", device.Program, StringComparison.OrdinalIgnoreCase);
+
+        // another company: its own answer, kept over a restart; one that is not (any more) theirs gives way to one that is
+        var other = me.Companies.First(company => company.Id != me.Company.Id);
+        await ConnectionService.ChooseCompanyAsync(other.Id);
+        Assert.Equal((other.Id, other.Name), (Session.Company!.Id, Session.Company.Name));
+        Session.Reset();
+        Database.Close();
+        await ConnectionService.OpenLastAsync();
+        Assert.Equal(other.Id, Session.Company?.Id);
+        AppStore.SetCompany(connection.Id, ConnectionService.Find(connection.Id)!.KeyId, Guid.NewGuid(), "Gone");
+        await ConnectionService.OpenAsync(connection.Id);
+        Assert.Contains("GET me 403", network.Answers);
+        Assert.Contains(me.Companies, company => company.Id == Session.Company!.Id);
+
+        var before = ConnectionService.Find(connection.Id)!;
+        Assert.Equal((ConnectionState.Connected, Session.Company!.Id), (before.State, before.CompanyId!.Value));
+        var asked = network.Answers.Count;
+        Assert.Equal(ConnectionState.Connected, (await ConnectionService.CheckAsync(connection.Id)).State);
+        Assert.Equal(["GET me 200"], network.Answers.Skip(asked));
+        Assert.True(await ConnectionService.DisconnectAsync(connection.Id));
+    }
+
+    [LiveServerFact]
+    public async Task Connecting_again_ends_the_old_key_and_disconnecting_the_new_one()
+    {
+        var connection = (await SignInAsync(allow: true))!;
+        var old = KeyOf(connection);
+        await AssertWorksAsync(old);
+
+        var again = (await SignInAsync(allow: true, connection.Id))!;
+        var key = KeyOf(again);
+        Assert.True(old != key && again.Id == connection.Id);
+        Assert.Equal(connection.CompanyId, again.CompanyId);
+        await AssertEndedAsync(old);
+        await AssertWorksAsync(key);
+        Assert.Single(await _browser.DevicesAsync(), device => device.Name == ThisComputer); // one device for this computer, not two
+
+        Assert.True(await ConnectionService.DisconnectAsync(again.Id));
+        await AssertEndedAsync(key);
+        Assert.DoesNotContain(await _browser.DevicesAsync(), device => device.Name == ThisComputer);
+        Assert.Empty(ConnectionService.List());
+        Assert.Null(Session.Me);
+    }
+
+    [LiveServerFact]
+    public async Task Refusing_in_the_browser_ends_the_sign_in_with_a_sentence()
+    {
+        var refused = await Assert.ThrowsAsync<BusinessException>(() => SignInAsync(allow: false));
+        Assert.Equal(("Du hast diesen Computer im Browser abgelehnt.", ConnectionService.AddressField), (refused.Message, refused.Field));
+        Assert.Empty(ConnectionService.List());
+        Assert.DoesNotContain(await _browser.DevicesAsync(), device => device.Name == ThisComputer);
+    }
+
+    [LiveServerFact]
+    public async Task A_computer_removed_in_the_browser_is_lost_until_it_signs_in_again()
+    {
+        var connection = (await SignInAsync(allow: true))!;
+        var old = KeyOf(connection);
+        await _browser.RemoveAsync(ThisComputer);
+        Assert.Equal(ConnectionState.Lost, (await ConnectionService.CheckAsync(connection.Id)).State);
+        Assert.Null(Session.Me);
+        await AssertEndedAsync(old);
+
+        var again = (await SignInAsync(allow: true, connection.Id))!;
+        Assert.Equal((connection.Id, ConnectionState.Connected, connection.CompanyId), (again.Id, again.State, again.CompanyId));
+        await _browser.RemoveAsync(ThisComputer);
+        Assert.True(await ConnectionService.DisconnectAsync(again.Id)); // the server answers 401: disconnected already, no question
+    }
+
+    [LiveServerFact]
+    public async Task The_fake_server_of_the_tests_answers_as_the_real_one()
+    {
+        using var network = new HttpClient(ServerHttp.NewHandler());
+        var real = await TalkAsync(network, LiveServer.Address, (page, allow) => _browser.DecideAsync(page, code: null, allow));
+        using var biz = new FakeMatBiz();
+        using var memory = new HttpClient(biz, disposeHandler: false);
+        var fake = await TalkAsync(memory, "https://biz.example.com", (_, allow) =>
+        {
+            (allow ? (Action)biz.Approve : biz.Deny)();
+            return Task.CompletedTask;
+        });
+        Assert.Equal(real.Count, fake.Count);
+        var differences = real.Zip(fake).Where(pair => pair.First != pair.Second).Select(pair => $"\nreal {pair.First}\nfake {pair.Second}").ToList();
+        Assert.True(differences.Count == 0, string.Concat(differences));
+    }
+
+    /// <summary>Signs in as the program does; the person signs in at the server when needed, compares the code and decides. What goes wrong in the browser ends the sign-in and fails the test.</summary>
+    private async Task<Connection?> SignInAsync(bool allow, Guid? id = null, Func<Task>? before = null)
+    {
+        using var end = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var shown = "";
+        var person = Task.CompletedTask;
+        var progress = new Report<MatDeviceStart>(start => shown = start.UserCode);
+        async Task DecideAsync(string page)
+        {
+            try
+            {
+                await (before?.Invoke() ?? Task.CompletedTask);
+                await _browser.DecideAsync(page, shown, allow);
+            }
+            catch
+            {
+                await end.CancelAsync();
+                throw;
+            }
+        }
+
+        void Open(string page) => person = DecideAsync(page);
+        try
+        {
+            return id is { } known
+                ? await ConnectionService.ReconnectAsync(known, LiveServer.Address, Open, progress, end.Token)
+                : await ConnectionService.ConnectAsync(LiveServer.Address, Open, progress, end.Token);
+        }
+        finally
+        {
+            await person;
+        }
+    }
+
+    private static string KeyOf(Connection connection) => DeviceKeys.Read(connection.KeyId, AppStore.ProtectedKeyOf(connection)!)!;
+
+    private static async Task AssertWorksAsync(string key) => Assert.Equal(LiveServer.User, (await ClientOf(key).MeAsync()).Person?.Email);
+
+    private static async Task AssertEndedAsync(string key)
+    {
+        var refused = await Assert.ThrowsAsync<MatBizApiException>(() => ClientOf(key).MeAsync());
+        Assert.Equal((401, ApiCodes.Unauthorized), (refused.Status, refused.Code));
+    }
+
+    private static MatBizClient ClientOf(string key) => new ServerAccess(Guid.NewGuid(), Guid.NewGuid(), LiveServer.Address, key, company: null).Client;
+
+    private static async Task UntilAsync(Func<bool> condition)
+    {
+        for (var round = 0; round < 300 && !condition(); round++)
+        {
+            await Task.Delay(50);
+        }
+
+        Assert.True(condition());
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- the same talk with both servers
+
+    /// <summary>One talk about everything the program asks today; each line is a question with the status and the form of the answer: its fields and their kinds, no value but the code and the pause.</summary>
+    private static async Task<List<string>> TalkAsync(HttpClient http, string server, Func<string, bool, Task> decide)
+    {
+        var lines = new List<string>();
+        async Task<JsonNode?> AskAsync(string what, string method, string path, JsonObject? body = null, string? key = null, string? company = null)
+        {
+            using var request = new HttpRequestMessage(new HttpMethod(method), $"{server}/api/apps/v1/{path}");
+            request.Content = body is null ? null : new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+            request.Headers.Authorization = key is null ? null : new AuthenticationHeaderValue("Bearer", key);
+            if (company is not null)
+            {
+                request.Headers.Add(ApiHeaders.Company, company);
+            }
+
+            using var response = await http.SendAsync(request);
+            var text = await response.Content.ReadAsStringAsync();
+            var answer = text.Length == 0 ? null : JsonNode.Parse(text);
+            lines.Add($"{what}: {method} {path} {(int)response.StatusCode} {response.Content.Headers.ContentType?.MediaType} {answer?["code"]}{answer?["interval"]} {Form(answer)}");
+            return answer;
+        }
+
+        async Task<JsonObject> StartAsync(bool allow)
+        {
+            var start = (await AskAsync("start", "POST", "device/start", new JsonObject { ["client"] = "matbiz-desktop", ["deviceName"] = "The talk of the tests", ["platform"] = "windows" }))!;
+            var code = new JsonObject { ["deviceCode"] = start["deviceCode"]!.GetValue<string>() };
+            await AskAsync("nobody decided", "POST", "device/poll", code);
+            await decide(start["verificationUrl"]!.GetValue<string>(), allow);
+            return code;
+        }
+
+        await AskAsync("refused", "POST", "device/poll", await StartAsync(allow: false));
+        var allowed = await StartAsync(allow: true);
+        var key = (await AskAsync("allowed", "POST", "device/poll", allowed))!["token"]!.GetValue<string>();
+        await AskAsync("used code", "POST", "device/poll", allowed);
+        await AskAsync("no key", "GET", "me");
+        await AskAsync("wrong key", "GET", "me", key: "mbz_wrong");
+        var companies = (await AskAsync("me", "GET", "me", key: key))!["companies"]!;
+        lines.RemoveAt(lines.Count - 1); // its company is null as long as this person chose none
+        await AskAsync("a company", "GET", "me", key: key, company: companies[0]!["id"]!.GetValue<string>());
+        await AskAsync("the company of before", "GET", "me", key: key);
+        await AskAsync("a foreign company", "GET", "me", key: key, company: Guid.NewGuid().ToString("D"));
+        await AskAsync("no such way", "GET", "no-such-way", key: key);
+        await AskAsync("no such way, no key", "GET", "no-such-way");
+        await AskAsync("signed off", "DELETE", "device", key: key);
+        await AskAsync("signed off already", "DELETE", "device", key: key);
+        await AskAsync("ended key", "GET", "me", key: key);
+        return lines;
+    }
+
+    private static string Form(JsonNode? node) => node switch
+    {
+        null => "null",
+        JsonObject json => "{" + string.Join(',', json.OrderBy(field => field.Key, StringComparer.Ordinal).Select(field => $"{field.Key}:{Form(field.Value)}")) + "}",
+        JsonArray list => $"[{(list.Count == 0 ? "" : Form(list[0]))}]",
+        _ => node.GetValueKind() is JsonValueKind.True or JsonValueKind.False ? "Bool" : node.GetValueKind().ToString(),
+    };
+
+    /// <summary>The network, and what came back from it: <c>GET me 200</c>.</summary>
+    private sealed class Recorder() : DelegatingHandler(ServerHttp.NewHandler())
+    {
+        private readonly List<string> _answers = [];
+
+        public IReadOnlyList<string> Answers
+        {
+            get
+            {
+                lock (_answers)
+                {
+                    return [.. _answers];
+                }
+            }
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = await base.SendAsync(request, cancellationToken);
+            lock (_answers)
+            {
+                _answers.Add($"{request.Method} {request.RequestUri!.AbsolutePath.Replace("/api/apps/v1/", "", StringComparison.Ordinal)} {(int)response.StatusCode}");
+            }
+
+            return response;
+        }
+    }
+
+    /// <summary>
+    /// The person in the browser: an HTTP client with cookies that reads the pages of the server and sends their forms as they stand there (with the token against forgery). It signs in where the
+    /// server asks for it and comes back to the page it wanted.
+    /// </summary>
+    public sealed class LiveBrowser : IDisposable
+    {
+        private readonly HttpClient _http = new(new SocketsHttpHandler { CookieContainer = new CookieContainer() });
+
+        public void Dispose() => _http.Dispose();
+
+        /// <summary>Opens the page of a sign-in, compares the code (null: does not look) and presses "Erlauben" or "Ablehnen".</summary>
+        internal async Task DecideAsync(string address, string? code, bool allow)
+        {
+            var page = await OpenAsync(address);
+            var form = Block(page.Html, "<form id=\"device-link-form\"", "</form>");
+            var there = Decode(Regex.Match(form, "data-device-code[^>]*>([^<]*)<").Groups[1].Value);
+            Assert.True(code is null || code == there, $"The program shows {code}, the page {there}.");
+            var target = Regex.Match(form, $"formaction=\"([^\"]*handler={(allow ? "Allow" : "Deny")}[^\"]*)\"").Groups[1].Value;
+            page = await SendAsync(page.Address, target, form, []);
+            Assert.Equal("/Account/Devices", page.Address.AbsolutePath);
+        }
+
+        /// <summary>"Verbundene Geräte".</summary>
+        internal async Task<IReadOnlyList<LiveDevice>> DevicesAsync() => Devices((await OpenAsync(LiveServer.Address + "/Account/Devices")).Html);
+
+        /// <summary>"Trennen" in the list of the server.</summary>
+        internal async Task RemoveAsync(string name)
+        {
+            var page = await OpenAsync(LiveServer.Address + "/Account/Devices");
+            var device = Assert.Single(Devices(page.Html), device => device.Name == name);
+            var target = Regex.Match(device.Row, "<form[^>]*action=\"([^\"]*)\"").Groups[1].Value;
+            page = await SendAsync(page.Address, target, device.Row, []);
+            Assert.DoesNotContain(Devices(page.Html), left => left.Name == name);
+        }
+
+        private static List<LiveDevice> Devices(string html) =>
+        [
+            .. Regex.Matches(html, "<tr>.*?</tr>", RegexOptions.Singleline).Select(row => row.Value).Where(row => row.Contains("handler=Disconnect", StringComparison.Ordinal))
+                .Select(row => (Row: row, Cells: Regex.Matches(row, "<td[^>]*>(.*?)</td>", RegexOptions.Singleline)))
+                .Select(row => new LiveDevice(Decode(row.Cells[0].Groups[1].Value), Decode(row.Cells[1].Groups[1].Value), row.Row)),
+        ];
+
+        private async Task<Page> OpenAsync(string address)
+        {
+            var page = await ReadAsync(await _http.GetAsync(address));
+            if (page.Address.AbsolutePath != "/Account/Login")
+            {
+                return page;
+            }
+
+            var form = Block(page.Html, "<form id=\"login-form\"", "</form>");
+            var back = await SendAsync(page.Address, page.Address.PathAndQuery, form, new() { ["Email"] = LiveServer.User, ["Password"] = LiveServer.Password });
+            Assert.True(back.Address.AbsolutePath != "/Account/Login", "The server did not take the test account.");
+            Assert.Equal(new Uri(address).PathAndQuery, back.Address.PathAndQuery); // the way back kept the code
+            return back;
+        }
+
+        /// <summary>Sends a form with its hidden fields.</summary>
+        private async Task<Page> SendAsync(Uri page, string target, string form, Dictionary<string, string> typed)
+        {
+            foreach (Match field in Regex.Matches(form, "<input[^>]*type=\"hidden\"[^>]*>"))
+            {
+                typed[Attribute(field.Value, "name")] = Attribute(field.Value, "value");
+            }
+
+            Assert.Contains("__RequestVerificationToken", typed.Keys);
+            using var content = new FormUrlEncodedContent(typed);
+            return await ReadAsync(await _http.PostAsync(new Uri(page, Decode(target)), content));
+        }
+
+        private static async Task<Page> ReadAsync(HttpResponseMessage response)
+        {
+            using (response)
+            {
+                var address = response.RequestMessage!.RequestUri!;
+                Assert.True(response.IsSuccessStatusCode, $"{address.AbsolutePath} answered {(int)response.StatusCode}.");
+                return new Page(address, await response.Content.ReadAsStringAsync());
+            }
+        }
+
+        private static string Block(string html, string start, string end)
+        {
+            var from = html.IndexOf(start, StringComparison.Ordinal);
+            Assert.True(from >= 0, $"The page has no {start}");
+            return html[from..html.IndexOf(end, from, StringComparison.Ordinal)];
+        }
+
+        private static string Attribute(string tag, string name) => Decode(Regex.Match(tag, $"\\b{name}=\"([^\"]*)\"").Groups[1].Value);
+
+        private static string Decode(string html) => WebUtility.HtmlDecode(html).Trim();
+
+        private sealed record Page(Uri Address, string Html);
+    }
+
+    /// <summary>A row of "Verbundene Geräte".</summary>
+    internal sealed record LiveDevice(string Name, string Program, string Row);
+}
+
+/// <summary>The server and the test account of <see cref="LiveServerTests"/>, from the environment only.</summary>
+internal static class LiveServer
+{
+    public static string Address { get; } = Read("SERVER").TrimEnd('/');
+
+    public static string User { get; } = Read("USER");
+
+    public static string Password { get; } = Read("PASSWORD");
+
+    /// <summary>Why the tests are skipped, or null.</summary>
+    public static string? Missing { get; } =
+        Address.Length == 0 || User.Length == 0 || Password.Length == 0
+            ? "Needs a running MatBiz server on this computer: set MATBIZ_LIVE_SERVER (http://localhost:<port>), MATBIZ_LIVE_USER and MATBIZ_LIVE_PASSWORD (a test account)."
+            : Uri.TryCreate(Address, UriKind.Absolute, out var uri) && uri.IsLoopback
+                ? null
+                : "MATBIZ_LIVE_SERVER is not on this computer: these tests connect and remove devices, so they only take localhost.";
+
+    private static string Read(string name) => Environment.GetEnvironmentVariable("MATBIZ_LIVE_" + name)?.Trim() ?? "";
+}
+
+/// <summary>A test that needs the server of <see cref="LiveServer"/>.</summary>
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class LiveServerFactAttribute : FactAttribute
+{
+    public LiveServerFactAttribute() => Skip = LiveServer.Missing;
+}

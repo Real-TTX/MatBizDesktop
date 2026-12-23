@@ -10,7 +10,8 @@ namespace MatBiz.Tests;
 
 /// <summary>
 /// MatBiz's client API in memory (docs/API.md of the server), as the real one answers: the sign-in of a device, <c>me</c> per company, <c>DELETE device</c>, problem details with a fixed code. It
-/// answers for every address, each one a server of its own; the packages of the modules add their endpoints here. While it lives, no call of MatBiz leaves the test.
+/// answers for every address, each one a server of its own; the packages of the modules add their endpoints here. While it lives, no call of MatBiz leaves the test. That it answers as the real
+/// one is what <c>LiveServerTests.The_fake_server_of_the_tests_answers_as_the_real_one</c> compares.
 /// </summary>
 internal sealed class FakeMatBiz : HttpMessageHandler
 {
@@ -21,6 +22,9 @@ internal sealed class FakeMatBiz : HttpMessageHandler
 
     private const string Api = "/api/apps/v1/";
     private const string DeviceCode = "secret-code-of-the-device";
+
+    /// <summary>What there is behind a key; any other path is 404, with a key or without.</summary>
+    private static readonly string[] Paths = ["me", "device"];
 
     private readonly Lock _gate = new();
     private readonly List<Device> _devices = [];
@@ -165,7 +169,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
                 return Json(new JsonObject
                 {
                     ["deviceCode"] = DeviceCode, ["userCode"] = UserCode, ["verificationUrl"] = $"{uri.Scheme}://{uri.Authority}/Account/Devices/Link?code={UserCode}",
-                    ["interval"] = 5, ["expiresIn"] = 600,
+                    ["interval"] = 3, ["expiresIn"] = 600,
                 });
             case ("POST", "device/poll") when SupportsSignIn:
                 return Poll(uri.Authority, body?["deviceCode"]?.GetValue<string>());
@@ -176,6 +180,11 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         if (Trouble is { } trouble)
         {
             return Error(trouble, "trouble");
+        }
+
+        if (!Paths.Contains(path))
+        {
+            return Error(HttpStatusCode.NotFound, ApiCodes.NotFound);
         }
 
         if (_devices.Find(device => device.Host == uri.Authority && device.Key == key) is not { } known)
@@ -227,7 +236,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         switch (code == DeviceCode ? _signIn : "expired")
         {
             case "pending":
-                return Error((HttpStatusCode)428, ApiCodes.AuthorizationPending);
+                return Error((HttpStatusCode)428, ApiCodes.AuthorizationPending, ofSignIn: true);
             case "approved":
                 _signIn = "done";
                 var key = KeyInstead ?? (++_keys == 1 ? Key : Key + _keys);
@@ -236,9 +245,9 @@ internal sealed class FakeMatBiz : HttpMessageHandler
                 _devices.Add(new Device(host, key, Account));
                 return Json(new JsonObject { ["token"] = key, ["accountName"] = "Anna Beispiel" });
             case "denied":
-                return Error(HttpStatusCode.BadRequest, ApiCodes.AccessDenied);
+                return Error(HttpStatusCode.BadRequest, ApiCodes.AccessDenied, ofSignIn: true);
             default:
-                return Error(HttpStatusCode.BadRequest, ApiCodes.ExpiredToken);
+                return Error(HttpStatusCode.BadRequest, ApiCodes.ExpiredToken, ofSignIn: true);
         }
     }
 
@@ -260,12 +269,21 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         }
     }
 
-    private static HttpResponseMessage Error(HttpStatusCode status, string code) => new(status)
+    /// <summary>Problem details; those of the sign-in name the code and the sentence a second time, as every Mat server does there.</summary>
+    private static HttpResponseMessage Error(HttpStatusCode status, string code, bool ofSignIn = false)
     {
-        // the sentence of a server may hold anything, also the key: MatBiz shows its own
-        Content = new StringContent(
-            new JsonObject { ["title"] = code, ["status"] = (int)status, ["detail"] = $"Words of the server about {Key}.", ["code"] = code }.ToJsonString(), Encoding.UTF8, "application/problem+json"),
-    };
+        var sentence = $"Words of the server about {Key}."; // it may hold anything, also the key: MatBiz shows its own
+        var problem = new JsonObject
+        {
+            ["type"] = $"https://biz.example.com/docs/API.md#{code.Replace('_', '-')}", ["title"] = code, ["status"] = (int)status, ["detail"] = sentence, ["code"] = code,
+        };
+        if (ofSignIn)
+        {
+            (problem["error"], problem["message"]) = (code, sentence);
+        }
+
+        return new HttpResponseMessage(status) { Content = new StringContent(problem.ToJsonString(), Encoding.UTF8, "application/problem+json") };
+    }
 
     private static HttpResponseMessage Json(JsonObject body) => new(HttpStatusCode.OK) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
 

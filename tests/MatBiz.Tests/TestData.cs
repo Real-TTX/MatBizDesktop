@@ -60,6 +60,12 @@ internal sealed class TestData : IDisposable
     }
 }
 
+/// <summary>Reports at once, where it is called.</summary>
+internal sealed class Report<T>(Action<T> report) : IProgress<T>
+{
+    void IProgress<T>.Report(T value) => report(value);
+}
+
 /// <summary>Where the sources are, for the tests that read them: the folder of MatBiz.slnx above the test run.</summary>
 internal static class Repository
 {
