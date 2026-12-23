@@ -89,6 +89,17 @@ public sealed class SyncTests : SyncWorld
         Assert.True(change.Affects<NoteDto>() && !change.IsEverything);
     }
 
+    [Theory]
+    [InlineData(1, 3)] // the server allows 600 calls a minute
+    [InlineData(30, 30)]
+    public async Task The_time_between_two_syncs_is_a_setting(int seconds, int expected)
+    {
+        SettingsService.Update(settings => settings with { SyncIntervalSeconds = seconds });
+        await Open();
+        await Until(() => Pauses.Count == 1);
+        Assert.Equal(TimeSpan.FromSeconds(expected), Pauses[0]);
+    }
+
     [Fact]
     public async Task A_full_answer_replaces_the_cache()
     {
