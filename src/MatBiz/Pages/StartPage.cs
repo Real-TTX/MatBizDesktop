@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using MatDesktop;
+using MatBiz.Controls;
 using MatBiz.Core.Business;
 using MatBiz.Core.Models;
 
@@ -9,6 +10,7 @@ namespace MatBiz.Pages;
 public sealed class StartPage : UserControl
 {
     private readonly MatPage _page = new(T("Start", "Home"));
+    private string? _sentence;
 
     public StartPage()
     {
@@ -24,19 +26,31 @@ public sealed class StartPage : UserControl
     {
         ConnectionService.Changed += OnChanged;
         Session.Changed += OnChanged;
+        SyncService.StatusChanged += OnStatusChanged;
     }
 
     private void Unsubscribe()
     {
         ConnectionService.Changed -= OnChanged;
         Session.Changed -= OnChanged;
+        SyncService.StatusChanged -= OnStatusChanged;
     }
 
     private void OnChanged(object? sender, EventArgs e) => Ui.Post(Load);
 
+    /// <summary>It comes with every sync: the page only changes when it says something else.</summary>
+    private void OnStatusChanged(object? sender, EventArgs e) => Ui.Post(() =>
+    {
+        if (ConnectionService.Current is { } connection && SyncViews.Sentence(connection, SyncService.Status) != _sentence)
+        {
+            Load();
+        }
+    });
+
     private void Load()
     {
         ActionButton = null;
+        _sentence = ConnectionService.Current is { } current ? SyncViews.Sentence(current, SyncService.Status) : null;
         _page.Body = ConnectionService.Current switch
         {
             null => new MatEmptyState("server", T("Noch kein Server verbunden", "No server connected yet"),
@@ -44,13 +58,16 @@ public sealed class StartPage : UserControl
                 Action("plug", T("Server verbinden", "Connect a server"), null)),
             { State: not ConnectionState.Connected } lost => new MatEmptyState("plug", ConnectionViews.Word(lost.State), ConnectionViews.Sentence(lost),
                 Action("globe", T("Neu verbinden", "Reconnect"), lost.Id)),
-            var open => new MatEmptyState("briefcase", open.CompanyName.Length > 0 ? open.CompanyName : T("Keine Firma", "No company"), Session.Me switch
-            {
-                null => F("{0} hat noch nicht geantwortet.", "{0} has not answered yet.", open.Host),
-                { Company: null } => T("Dein Konto arbeitet noch in keiner Firma.", "Your account does not work in a company yet."),
-                _ => ConnectionViews.Sentence(open),
-            }),
+            var open => WithOfflineNote(new MatEmptyState("briefcase", open.CompanyName.Length > 0 ? open.CompanyName : T("Keine Firma", "No company"),
+                Session.Me is { Company: null } ? T("Dein Konto arbeitet noch in keiner Firma.", "Your account does not work in a company yet.") : _sentence!)),
         };
+    }
+
+    private static DockPanel WithOfflineNote(Control body)
+    {
+        var note = new OfflineNote();
+        DockPanel.SetDock(note, Dock.Top);
+        return new DockPanel { Children = { note, body } };
     }
 
     private Button Action(string icon, string text, Guid? connection)

@@ -93,6 +93,14 @@
                     <controls:IconLabel Icon="external" Text="{mat:T Öffnen, Open}" />
                   </Button>
                 </mat:MatSettingRow>
+                <mat:MatSettingRow x:Name="CacheRow" Title="{mat:T 'Cache neu aufbauen', 'Rebuild cache'}">
+                  <StackPanel Orientation="Horizontal" Spacing="10">
+                    <controls:Spinner x:Name="CacheSpinner" IsVisible="False" VerticalAlignment="Center" />
+                    <Button x:Name="RebuildCacheButton" Click="OnRebuildCacheClick">
+                      <controls:IconLabel Icon="refresh" Text="{mat:T 'Neu aufbauen', Rebuild}" />
+                    </Button>
+                  </StackPanel>
+                </mat:MatSettingRow>
                 <mat:MatSettingRow Title="{mat:T Problembericht, 'Problem report'}" Description="{mat:T 'Stürzt MatBiz ab, liegt der Bericht im Log-Ordner.', 'If MatBiz crashes, the report is in the log folder.'}">
                   <Button Click="OnOpenLogFolderClick">
                     <controls:IconLabel Icon="file-text" Text="{mat:T 'Log-Ordner öffnen', 'Open log folder'}" />

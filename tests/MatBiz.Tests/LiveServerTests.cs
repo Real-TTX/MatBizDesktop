@@ -245,7 +245,21 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await AskAsync("wrong key", "GET", "me", key: "mbz_wrong");
         var companies = (await AskAsync("me", "GET", "me", key: key))!["companies"]!;
         lines.RemoveAt(lines.Count - 1); // its company is null as long as this person chose none
-        await AskAsync("a company", "GET", "me", key: key, company: companies[0]!["id"]!.GetValue<string>());
+        var company = companies[0]!["id"]!.GetValue<string>();
+        await AskAsync("a company", "GET", "me", key: key, company: company);
+        async Task<string> ChangesAsync(string what, string query)
+        {
+            var answer = (await AskAsync(what, "GET", "changes" + query, key: key, company: company))!;
+            // what changed, whether there is more and the cursor are the server's own: the line says what the cache builds on
+            lines[^1] = $"{what}: {string.Join(' ', answer.AsObject().Select(field => field.Key).Order())}, full {answer["full"]}, a list {answer["changes"] is JsonArray}";
+            return answer["cursor"]!.GetValue<string>();
+        }
+
+        var cursor = await ChangesAsync("changes from the beginning", "");
+        await ChangesAsync("changes after a cursor", "?since=" + Uri.EscapeDataString(cursor));
+        await ChangesAsync("changes after a cursor of nobody", "?since=nobody");
+        await AskAsync("changes of a foreign company", "GET", "changes", key: key, company: Guid.NewGuid().ToString("D"));
+        await AskAsync("changes, no key", "GET", "changes");
         await AskAsync("the company of before", "GET", "me", key: key);
         await AskAsync("a foreign company", "GET", "me", key: key, company: Guid.NewGuid().ToString("D"));
         await AskAsync("no such way", "GET", "no-such-way", key: key);

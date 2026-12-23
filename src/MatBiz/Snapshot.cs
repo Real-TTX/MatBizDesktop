@@ -48,7 +48,7 @@ internal static class Snapshot
         .. new[]
         {
             "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
-            "main-start", "connection-sign-in", "main-company", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
+            "main-start", "connection-sign-in", "main-company", "main-offline", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
         }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
     ];
 
@@ -221,7 +221,12 @@ internal static class Snapshot
         Session.OpenSample();
         AppStore.Save(removed, "");
         AppClock.Pin(Moment);
+        var online = new SyncStatus(SyncState.Online, SampleCompany.Connection.Host, Moment.AddSeconds(-12), CanWrite: true);
+        SyncService.ShowSample(online);
         Shot("main-company");
+        SyncService.ShowSample(online with { State = SyncState.Offline, LastSync = Moment.AddMinutes(-6), CanWrite = false });
+        Shot("main-offline");
+        SyncService.ShowSample(online);
         window.ShowConnections();
         Shot("connections");
         window.ShowConnection(SampleCompany.Connection.Id);
@@ -232,6 +237,7 @@ internal static class Snapshot
             window.ShowSettings(tab);
             // the data folder of a typical installation, not the temporary one of the pictures
             window.SettingsPage.DataFolderRow.Description = DataFolder;
+            window.SettingsPage.CacheRow.Description = Controls.Formats.Size(2_500_000);
             Shot($"settings-{tab}");
         }
 
@@ -244,6 +250,7 @@ internal static class Snapshot
 
         window.IsExiting = true;
         window.Close();
+        SyncService.ShowSample(new SyncStatus(SyncState.None));
         Session.CloseSample();
         AppStore.Delete(removed.Id);
     }

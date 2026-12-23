@@ -12,7 +12,7 @@ using MatBiz.Pages;
 namespace MatBiz.Controls;
 
 /// <summary>
-/// The middle of the title bar: the company MatBiz works in, with the state of the connection as a dot (green: the server answered, grey: not yet, red: not signed in any more). With several
+/// The middle of the title bar: the company MatBiz works in, with the state of the connection as a dot (green: the server answers, grey: it does not, red: not signed in any more; <see cref="SyncViews"/>). With several
 /// companies a click lists them; with one it leads to the connection. Without a connection it says "Server verbinden".
 /// </summary>
 public sealed class CompanySwitch : UserControl
@@ -54,12 +54,14 @@ public sealed class CompanySwitch : UserControl
     {
         ConnectionService.Changed += OnChanged;
         Session.Changed += OnChanged;
+        SyncService.StatusChanged += OnChanged;
     }
 
     private void Unsubscribe()
     {
         ConnectionService.Changed -= OnChanged;
         Session.Changed -= OnChanged;
+        SyncService.StatusChanged -= OnChanged;
     }
 
     private void OnChanged(object? sender, EventArgs e) => Ui.Post(Load);
@@ -68,12 +70,8 @@ public sealed class CompanySwitch : UserControl
     {
         var connection = ConnectionService.Current;
         var me = Session.Me;
-        DotColour = connection switch
-        {
-            null => null,
-            { State: not ConnectionState.Connected } => "Mat.Danger",
-            _ => me is null ? "Mat.TextFaint" : "Mat.Success",
-        };
+        var status = SyncService.Status;
+        DotColour = SyncViews.Dot(connection, status);
         if (DotColour is { } colour)
         {
             _dot.Use(Shape.FillProperty, colour);
@@ -87,11 +85,7 @@ public sealed class CompanySwitch : UserControl
             : me?.Company?.Name ?? (connection.CompanyName.Length > 0 ? connection.CompanyName : connection.Host);
 
         // never the colour alone: the state in words
-        var state = connection is null
-            ? null
-            : connection.State == ConnectionState.Connected && me is null
-                ? F("{0} hat noch nicht geantwortet.", "{0} has not answered yet.", connection.Host)
-                : ConnectionViews.Sentence(connection);
+        var state = connection is null ? null : SyncViews.Sentence(connection, status);
         ToolTip.SetTip(Button, state);
         AutomationProperties.SetName(Button, _name.Text);
         AutomationProperties.SetHelpText(Button, state);

@@ -23,6 +23,7 @@ public partial class SettingsPage : UserControl
     private UpdateManifest? _availableUpdate;
     private string? _updateFailure;
     private bool _isUpdating;
+    private bool _isRebuilding;
 
     public SettingsPage()
     {
@@ -61,12 +62,14 @@ public partial class SettingsPage : UserControl
     {
         SettingsService.Changed += OnSettingsChanged;
         UpdateCoordinator.Checked += OnUpdateChecked;
+        SyncService.StatusChanged += OnSyncStatusChanged;
     }
 
     private void Unsubscribe()
     {
         SettingsService.Changed -= OnSettingsChanged;
         UpdateCoordinator.Checked -= OnUpdateChecked;
+        SyncService.StatusChanged -= OnSyncStatusChanged;
         _updateFailure = null; // checks go on without this page
     }
 
@@ -119,6 +122,7 @@ public partial class SettingsPage : UserControl
             }
 
             DataFolderRow.Description = AppPaths.DataDirectory;
+            ShowCache();
         }
         finally
         {
@@ -235,6 +239,38 @@ public partial class SettingsPage : UserControl
     private void OnReleasePageClick(object? sender, RoutedEventArgs e) => Ui.OpenExternal(UpdateService.ReleasePageUrl(AppInfo.IsLocalBuild ? "release" : AppInfo.Channel));
 
     // ---------------------------------------------------------------------------------------------------------------- Advanced
+
+    private void OnSyncStatusChanged(object? sender, EventArgs e) => Ui.Post(ShowCache);
+
+    /// <summary>The cache of the open company: how big it is, and whether the server is there to fill it again.</summary>
+    private async void ShowCache()
+    {
+        CacheRow.IsVisible = SyncService.Status.State is SyncState.Syncing or SyncState.Online or SyncState.Offline;
+        RebuildCacheButton.IsEnabled = SyncService.CanWrite && !_isRebuilding;
+        CacheSpinner.IsVisible = _isRebuilding;
+        CacheRow.Description = Formats.Size(await SyncService.SizeAsync());
+    }
+
+    private async void OnRebuildCacheClick(object? sender, RoutedEventArgs e)
+    {
+        PageMessage.Hide();
+        _isRebuilding = true;
+        ShowCache();
+        try
+        {
+            await SyncService.RebuildAsync();
+            PageMessage.Show(T("Der Cache ist neu aufgebaut.", "The cache has been rebuilt."), InfoSeverity.Success);
+        }
+        catch (BusinessException exception)
+        {
+            PageMessage.Show(exception.Message, InfoSeverity.Error);
+        }
+        finally
+        {
+            _isRebuilding = false;
+            ShowCache();
+        }
+    }
 
     private void OnOpenDataFolderClick(object? sender, RoutedEventArgs e) => Ui.OpenExternal(AppPaths.DataDirectory);
 

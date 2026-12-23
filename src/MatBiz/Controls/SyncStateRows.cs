@@ -1,0 +1,145 @@
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Shapes;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using MatBiz.Core.Business;
+using MatBiz.Core.Models;
+using MatDesktop;
+
+namespace MatBiz.Controls;
+
+/// <summary>
+/// The foot of the menu: the server MatBiz works with ("Verbunden mit …", "Ohne Verbindung zu …") and when it was synced last ("Abgeglichen vor 12 Sekunden"), which counts on while it is seen. In
+/// the folded menu the icon with its dot stays, the words are its tooltip. Without a connection there is nothing.
+/// </summary>
+public sealed class SyncStateRows : UserControl
+{
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly Ellipse _dot = new() { Width = 9, Height = 9, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -3, -2) };
+    private readonly TextBlock _state = Words();
+    private readonly TextBlock _host = Words();
+    private readonly TextBlock _synced = Words();
+    private readonly StackPanel _server;
+    private readonly StackPanel _words;
+    private readonly Grid _syncedRow;
+    private readonly StackPanel _rows;
+    private bool _isFolded;
+
+    public SyncStateRows()
+    {
+        var server = Icon("server");
+        _dot.Use(Shape.StrokeProperty, "Mat.Surface");
+        _dot.StrokeThickness = 1;
+        _host.Use(TextBlock.ForegroundProperty, "Mat.Text");
+        _words = new StackPanel { Children = { _state, _host }, VerticalAlignment = VerticalAlignment.Center };
+        _server = new StackPanel { Children = { Row(new Panel { Width = 18, Height = 18, VerticalAlignment = VerticalAlignment.Center, Children = { server, _dot } }, _words) } };
+        _syncedRow = Row(Icon("refresh"), _synced);
+        _rows = new StackPanel { Spacing = 8, Margin = new Thickness(13, 8, 8, 8), Background = Brushes.Transparent, Children = { _server, _syncedRow } };
+        Content = _rows;
+        _timer.Tick += (_, _) => Refresh();
+        Ui.WhileShown(this, Subscribe, Unsubscribe, Load);
+    }
+
+    /// <summary>The menu is a rail: only the icon is seen.</summary>
+    public bool IsFolded
+    {
+        get => _isFolded;
+        set
+        {
+            _isFolded = value;
+            Load();
+        }
+    }
+
+    /// <summary>What stands there, both rows; empty without a connection.</summary>
+    internal string Text { get; private set; } = "";
+
+    internal string? DotColour { get; private set; }
+
+    /// <summary>The time goes on (the timer; the tests).</summary>
+    internal void Refresh()
+    {
+        if (IsEffectivelyVisible)
+        {
+            Load();
+        }
+    }
+
+    private void Subscribe()
+    {
+        SyncService.StatusChanged += OnChanged;
+        ConnectionService.Changed += OnChanged;
+        Session.Changed += OnChanged;
+        _timer.Start();
+    }
+
+    private void Unsubscribe()
+    {
+        _timer.Stop();
+        SyncService.StatusChanged -= OnChanged;
+        ConnectionService.Changed -= OnChanged;
+        Session.Changed -= OnChanged;
+    }
+
+    private void OnChanged(object? sender, EventArgs e) => Ui.Post(Load);
+
+    private void Load()
+    {
+        var status = SyncService.Status;
+        var connection = ConnectionService.Current;
+        _rows.IsVisible = status.State != SyncState.None && connection is not null;
+        if (!_rows.IsVisible)
+        {
+            (Text, DotColour) = ("", null);
+            return;
+        }
+
+        DotColour = SyncViews.Dot(connection, status);
+        _dot.Use(Shape.FillProperty, DotColour!);
+        _state.Text = status switch
+        {
+            { State: SyncState.Lost } => T("Nicht angemeldet bei", "Not signed in at"),
+            { State: SyncState.Offline } => T("Ohne Verbindung zu", "No connection to"),
+            { State: SyncState.Syncing, CanWrite: false } => T("Verbinde mit", "Connecting to"),
+            _ => T("Verbunden mit", "Connected to"),
+        };
+        _host.Text = status.Host;
+        _synced.Text = status switch
+        {
+            { State: SyncState.Lost } => "",
+            { State: SyncState.Syncing, CanWrite: true } => T("Wird abgeglichen …", "Syncing …"),
+            { LastSync: { } last } => F("Abgeglichen {0}", "Synced {0}", Formats.Ago(last)),
+            { State: SyncState.Offline } => T("Noch nie abgeglichen", "Never synced"),
+            _ => T("Wird abgeglichen …", "Syncing …"),
+        };
+        _words.IsVisible = !IsFolded;
+        _syncedRow.IsVisible = !IsFolded && _synced.Text.Length > 0;
+        Text = $"{_state.Text} {_host.Text}" + (_synced.Text.Length > 0 ? $"\n{_synced.Text}" : "");
+        ToolTip.SetTip(_rows, IsFolded ? Text : _host.Text); // a long name of a server ends in dots
+        AutomationProperties.SetName(this, Text.Replace("\n", ", ", StringComparison.Ordinal));
+    }
+
+    private static TextBlock Words()
+    {
+        var text = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        text.Use(TextBlock.ForegroundProperty, "Mat.TextMuted");
+        return text;
+    }
+
+    private static MatIcon Icon(string name)
+    {
+        var icon = new MatIcon { Icon = name, Size = 18, VerticalAlignment = VerticalAlignment.Center };
+        icon.Use(MatIcon.ForegroundProperty, "Mat.TextMuted");
+        return icon;
+    }
+
+    private static Grid Row(Control icon, Control words)
+    {
+        Grid.SetColumn(words, 1);
+        words.Margin = new Thickness(12, 0, 0, 0);
+        return new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Children = { icon, words } };
+    }
+}

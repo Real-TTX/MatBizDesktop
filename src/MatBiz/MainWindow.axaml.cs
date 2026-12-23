@@ -24,6 +24,7 @@ public partial class MainWindow : MatWindow
     private readonly Lazy<SettingsPage> _settings = new(() => new SettingsPage());
     private readonly Lazy<AboutPage> _about = new(() => new AboutPage());
     private readonly Avalonia.Threading.DispatcherTimer _sizeTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
+    private readonly Controls.SyncStateRows _syncState = new();
     private Control? _previous;
 
     public MainWindow()
@@ -53,11 +54,16 @@ public partial class MainWindow : MatWindow
         Sidebar.Channel = AppInfo.Channel;
         Sidebar.TitleBar = TitleBar;
         Sidebar.FoldShortcut = $"{Ui.CommandKey.Name}+B";
-        Sidebar.IsFolded = settings.IsSidebarCollapsed;
+        Sidebar.IsFolded = _syncState.IsFolded = settings.IsSidebarCollapsed;
+        Sidebar.Foot = _syncState;
         Sidebar.EntryInvoked += (_, key) => Navigate(key);
         Sidebar.AboutRequested += (_, _) => ShowAbout();
         Sidebar.UpdateRequested += (_, _) => ShowSettings(SettingsPage.UpdatesTab);
-        Sidebar.FoldChanged += (_, folded) => SettingsService.Remember(current => current with { IsSidebarCollapsed = folded });
+        Sidebar.FoldChanged += (_, folded) =>
+        {
+            _syncState.IsFolded = folded;
+            SettingsService.Remember(current => current with { IsSidebarCollapsed = folded });
+        };
         ShowStart();
 
         _sizeTimer.Tick += (_, _) =>
@@ -107,6 +113,9 @@ public partial class MainWindow : MatWindow
 
     /// <summary>The company in the middle of the title bar.</summary>
     public Controls.CompanySwitch CompanySwitch => Company;
+
+    /// <summary>The state of the connection at the foot of the menu.</summary>
+    public Controls.SyncStateRows SyncState => _syncState;
 
     public object? CurrentPage => PageHost.Content;
 

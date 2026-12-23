@@ -1,0 +1,164 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
+using MatBiz.Controls;
+using MatBiz.Core.Business;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
+using MatBiz.Pages;
+using MatBiz.Tests;
+using MatDesktop;
+
+namespace MatBiz.UiTests;
+
+/// <summary>What the window shows of the sync: the dot at the company, the foot of the menu, the note on the page and the cache in the settings. The server is in memory (<see cref="FakeMatBiz"/>).</summary>
+public sealed class SyncStateTests : IDisposable
+{
+    private const string Server = "https://biz.example.com";
+
+    private readonly TestData _data = new();
+    private readonly FakeMatBiz _biz = new();
+
+    public void Dispose()
+    {
+        _data.Dispose();
+        _biz.Dispose();
+    }
+
+    [AvaloniaFact]
+    public async Task The_state_dot_and_the_foot_follow_the_sync_status()
+    {
+        var now = new DateTimeOffset(new DateTime(2026, 12, 14, 9, 47, 0, DateTimeKind.Local));
+        AppClock.Pin(now);
+        var window = await TestData.WindowAsync();
+        Assert.Equal(("", null), (window.SyncState.Text, window.SyncState.DotColour)); // no server: nothing to say about one
+
+        SyncService.Start();
+        var connection = await SignInAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        await TestData.UntilAsync(() => window.SyncState.Text == "Verbunden mit biz.example.com\nAbgeglichen gerade eben");
+        Assert.Equal(("Mat.Success", "Mat.Success"), (window.CompanySwitch.DotColour, window.SyncState.DotColour));
+        Assert.Equal("Verbunden mit biz.example.com.", ToolTip.GetTip(window.CompanySwitch.Button));
+        Assert.Null(Note(window));
+
+        // the text counts on with the clock, no sync needed
+        foreach (var (seconds, text) in new[] { (12, "Abgeglichen vor 12 Sekunden"), (75, "Abgeglichen vor 1 Minute"), (600, "Abgeglichen vor 10 Minuten"), (3700, "Abgeglichen heute, 09:47"), (-30, "Abgeglichen gerade eben") })
+        {
+            AppClock.Pin(now.AddSeconds(seconds));
+            window.SyncState.Refresh();
+            Assert.EndsWith("\n" + text, window.SyncState.Text);
+        }
+
+        // without the network: grey, readable, and it is no lost sign-in
+        AppClock.Pin(now.AddSeconds(20));
+        _biz.GoOffline();
+        Assert.False(await SyncService.SyncNowAsync());
+        await TestData.UntilAsync(() => window.SyncState.Text == "Ohne Verbindung zu biz.example.com\nAbgeglichen vor 20 Sekunden");
+        Assert.Equal(("Mat.TextFaint", "Mat.TextFaint"), (window.CompanySwitch.DotColour, window.SyncState.DotColour));
+        Assert.Equal("Ohne Verbindung zu biz.example.com.", ToolTip.GetTip(window.CompanySwitch.Button));
+        Assert.Equal("Offline lesbar – Schreiben braucht den Server", Note(window));
+        Assert.Equal("Klangwerk HiFi GmbH", window.CompanySwitch.Text);
+        Assert.Null(((StartPage)window.CurrentPage!).ActionButton); // nothing to sign in again
+        TestData.Keep(window, "sync-offline");
+
+        _biz.GoOnline();
+        Assert.True(await SyncService.SyncNowAsync());
+        await TestData.UntilAsync(() => window.SyncState.Text == "Verbunden mit biz.example.com\nAbgeglichen gerade eben");
+        Assert.Equal(("Mat.Success", "Mat.Success"), (window.CompanySwitch.DotColour, window.SyncState.DotColour));
+        Assert.Null(Note(window));
+
+        // folded: the icon with its dot, the words are its tooltip
+        window.ToggleSidebar();
+        await TestData.SettleAsync();
+        Assert.DoesNotContain(window.SyncState.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible);
+        Assert.Contains(window.SyncState.GetVisualDescendants().OfType<Control>(), control => ToolTip.GetTip(control) as string == window.SyncState.Text);
+        Assert.True(window.SyncState.Bounds.Width <= 68);
+        TestData.Keep(window, "sync-folded");
+        window.ToggleSidebar();
+
+        // the server does not take the key any more
+        _biz.RemoveDevice();
+        Assert.False(await SyncService.SyncNowAsync());
+        await TestData.UntilAsync(() => window.SyncState.Text == "Nicht angemeldet bei biz.example.com");
+        Assert.Equal(("Mat.Danger", "Mat.Danger"), (window.CompanySwitch.DotColour, window.SyncState.DotColour));
+        Assert.Null(Note(window));
+
+        await ConnectionService.DisconnectAsync(connection.Id);
+        await TestData.UntilAsync(() => window.SyncState.Text.Length == 0);
+        Assert.Null(window.CompanySwitch.DotColour);
+        Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_long_name_of_a_server_fits_into_the_foot()
+    {
+        SyncService.Start();
+        await SignInAsync("https://warenwirtschaft-der-niederlassung-nord.klangwerk-hifi.example.com");
+        var window = await TestData.WindowAsync();
+        window.Width = 860; // the narrow menu
+        await TestData.UntilAsync(() => window.SyncState.Text.StartsWith("Verbunden mit warenwirtschaft", StringComparison.Ordinal));
+        await TestData.SettleAsync();
+        foreach (var text in window.SyncState.GetVisualDescendants().OfType<TextBlock>().Where(text => text.IsEffectivelyVisible))
+        {
+            var right = text.TranslatePoint(new Point(text.Bounds.Width, 0), window.Menu)!.Value.X;
+            Assert.True(right <= window.Menu.Bounds.Width - 8, $"{text.Text} ends at {right} of {window.Menu.Bounds.Width}");
+        }
+
+        TestData.Keep(window, "sync-long-host");
+        Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_settings_rebuild_the_cache()
+    {
+        FakeNotes.Register();
+        var note = _biz.Notes().AddOnServer("Eins");
+        var window = await TestData.WindowAsync();
+        window.ShowSettings(SettingsPage.AdvancedTab);
+        await TestData.SettleAsync();
+        var page = window.SettingsPage;
+        Assert.False(page.CacheRow.IsVisible); // no company, no cache
+
+        SyncService.Start();
+        await SignInAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        await TestData.UntilAsync(() => page.RebuildCacheButton.IsEffectivelyEnabled && page.CacheRow.Description?.EndsWith("KB", StringComparison.Ordinal) == true);
+        var held = _biz.HoldCall("GET changes");
+        WindowTests.Click(page.RebuildCacheButton);
+        await TestData.UntilAsync(() => page.CacheSpinner.IsVisible && !page.RebuildCacheButton.IsEnabled);
+        Assert.Equal([note], Cache.All<NoteDto>()); // readable until the answer is here
+        held.SetResult();
+        await TestData.UntilAsync(() => page.PageMessage.Text == "Der Cache ist neu aufgebaut." && page.RebuildCacheButton.IsEnabled);
+        Assert.Equal("", _biz.CallsOf("GET changes")[^1].Query);
+        Assert.False(page.CacheSpinner.IsVisible);
+
+        // the server goes away in the middle: the cache stays
+        held = _biz.HoldCall("GET changes");
+        WindowTests.Click(page.RebuildCacheButton);
+        await TestData.UntilAsync(() => page.CacheSpinner.IsVisible);
+        held.SetException(new HttpRequestException(HttpRequestError.ConnectionError, "away"));
+        await TestData.UntilAsync(() => page.PageMessage.Text == "Ohne Verbindung zum Server lässt sich der Cache nicht neu aufbauen.");
+        Assert.False(page.RebuildCacheButton.IsEnabled);
+        Assert.Equal([note], Cache.All<NoteDto>());
+        TestData.Keep(window, "settings-cache");
+        Close(window);
+    }
+
+    private static string? Note(MainWindow window) => window.GetVisualDescendants().OfType<OfflineNote>().SingleOrDefault()?.Text;
+
+    private async Task<Connection> SignInAsync(string server = Server) =>
+        Assert.IsType<Connection>(await ConnectionService.ConnectAsync(server, _ => { }, new Approval(_biz)));
+
+    /// <summary>The person allows this computer as soon as the code is shown (Progress would come later, on the dispatcher).</summary>
+    private sealed class Approval(FakeMatBiz biz) : IProgress<MatDeviceStart>
+    {
+        public void Report(MatDeviceStart value) => biz.Approve();
+    }
+
+    private static void Close(MainWindow window)
+    {
+        window.IsExiting = true;
+        window.Close();
+    }
+}
