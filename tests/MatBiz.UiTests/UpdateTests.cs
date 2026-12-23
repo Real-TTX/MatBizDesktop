@@ -72,6 +72,52 @@ public sealed class UpdateTests : IDisposable
         WindowTests.Close(window);
     }
 
+    [AvaloniaFact]
+    public async Task While_an_update_starts_no_second_check_and_no_second_try_can_begin()
+    {
+        var window = await TestData.WindowAsync();
+        window.ShowSettings(SettingsPage.UpdatesTab);
+        await UpdateCoordinator.CheckAsync();
+        await TestData.SettleAsync();
+        var page = window.SettingsPage;
+        var enabled = new List<(bool Check, bool Install)>();
+        _channel.OnPackage = async () =>
+        {
+            // in the middle of the installation the page loads again, as when the build that is tried is stored or a check in the background ends
+            SettingsService.Remember(settings => settings with { AttemptedUpdateBuild = 3 });
+            await UpdateCoordinator.CheckAsync();
+            await TestData.SettleAsync();
+            enabled.Add((page.CheckUpdateButton.IsEnabled, page.InstallUpdateButton.IsEnabled));
+        };
+        using var installer = UpdateService.UseInstallerForTests(_ => throw new Win32Exception(1260, "Durch eine Richtlinie blockiert."));
+        WindowTests.Click(page.InstallUpdateButton);
+        await TestData.UntilAsync(() => page.UpdateMessage.Text?.StartsWith("Das Update ist fehlgeschlagen", StringComparison.Ordinal) == true && !page.UpdateProgress.IsVisible);
+        Assert.Equal([(false, false)], enabled);
+        Assert.Equal((UpdateService.CanUpdate, true), (page.CheckUpdateButton.IsEnabled, page.InstallUpdateButton.IsEnabled)); // it can be tried again
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task What_is_said_about_an_update_never_promises_an_installation_MatBiz_cannot_do()
+    {
+        SettingsService.Update(settings => settings with { InstallUpdatesAutomatically = false });
+        using (UpdateService.UseInstallerForTests(_ => { }))
+        {
+            Assert.Equal("MatBiz 0.1.7 kann installiert werden (Einstellungen › Updates).", UpdateCoordinator.Announcement(await UpdateCoordinator.CheckAsync()));
+        }
+
+        using var installer = UpdateService.UseInstallerForTests(_ => { }, canReplaceProgram: false);
+        const string way = "Version 0.1.7 ist da: Lade sie von GitHub und zieh MatBiz in „Programme“.";
+        Assert.Equal(way, UpdateCoordinator.Announcement(await UpdateCoordinator.CheckAsync()));
+        var window = await TestData.WindowAsync();
+        window.ShowAbout();
+        await TestData.SettleAsync();
+        var about = (AboutPage)window.CurrentPage!;
+        Assert.Equal((way, "Zu den Updates …"), (about.UpdateText.Text, about.UpdateLabel.Text));
+        Assert.Null(UpdateCoordinator.Announcement(new UpdateCheckResult(false, "")));
+        WindowTests.Close(window);
+    }
+
     [AvaloniaTheory]
     [InlineData(false)] // MatBiz.app lies where this person may not write
     [InlineData(true)] // the installation of this build failed before
@@ -97,7 +143,10 @@ public sealed class UpdateTests : IDisposable
 
         public List<string> Requests { get; } = [];
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        /// <summary>What happens while the package is downloaded.</summary>
+        public Func<Task>? OnPackage { get; set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var url = request.RequestUri!.ToString();
             lock (Requests)
@@ -105,15 +154,21 @@ public sealed class UpdateTests : IDisposable
                 Requests.Add(url);
             }
 
+            var isManifest = url.EndsWith(UpdateService.ManifestFileName, StringComparison.Ordinal);
+            if (!isManifest && OnPackage is { } onPackage)
+            {
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(onPackage);
+            }
+
             var hash = Convert.ToHexStringLower(SHA256.HashData(Package));
             var manifest = new UpdateManifest("0.1.7", "release", NewBuild, "Setup.exe", hash, DateTimeOffset.UnixEpoch,
                 new Dictionary<string, UpdatePackage> { [UpdateService.PlatformKey] = new("Setup.exe", hash) });
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = url.EndsWith(UpdateService.ManifestFileName, StringComparison.Ordinal)
+                Content = isManifest
                     ? new StringContent(System.Text.Json.JsonSerializer.Serialize(manifest), Encoding.UTF8, "application/json")
                     : new ByteArrayContent(Package),
-            });
+            };
         }
     }
 }

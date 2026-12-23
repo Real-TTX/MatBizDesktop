@@ -47,6 +47,16 @@ internal static class UpdateCoordinator
     public static bool InstallsWithoutAsking(UpdateManifest manifest) =>
         SettingsService.Get().InstallUpdatesAutomatically && UpdateService.MayInstallAutomatically(manifest);
 
+    /// <summary>
+    /// What the notification about a found update says; null when there is none or MatBiz installs it by itself. Where MatBiz cannot replace itself it promises no installation, it names the
+    /// way: the download on GitHub.
+    /// </summary>
+    internal static string? Announcement(UpdateCheckResult result) => result is not { IsUpdateAvailable: true, Manifest: { } manifest } || InstallsWithoutAsking(manifest)
+        ? null
+        : result.CanInstall
+            ? F("{0} {1} kann installiert werden (Einstellungen › Updates).", "{0} {1} can be installed (Settings › Updates).", AppInfo.DisplayName, manifest.Version)
+            : result.Message;
+
     internal static async Task CheckInBackgroundAsync()
     {
         if (!SettingsService.Get().CheckForUpdates)

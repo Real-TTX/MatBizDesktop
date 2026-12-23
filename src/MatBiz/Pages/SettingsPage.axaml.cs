@@ -22,6 +22,7 @@ public partial class SettingsPage : UserControl
     private bool _isLoading;
     private UpdateManifest? _availableUpdate;
     private string? _updateFailure;
+    private bool _isUpdating;
 
     public SettingsPage()
     {
@@ -108,7 +109,8 @@ public partial class SettingsPage : UserControl
             };
             CheckUpdatesSwitch.IsChecked = settings.CheckForUpdates;
             AutoInstallSwitch.IsChecked = settings.InstallUpdatesAutomatically;
-            CheckUpdatesSwitch.IsEnabled = AutoInstallSwitch.IsEnabled = CheckUpdateButton.IsEnabled = UpdateService.CanUpdate;
+            CheckUpdatesSwitch.IsEnabled = AutoInstallSwitch.IsEnabled = UpdateService.CanUpdate;
+            ShowUpdateButtons();
             LauncherManagedCard.IsVisible = LauncherLink.IsManaged;
             LastCheckText.Text = Formats.When(UpdateService.LastCheck);
             if (UpdateService.LastResult is { } result)
@@ -152,7 +154,7 @@ public partial class SettingsPage : UserControl
 
     private async void OnCheckUpdateClick(object? sender, RoutedEventArgs e)
     {
-        CheckUpdateButton.IsEnabled = false;
+        SetUpdating(true);
         CheckSpinner.IsVisible = true;
         try
         {
@@ -164,9 +166,25 @@ public partial class SettingsPage : UserControl
         }
         finally
         {
-            CheckUpdateButton.IsEnabled = UpdateService.CanUpdate;
+            SetUpdating(false);
             CheckSpinner.IsVisible = false;
         }
+    }
+
+    /// <summary>
+    /// While MatBiz looks for an update or installs one, neither starts again. The page loads again in the middle of it (the build that is tried is stored, a check in the background ends),
+    /// so the buttons ask here every time.
+    /// </summary>
+    private void SetUpdating(bool isUpdating)
+    {
+        _isUpdating = isUpdating;
+        ShowUpdateButtons();
+    }
+
+    private void ShowUpdateButtons()
+    {
+        CheckUpdateButton.IsEnabled = !_isUpdating && UpdateService.CanUpdate;
+        InstallUpdateButton.IsEnabled = !_isUpdating;
     }
 
     private void ShowUpdateResult(UpdateCheckResult result)
@@ -192,7 +210,7 @@ public partial class SettingsPage : UserControl
         }
 
         _updateFailure = null;
-        InstallUpdateButton.IsEnabled = CheckUpdateButton.IsEnabled = false;
+        SetUpdating(true);
         UpdateProgress.IsVisible = true;
         try
         {
@@ -205,8 +223,7 @@ public partial class SettingsPage : UserControl
         }
         finally
         {
-            InstallUpdateButton.IsEnabled = true;
-            CheckUpdateButton.IsEnabled = UpdateService.CanUpdate;
+            SetUpdating(false);
             UpdateProgress.IsVisible = false;
             UpdateProgress.Value = 0;
         }
