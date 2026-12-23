@@ -223,13 +223,14 @@ public static class ConnectionService
 
     /// <summary>
     /// Works with this connection from now on and reads who is signed in there. The connection is open even when the server cannot be reached (a <see cref="BusinessException"/>); then what the
-    /// cache has can be read.
+    /// cache has can be read, unless the server had signed this computer off.
     /// </summary>
     public static async Task OpenAsync(Guid id, CancellationToken ct = default)
     {
         var wish = Session.Wish();
         var connection = AppStore.Find(id) ?? throw Gone();
-        var (access, me) = await Task.Run(() => (Load(connection), Remembered(connection, connection.CompanyId)), ct).ConfigureAwait(false);
+        // after the server signed this computer off, nothing is shown until it takes the key again
+        var (access, me) = await Task.Run(() => (Load(connection), connection.State == ConnectionState.Connected ? Remembered(connection, connection.CompanyId) : null), ct).ConfigureAwait(false);
         if (access is null)
         {
             // the key is gone from this computer: signing in again is the way

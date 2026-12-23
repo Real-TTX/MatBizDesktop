@@ -171,8 +171,8 @@ public static class SyncService
             {
                 isOther |= _run is not null;
                 EndRun();
-                // the row and the key belong together; when they do not, a sign-in is just being stored and says so in a moment
-                if (access is { Company: { } company } && AppStore.Find(access.ConnectionId) is { } connection && connection.KeyId == access.KeyId)
+                // the row and the key belong together; when they do not, a sign-in is just being stored and says so in a moment. A lost connection has no cache to read until the server takes its key.
+                if (access is { Company: { } company } && AppStore.Find(access.ConnectionId) is { State: ConnectionState.Connected } connection && connection.KeyId == access.KeyId)
                 {
                     _run = new SyncRun(access, new CacheOwner(connection.Id, company, connection.AccountId, connection.ServerUrl));
                     _run.Begin(EndedAsync(_ => true));

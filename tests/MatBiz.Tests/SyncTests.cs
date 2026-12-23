@@ -606,6 +606,30 @@ public sealed class SyncTests : SyncWorld
     }
 
     [Fact]
+    public async Task A_connection_the_server_signed_off_shows_nothing_after_a_restart()
+    {
+        Notes.AddOnServer("Nicht mehr für dich");
+        var connection = await Open();
+        (Biz.Trouble, Biz.TroubleCode) = (HttpStatusCode.Unauthorized, ApiCodes.Unauthorized);
+        Assert.False(await SyncService.SyncNowAsync());
+        Assert.Equal(SyncState.Lost, SyncService.Status.State);
+        Biz.GoOffline();
+        await Restart();
+        Assert.Null(Session.Me);
+        Assert.Empty(Cache.All<NoteDto>());
+        Assert.Equal((SyncState.Lost, "biz.example.com"), (SyncService.Status.State, SyncService.Status.Host));
+
+        // the server takes the key again: the cache goes on where it was
+        Biz.GoOnline();
+        Biz.Trouble = null;
+        var calls = Biz.CallsOf("GET changes").Count;
+        Assert.Equal(ConnectionState.Connected, (await ConnectionService.CheckAsync(connection.Id)).State);
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal(["Nicht mehr für dich"], Titles());
+        Assert.StartsWith("?since=", Biz.CallsOf("GET changes")[calls].Query);
+    }
+
+    [Fact]
     public async Task A_module_that_is_switched_off_hides_its_records_and_a_company_that_is_gone_gives_way()
     {
         Notes.AddOnServer("Versteckt");
