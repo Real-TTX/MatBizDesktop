@@ -1,4 +1,4 @@
-// MatDesktop 0.8.0 – a copy from MatDesign, do not edit here
+// MatDesktop 0.8.1 – a copy from MatDesign, do not edit here
 using System.ComponentModel;
 using System.Globalization;
 using Avalonia;

@@ -59,6 +59,12 @@ internal static class UpdateCoordinator
 
     internal static async Task CheckInBackgroundAsync()
     {
+        // The new version could not start while the display of a Mac sleeps: the update waits for it, and this one works through the night.
+        if (MatDesktop.MatDisplay.PostponeUntilOn(CheckInBackgroundAsync))
+        {
+            return;
+        }
+
         if (!SettingsService.Get().CheckForUpdates)
         {
             return;

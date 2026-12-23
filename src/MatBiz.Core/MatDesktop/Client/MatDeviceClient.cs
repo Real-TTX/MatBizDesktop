@@ -1,4 +1,4 @@
-// MatDesktop 0.8.0 – a copy from MatDesign, do not edit here
+// MatDesktop 0.8.1 – a copy from MatDesign, do not edit here
 // Plain C#, only System: the core of a program without a user interface takes it (tools/matdesktop-copy.js --client).
 using System.ComponentModel;
 using System.Diagnostics;

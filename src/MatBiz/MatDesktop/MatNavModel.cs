@@ -1,4 +1,4 @@
-// MatDesktop 0.8.0 – a copy from MatDesign, do not edit here
+// MatDesktop 0.8.1 – a copy from MatDesign, do not edit here
 // Plain C#, only System: the menu of a program as data, which any front end can draw (MatNav in Avalonia).
 namespace MatDesktop;
 
