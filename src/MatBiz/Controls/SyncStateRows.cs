@@ -113,6 +113,7 @@ public sealed class SyncStateRows : UserControl
             { IsCacheBroken: true } => T("Cache gestört", "Cache out of order"),
             { State: SyncState.Syncing, CanWrite: true } => T("Wird abgeglichen …", "Syncing …"),
             { LastSync: { } last } => F("Abgeglichen {0}", "Synced {0}", Formats.Ago(last)),
+            { State: SyncState.Offline, IsFilling: true } => T("Noch nicht vollständig", "Not complete yet"),
             { State: SyncState.Offline } => T("Noch nie abgeglichen", "Never synced"),
             _ => T("Wird abgeglichen …", "Syncing …"),
         };

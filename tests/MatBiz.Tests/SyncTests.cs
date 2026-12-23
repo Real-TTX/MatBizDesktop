@@ -545,6 +545,81 @@ public sealed class SyncTests : SyncWorld
     }
 
     [Fact]
+    public async Task A_full_answer_that_breaks_off_says_so_and_who_is_signed_in_is_asked_later()
+    {
+        for (var at = 0; at < 5; at++)
+        {
+            Notes.AddOnServer($"Notiz {at}");
+        }
+
+        await Open();
+        Assert.False(SyncService.Status.IsFilling);
+
+        // a module is switched on: everything comes again, and the network goes after the first page
+        Biz.PageSize = 2;
+        Biz.MoreModules = [FakeNotes.Module, "more"];
+        var answers = 0;
+        Biz.ChangesInstead = since => ++answers == 1 ? Notes.Changes(since, 2, "sample,more") : throw new HttpRequestException(HttpRequestError.ConnectionError, "away");
+        Assert.False(await SyncService.SyncNowAsync());
+        Assert.Equal(2, Cache.Count<NoteDto>());
+        Assert.Equal((SyncState.Offline, null, true), (SyncService.Status.State, SyncService.Status.LastSync, SyncService.Status.IsFilling));
+        await Restart();
+        await Until(() => SyncService.Status.State == SyncState.Offline);
+        Assert.Equal((null, true), (SyncService.Status.LastSync, SyncService.Status.IsFilling)); // the file knows it, too
+
+        // the rest is no full answer, and all the same the rights are asked for
+        Biz.ChangesInstead = null;
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal((5, false), (Cache.Count<NoteDto>(), SyncService.Status.IsFilling));
+        Assert.NotNull(SyncService.Status.LastSync);
+
+        async Task SwitchOnAsync(string module, Func<Task> trouble)
+        {
+            Biz.MoreModules = [FakeNotes.Module, module];
+            await trouble();
+            Assert.False(Session.HasModule(module));
+            (Biz.ChangesInstead, Biz.Trouble) = (null, null);
+            Assert.True(await SyncService.SyncNowAsync());
+            Assert.True(Session.HasModule(module)); // not in a quarter of an hour
+        }
+
+        await SwitchOnAsync("broken-off", async () =>
+        {
+            answers = 0;
+            Biz.ChangesInstead = since => ++answers == 1 ? Notes.Changes(since, 2, "sample,broken-off") : throw new HttpRequestException(HttpRequestError.ConnectionError, "away");
+            Assert.False(await SyncService.SyncNowAsync());
+        });
+        await SwitchOnAsync("me-fails", async () =>
+        {
+            (Biz.Trouble, Biz.TroubleOnly) = (HttpStatusCode.InternalServerError, "GET me");
+            Assert.True(await SyncService.SyncNowAsync());
+        });
+    }
+
+    [Fact]
+    public async Task Rebuilding_a_huge_company_goes_on_and_never_starts_again()
+    {
+        await Open();
+        const int Answers = SyncRun.MostAnswers + 5;
+        ChangesDto Page(string? since)
+        {
+            var at = since is null ? 1 : int.Parse(since) + 1;
+            return new ChangesDto($"{at}", HasMore: at < Answers, Full: since is null, []);
+        }
+
+        Biz.ChangesInstead = Page;
+        Assert.False(await SyncService.RebuildAsync()); // not here yet, and no word of a server that is away
+        Assert.Equal((SyncState.Syncing, true), (SyncService.Status.State, SyncService.Status.IsFilling));
+        var calls = Biz.CallsOf("GET changes").Count;
+        Assert.True(await SyncService.RebuildAsync());
+        Assert.Equal(5, Biz.CallsOf("GET changes").Count - calls);
+        Assert.False(SyncService.Status.IsFilling);
+        Biz.ChangesInstead = _ => new ChangesDto("1", HasMore: false, Full: true, []);
+        Assert.True(await SyncService.RebuildAsync());
+        Assert.Equal("", Biz.CallsOf("GET changes")[^1].Query); // complete: now it is from the beginning again
+    }
+
+    [Fact]
     public async Task An_answer_that_never_ends_does_not_keep_MatBiz_busy()
     {
         var at = 0;

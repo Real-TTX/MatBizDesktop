@@ -56,7 +56,7 @@ internal sealed class CacheStore : IDisposable
     /// <summary>Where the next question to the server starts; null: from the beginning.</summary>
     public string? Cursor { get; private set; }
 
-    /// <summary>When everything the server had was here, as the file knows it.</summary>
+    /// <summary>When everything the server had was here, as the file knows it; null: never, or not since it is filled again.</summary>
     public DateTimeOffset? LastSync { get; private set; }
 
     /// <summary>No file could be used: what is here goes with the program.</summary>
@@ -361,7 +361,7 @@ internal sealed class CacheStore : IDisposable
 
     /// <summary>
     /// Takes an answer of <c>GET changes</c> in one transaction: its entries, and the cursor last. A record is never replaced by an older revision and never comes back from an answer that was
-    /// made before it was deleted here. <paramref name="isFull"/>: everything that was here goes first. Returns what is different now.
+    /// made before it was deleted here. <paramref name="isFull"/>: everything that was here goes first, the time of the last sync too, until <see cref="SetSynced"/> says that all pages came. Returns what is different now.
     /// </summary>
     /// <param name="entries">The entries.</param>
     /// <param name="cursor">The cursor of the answer.</param>
@@ -375,6 +375,7 @@ internal sealed class CacheStore : IDisposable
             var own = _own.Where(change => change.Value is { IsDeleted: false } && change.Value.Moment > asked).Select(change => change.Key).ToHashSet();
             var kept = own.Select(key => ReadRow(key.Type, key.Id)).OfType<Row>().ToList();
             Run("DELETE FROM Record");
+            Run("DELETE FROM State WHERE Key = $key", ("$key", LastSyncKey));
             foreach (var key in _own.Where(change => change.Value.Moment <= asked).Select(change => change.Key).ToList())
             {
                 _own.Remove(key); // the server knew of it when it began anew (it may have been set up from a backup, where the deleted record is back)
@@ -413,7 +414,7 @@ internal sealed class CacheStore : IDisposable
         }
 
         Write(_connection, CursorKey, cursor);
-        return () => Cursor = cursor;
+        return () => (Cursor, LastSync) = (cursor, isFull ? null : LastSync);
     });
 
     /// <summary>The next question starts from the beginning.</summary>

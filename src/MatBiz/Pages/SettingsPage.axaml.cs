@@ -258,8 +258,14 @@ public partial class SettingsPage : UserControl
         ShowCache();
         try
         {
-            await SyncService.RebuildAsync();
-            PageMessage.Show(T("Der Cache ist neu aufgebaut.", "The cache has been rebuilt."), InfoSeverity.Success);
+            if (await SyncService.RebuildAsync())
+            {
+                PageMessage.Show(T("Der Cache ist neu aufgebaut.", "The cache has been rebuilt."), InfoSeverity.Success);
+            }
+            else
+            {
+                PageMessage.Show(T("Der Cache wird noch gefüllt.", "The cache is still being filled."), InfoSeverity.Info);
+            }
         }
         catch (BusinessException exception)
         {

@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
+using MatBiz.Contracts.Client;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
@@ -142,6 +143,27 @@ public sealed class SyncStateTests : IDisposable
         Assert.False(page.RebuildCacheButton.IsEnabled);
         Assert.Equal([note], Cache.All<NoteDto>());
         TestData.Keep(window, "settings-cache");
+        Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_foot_and_the_settings_say_that_the_cache_is_still_filled()
+    {
+        var window = await TestData.WindowAsync();
+        window.ShowSettings(SettingsPage.AdvancedTab);
+        var page = window.SettingsPage;
+        SyncService.Start();
+        await SignInAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        await TestData.UntilAsync(() => page.RebuildCacheButton.IsEffectivelyEnabled);
+        var answers = 0;
+        _biz.ChangesInstead = since => new ChangesDto($"cursor {++answers}", HasMore: true, Full: since is null, []);
+        WindowTests.Click(page.RebuildCacheButton);
+        await TestData.UntilAsync(() => page.PageMessage.Text == "Der Cache wird noch gefüllt." && page.RebuildCacheButton.IsEnabled);
+        _biz.GoOffline();
+        Assert.False(await SyncService.SyncNowAsync());
+        await TestData.UntilAsync(() => window.SyncState.Text == "Ohne Verbindung zu biz.example.com\nNoch nicht vollständig");
+        TestData.Keep(window, "sync-filling");
         Close(window);
     }
 

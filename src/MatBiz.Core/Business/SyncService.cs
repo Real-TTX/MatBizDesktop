@@ -19,7 +19,7 @@ public static class SyncService
     private static volatile SyncRun? _run;
     private static volatile SyncStatus _status = new(SyncState.None);
     private static string _modules = "";
-    private static MeDto? _tidied;
+    private static MeDto? _tidied; // the answer whose companies were compared with the files last
     private static bool _isStarted;
 
     /// <summary>The state, the time of the last sync or what can be written changed (any thread).</summary>
@@ -79,21 +79,23 @@ public static class SyncService
         return EndedAsync(_ => true);
     }
 
-    /// <summary>Asks the server now instead of in a few seconds. True: everything it had is here. False: nothing is open or the server was not reached; <see cref="Status"/> says which.</summary>
-    public static Task<bool> SyncNowAsync(CancellationToken ct = default) => _run is { } run ? run.SyncAsync(fromTheStart: false).WaitAsync(ct) : Task.FromResult(false);
+    /// <summary>Asks the server now instead of in a few seconds. True: everything it had is here. False: nothing is open, the server was not reached or has more; <see cref="Status"/> says which.</summary>
+    public static async Task<bool> SyncNowAsync(CancellationToken ct = default) =>
+        _run is { } run && await run.SyncAsync(fromTheStart: false).WaitAsync(ct).ConfigureAwait(false) == SyncResult.Complete;
 
     /// <summary>
     /// "Cache neu aufbauen": everything of the open company comes from the server again. What is here stays until the first answer, so nothing is lost when the server does not answer; then it is
-    /// a <see cref="BusinessException"/>.
+    /// a <see cref="BusinessException"/>. True: everything is here. False: a big company is still being filled, which goes on by itself.
     /// </summary>
     public static async Task<bool> RebuildAsync(CancellationToken ct = default)
     {
-        if (!Status.CanRebuild || _run is not { } run || !await run.SyncAsync(fromTheStart: true).WaitAsync(ct).ConfigureAwait(false))
+        var result = Status.CanRebuild && _run is { } run ? await run.SyncAsync(fromTheStart: true).WaitAsync(ct).ConfigureAwait(false) : SyncResult.NotReached;
+        if (result == SyncResult.NotReached)
         {
             throw new BusinessException(T("Ohne Verbindung zum Server lässt sich der Cache nicht neu aufbauen.", "The cache can’t be rebuilt without a connection to the server."));
         }
 
-        return true;
+        return result == SyncResult.Complete;
     }
 
     // ---------------------------------------------------------------------------------------------------------------- for the business layer
@@ -166,7 +168,14 @@ public static class SyncService
                 return;
             }
 
-            (answer, _tidied) = ReferenceEquals(answer?.Me, _tidied) ? (null, _tidied) : (answer, answer?.Me);
+            if (ReferenceEquals(answer?.Me, _tidied))
+            {
+                answer = null; // nothing new
+            }
+            else
+            {
+                _tidied = answer?.Me;
+            }
 
             var access = Session.Access;
             var modules = string.Join(' ', Session.Me?.Modules.Select(module => module.Id) ?? []);

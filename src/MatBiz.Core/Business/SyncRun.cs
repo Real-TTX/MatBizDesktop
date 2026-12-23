@@ -5,6 +5,19 @@ using MatBiz.Core.Models;
 
 namespace MatBiz.Core.Business;
 
+/// <summary>What came out of one sync.</summary>
+internal enum SyncResult
+{
+    /// <summary>The server was not reached, or the cache failed.</summary>
+    NotReached = 0,
+
+    /// <summary>The server has more than one sync takes: the next one goes on.</summary>
+    Filling = 1,
+
+    /// <summary>Everything the server had is here.</summary>
+    Complete = 2,
+}
+
 /// <summary>
 /// The sync of one company with one key, from its opening to its end: the cache file, the records in memory and the loop that asks <c>GET changes</c>. It belongs to one client and never changes
 /// company, so whatever comes late lands in its own cache or nowhere. All of it runs in the background; <see cref="SyncService"/> starts and ends it and tells the pages.
@@ -33,7 +46,7 @@ internal sealed class SyncRun
     private readonly Lock _gate = new();
     private readonly Dictionary<Guid, GivenUp> _givenUp = [];
     private CacheStore? _store;
-    private TaskCompletionSource<bool>? _wish;
+    private TaskCompletionSource<SyncResult>? _wish;
     private TaskCompletionSource? _wake;
     private bool _isWoken;
     private bool _isOver;
@@ -63,6 +76,9 @@ internal sealed class SyncRun
     public IReadOnlyDictionary<CacheKind, CacheTable> Tables { get; }
 
     public SyncStatus Status { get; private set; }
+
+    /// <summary>A full answer has begun and not all of it is here, also when it broke off before this start of the program.</summary>
+    private bool IsFilling => _lastSync is null && _store?.Cursor is not null;
 
     /// <summary>Completes, never with an error, when nothing of this sync runs any more and its file is closed.</summary>
     public Task Ended { get; private set; } = Task.CompletedTask;
@@ -105,18 +121,18 @@ internal sealed class SyncRun
         Wake();
     }
 
-    /// <summary>Asks the server at once; true when everything it had is here then, false when it was not reached. <paramref name="fromTheStart"/>: the cache is filled anew.</summary>
-    public Task<bool> SyncAsync(bool fromTheStart)
+    /// <summary>Asks the server at once. <paramref name="fromTheStart"/>: the cache is filled anew; one that is just being filled goes on instead of starting again.</summary>
+    public Task<SyncResult> SyncAsync(bool fromTheStart)
     {
         lock (_gate)
         {
             if (_isOver || _end.IsCancellationRequested)
             {
-                return Task.FromResult(false);
+                return Task.FromResult(SyncResult.NotReached);
             }
 
-            _isRebuildWanted |= fromTheStart;
-            _wish ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _isRebuildWanted |= fromTheStart && !IsFilling;
+            _wish ??= new TaskCompletionSource<SyncResult>(TaskCreationOptions.RunContinuationsAsynchronously);
             _isWoken = true;
             _wake?.TrySetResult();
             return _wish.Task;
@@ -192,21 +208,21 @@ internal sealed class SyncRun
             ct.ThrowIfCancellationRequested();
             while (true)
             {
-                TaskCompletionSource<bool>? wish;
+                TaskCompletionSource<SyncResult>? wish;
                 lock (_gate)
                 {
                     (wish, _wish, _isWoken) = (_wish, null, false);
                 }
 
-                var isDone = false;
+                var result = SyncResult.NotReached;
                 TimeSpan pause;
                 try
                 {
-                    (isDone, pause) = await TryAsync(ct).ConfigureAwait(false);
+                    (result, pause) = await TryAsync(ct).ConfigureAwait(false);
                 }
                 finally
                 {
-                    wish?.TrySetResult(isDone);
+                    wish?.TrySetResult(result);
                 }
 
                 await PauseAsync(pause, ct).ConfigureAwait(false);
@@ -228,7 +244,7 @@ internal sealed class SyncRun
     }
 
     /// <summary>One sync, and how long to wait for the next one. Nothing but the end of the run comes out of it as an exception.</summary>
-    private async Task<(bool IsDone, TimeSpan Pause)> TryAsync(CancellationToken ct)
+    private async Task<(SyncResult Result, TimeSpan Pause)> TryAsync(CancellationToken ct)
     {
         var retryAfter = ServerHttp.WatchRetryAfter();
         try
@@ -238,9 +254,9 @@ internal sealed class SyncRun
                 Open();
             }
 
-            var isDone = await SyncOnceAsync(ct).ConfigureAwait(false);
+            var result = await SyncOnceAsync(ct).ConfigureAwait(false);
             (_failures, _storeFailures) = (0, 0);
-            return (isDone, Longer(SettingsService.SyncInterval, retryAfter.Time));
+            return (result, Longer(SettingsService.SyncInterval, retryAfter.Time));
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
@@ -249,12 +265,12 @@ internal sealed class SyncRun
         catch (CacheStoreException exception)
         {
             Replace(exception);
-            return (false, TimeSpan.FromSeconds(Backoff[0]));
+            return (SyncResult.NotReached, TimeSpan.FromSeconds(Backoff[0]));
         }
         catch (Exception exception)
         {
             await FailAsync(exception, ct).ConfigureAwait(false);
-            return (false, Longer(TimeSpan.FromSeconds(Backoff[Math.Min(_failures, Backoff.Length) - 1]), retryAfter.Time));
+            return (SyncResult.NotReached, Longer(TimeSpan.FromSeconds(Backoff[Math.Min(_failures, Backoff.Length) - 1]), retryAfter.Time));
         }
     }
 
@@ -284,7 +300,7 @@ internal sealed class SyncRun
         SetStatus(SyncState.Offline, isCacheBroken: !ApiErrors.IsServerFault(exception));
     }
 
-    private async Task<bool> SyncOnceAsync(CancellationToken ct)
+    private async Task<SyncResult> SyncOnceAsync(CancellationToken ct)
     {
         var store = _store!;
         bool fromTheStart;
@@ -293,15 +309,8 @@ internal sealed class SyncRun
             (fromTheStart, _isRebuildWanted) = (_isRebuildWanted, false);
         }
 
-        if (_isMeWanted)
-        {
-            _isMeWanted = false;
-            await ReadMeAsync(ct).ConfigureAwait(false);
-        }
-
         RememberMe(store);
         var wasAway = _failures > 0;
-        var isOther = false;
         var beginnings = 0;
         var cursor = fromTheStart ? null : store.Cursor;
         for (var answers = 1; ; answers++)
@@ -316,7 +325,7 @@ internal sealed class SyncRun
             ct.ThrowIfCancellationRequested();
             if (!Session.IsCurrent(Client))
             {
-                return false; // the company was left while the answer was on its way: this run ends in a moment
+                return SyncResult.NotReached; // the company was left while the answer was on its way: this run ends in a moment
             }
 
             var isFull = answer.Full || cursor is null;
@@ -327,7 +336,7 @@ internal sealed class SyncRun
 
             if (isFull && cursor is not null)
             {
-                isOther = true; // rights or modules changed
+                _isMeWanted = true; // rights or modules changed
                 if (++beginnings > 2)
                 {
                     throw new JsonException("The server starts again and again.");
@@ -349,7 +358,7 @@ internal sealed class SyncRun
             SetStatus(SyncState.Syncing);
             if (answers == MostAnswers)
             {
-                return false;
+                return SyncResult.Filling;
             }
         }
 
@@ -361,14 +370,14 @@ internal sealed class SyncRun
         }
 
         SetStatus(SyncState.Online);
-        if (isOther || (wasAway && Session.IsDue))
+        if (_isMeWanted || (wasAway && Session.IsDue))
         {
             await ReadMeAsync(ct).ConfigureAwait(false);
             RememberMe(store);
         }
 
         await FetchMissingAsync(store, ct).ConfigureAwait(false);
-        return true;
+        return SyncResult.Complete;
     }
 
     private async Task<ChangesDto> AskAsync(CacheStore store, string? cursor, CancellationToken ct)
@@ -390,6 +399,11 @@ internal sealed class SyncRun
         lock (_writing)
         {
             edits = store.Apply(answer.Changes, answer.Cursor, isFull, asked);
+            if (isFull)
+            {
+                (_lastSync, _writtenSync) = (null, null); // what was complete is gone, and the rest of the answer may never come
+            }
+
             Show(edits, isFull);
         }
 
@@ -442,16 +456,18 @@ internal sealed class SyncRun
     private bool IsGivenUp(MissingRecord missing) => _givenUp.TryGetValue(missing.Id, out var given) && missing.Revision <= given.Revision
         && (given.FaultAt is not { } faultAt || (AppClock.UtcNow - faultAt).Duration() < FaultPasses);
 
-    /// <summary>Asks who is signed in; what follows from it (another company, no key any more) the session does.</summary>
-    private static async Task ReadMeAsync(CancellationToken ct)
+    /// <summary>Asks who is signed in; what follows from it (another company, no key any more) the session does. Without an answer the next sync asks again.</summary>
+    private async Task ReadMeAsync(CancellationToken ct)
     {
+        _isMeWanted = false; // first: whoever wants it from now on wants it once more
         try
         {
-            await ConnectionService.QuietlyAsync(() => Session.RefreshAsync(ct)).ConfigureAwait(false);
+            await Session.RefreshAsync(ct).ConfigureAwait(false);
         }
         catch (Exception exception) when (!ct.IsCancellationRequested)
         {
-            Log.Warning($"Who is signed in could not be asked: {ApiErrors.Kind(exception)}"); // the records go on without it
+            _isMeWanted = true;
+            Log.Info($"Who is signed in could not be asked: {(exception is BusinessException ? exception.Message : ApiErrors.Kind(exception))}"); // the records go on without it
         }
     }
 
@@ -549,7 +565,7 @@ internal sealed class SyncRun
         {
             try
             {
-                if (_store is not null && _lastSync is { } synced && synced != _writtenSync)
+                if (_store is { Cursor: not null } && _lastSync is { } synced && synced != _writtenSync)
                 {
                     _store.SetSynced(synced);
                 }
@@ -566,7 +582,7 @@ internal sealed class SyncRun
         lock (_gate)
         {
             _isOver = true;
-            _wish?.TrySetResult(false);
+            _wish?.TrySetResult(SyncResult.NotReached);
             _wish = null;
         }
     }
@@ -592,8 +608,11 @@ internal sealed class SyncRun
         }
     }
 
-    private void SetStatus(SyncState state, bool isCacheBroken = false) =>
-        SyncService.TellStatus(this, () => Status = new SyncStatus(state, _host, _lastSync, state == SyncState.Online || (state == SyncState.Syncing && _hasAnswered)) { IsCacheBroken = isCacheBroken });
+    private void SetStatus(SyncState state, bool isCacheBroken = false) => SyncService.TellStatus(this, () =>
+        Status = new SyncStatus(state, _host, _lastSync, CanWrite: state == SyncState.Online || (state == SyncState.Syncing && _hasAnswered))
+        {
+            IsFilling = IsFilling, IsCacheBroken = isCacheBroken,
+        });
 
     /// <summary>A state of a record that could not be fetched. <paramref name="FaultAt"/>: when the server had a fault; null: it said no.</summary>
     private sealed record GivenUp(long Revision, DateTimeOffset? FaultAt);

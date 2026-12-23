@@ -22,10 +22,13 @@ public enum SyncState
 /// <summary>What the pages show and ask about the sync (<see cref="Business.SyncService.Status"/>).</summary>
 /// <param name="State">The state.</param>
 /// <param name="Host">The server, without the scheme; null without a connection.</param>
-/// <param name="LastSync">When everything the server had was here the last time, also before this start of the program; null: never.</param>
+/// <param name="LastSync">When everything the server had was here the last time, also before this start of the program; null: never, or not since the cache is filled again.</param>
 /// <param name="CanWrite">The server has answered and can be written to.</param>
 public sealed record SyncStatus(SyncState State, string? Host = null, DateTimeOffset? LastSync = null, bool CanWrite = false)
 {
+    /// <summary>The cache is being filled: a part of the records is not here yet. While the server is away the lists look complete and are not.</summary>
+    public bool IsFilling { get; init; }
+
     /// <summary>It is not the server that fails but the cache on this computer.</summary>
     public bool IsCacheBroken { get; init; }
 
