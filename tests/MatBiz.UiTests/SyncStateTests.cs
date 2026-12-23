@@ -145,6 +145,36 @@ public sealed class SyncStateTests : IDisposable
         Close(window);
     }
 
+    [AvaloniaFact]
+    public async Task A_cache_that_fails_can_be_rebuilt_in_the_settings()
+    {
+        FakeNotes.Register();
+        _biz.Notes().AddOnServer("Eins");
+        SyncService.Start();
+        var connection = await SignInAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        await SyncService.StopAsync();
+        var file = CacheStore.FileOf(connection.Id, SampleCompany.Id);
+        using (var database = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={file};Pooling=False"))
+        {
+            database.Open();
+            using var command = database.CreateCommand();
+            command.CommandText = "INSERT INTO Record VALUES ('sample', 'sample.note', 'no id', 9, '{}', 0, '')";
+            command.ExecuteNonQuery();
+        }
+
+        var window = await TestData.WindowAsync();
+        window.ShowSettings(SettingsPage.AdvancedTab);
+        var page = window.SettingsPage;
+        SyncService.Start();
+        await TestData.UntilAsync(() => SyncService.Status.State == SyncState.Offline && page.RebuildCacheButton.IsEffectivelyEnabled);
+        await TestData.UntilAsync(() => window.SyncState.Text.EndsWith("\nCache gestört", StringComparison.Ordinal));
+        WindowTests.Click(page.RebuildCacheButton);
+        await TestData.UntilAsync(() => page.PageMessage.Text == "Der Cache ist neu aufgebaut." && window.SyncState.Text.StartsWith("Verbunden mit", StringComparison.Ordinal));
+        Assert.Equal("Eins", Assert.Single(Cache.All<NoteDto>()).Title);
+        Close(window);
+    }
+
     private static string? Note(MainWindow window) => window.GetVisualDescendants().OfType<OfflineNote>().SingleOrDefault()?.Text;
 
     private async Task<Connection> SignInAsync(string server = Server) =>

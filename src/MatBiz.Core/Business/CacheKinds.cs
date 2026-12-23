@@ -43,6 +43,7 @@ public sealed class CacheKind<T> : CacheKind
 {
     private readonly JsonTypeInfo<T> _json;
     private int _unreadable;
+    private int _wordless;
 
     internal CacheKind(string module, string type, RecordPaths paths, JsonTypeInfo<T> json, Func<T, string> titleOf, Func<T, string> searchTextOf)
         : base(module, type, paths) => (_json, TitleOf, SearchTextOf) = (json, titleOf, searchTextOf);
@@ -61,7 +62,7 @@ public sealed class CacheKind<T> : CacheKind
         {
             return JsonSerializer.Deserialize(json, _json);
         }
-        catch (Exception exception) when (exception is JsonException or NotSupportedException or FormatException)
+        catch (Exception)
         {
             if (Interlocked.Increment(ref _unreadable) == 1)
             {
@@ -69,6 +70,24 @@ public sealed class CacheKind<T> : CacheKind
             }
 
             return null;
+        }
+    }
+
+    /// <summary>The title or the search text of a record. One that cannot be made is empty: the record keeps its place in the list.</summary>
+    internal string WordsOf(Func<T, string> make, T record)
+    {
+        try
+        {
+            return make(record) ?? "";
+        }
+        catch (Exception exception)
+        {
+            if (Interlocked.Increment(ref _wordless) == 1)
+            {
+                Infrastructure.Log.Warning($"A record of {Type} has no words to show or to find it by: {exception.GetType().Name}"); // once, and never what stands in it
+            }
+
+            return "";
         }
     }
 
@@ -127,13 +146,19 @@ public static class CacheKinds
     /// <summary>Between two tests.</summary>
     internal static void Reset() => _all = [];
 
-    /// <summary>A text as a search compares it: small letters without accents, so "müller" and "MULLER" are the same.</summary>
+    /// <summary>A text as a search compares it: small letters without accents, so "müller" and "MULLER" are the same. It takes any text.</summary>
     [return: NotNullIfNotNull(nameof(text))]
     internal static string? Fold(string? text)
     {
         if (string.IsNullOrEmpty(text) || (Ascii.IsValid(text) && !text.Any(char.IsAsciiLetterUpper)))
         {
             return text;
+        }
+
+        // what Normalize throws on: half of a character, and U+FFFE, which a browser puts in place of the hyphen when text is copied from a PDF
+        if (text.Contains('\uFFFE') || text.AsSpan().ContainsAnyInRange('\uD800', '\uDFFF'))
+        {
+            text = string.Concat(text.EnumerateRunes().Where(letter => letter.Value != 0xFFFE && letter != Rune.ReplacementChar));
         }
 
         var folded = new StringBuilder(text.Length);

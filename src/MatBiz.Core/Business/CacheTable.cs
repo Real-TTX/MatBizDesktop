@@ -90,8 +90,8 @@ internal sealed class CacheTable<T>(CacheKind<T> kind) : CacheTable
 
     private Entry NewEntry(T record)
     {
-        var title = kind.TitleOf(record) ?? "";
-        return new Entry(record, title, CacheKinds.Fold(title + "\n" + kind.SearchTextOf(record)));
+        var title = kind.WordsOf(kind.TitleOf, record);
+        return new Entry(record, title, CacheKinds.Fold(title + "\n" + kind.WordsOf(kind.SearchTextOf, record)));
     }
 
     private sealed record Entry(T Record, string Title, string SearchText);

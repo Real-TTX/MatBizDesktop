@@ -242,11 +242,11 @@ public partial class SettingsPage : UserControl
 
     private void OnSyncStatusChanged(object? sender, EventArgs e) => Ui.Post(ShowCache);
 
-    /// <summary>The cache of the open company: how big it is, and whether the server is there to fill it again.</summary>
+    /// <summary>The cache of the open company: how big it is, and whether it can be filled again.</summary>
     private async void ShowCache()
     {
         CacheRow.IsVisible = SyncService.Status.State is SyncState.Syncing or SyncState.Online or SyncState.Offline;
-        RebuildCacheButton.IsEnabled = SyncService.CanWrite && !_isRebuilding;
+        RebuildCacheButton.IsEnabled = SyncService.Status.CanRebuild && !_isRebuilding;
         CacheSpinner.IsVisible = _isRebuilding;
         CacheRow.Description = Formats.Size(await SyncService.SizeAsync());
     }

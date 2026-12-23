@@ -84,12 +84,14 @@ public static class SyncService
     /// "Cache neu aufbauen": everything of the open company comes from the server again. What is here stays until the first answer, so nothing is lost when the server does not answer; then it is
     /// a <see cref="BusinessException"/>.
     /// </summary>
-    public static async Task RebuildAsync(CancellationToken ct = default)
+    public static async Task<bool> RebuildAsync(CancellationToken ct = default)
     {
-        if (!CanWrite || _run is not { } run || !await run.SyncAsync(fromTheStart: true).WaitAsync(ct).ConfigureAwait(false))
+        if (!Status.CanRebuild || _run is not { } run || !await run.SyncAsync(fromTheStart: true).WaitAsync(ct).ConfigureAwait(false))
         {
             throw new BusinessException(T("Ohne Verbindung zum Server lässt sich der Cache nicht neu aufbauen.", "The cache can’t be rebuilt without a connection to the server."));
         }
+
+        return true;
     }
 
     // ---------------------------------------------------------------------------------------------------------------- for the business layer

@@ -451,6 +451,66 @@ public sealed class SyncTests : SyncWorld
     }
 
     [Fact]
+    public async Task One_record_whose_words_cannot_be_made_costs_only_its_words()
+    {
+        CacheKinds.Reset();
+        CacheKinds.Register(FakeNotes.Module, FakeNotes.Type, new RecordPaths(FakeNotes.List), NoteJson.Default.NoteDto,
+            note => note.Title == "Ohne Titel" ? throw new InvalidOperationException("words of the record") : note.Title, note => note.Text!.Trim());
+        Notes.AddOnServer("Ohne Titel", "Findbar");
+        Notes.AddOnServer("Ohne Text");
+        Notes.AddOnServer("Aus einem PDF", "Verbund\uFFFEestrich");
+        Notes.AddOnServer("Ohne Text, auch");
+        await Open();
+        Assert.Equal(["Aus einem PDF", "Ohne Text", "Ohne Text, auch", "Ohne Titel"], Titles());
+        await Restart();
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal(["Aus einem PDF", "Ohne Text", "Ohne Text, auch", "Ohne Titel"], Titles());
+        Assert.Equal(["Ohne Text", "Ohne Text, auch"], Cache.Search("ohne text").Select(hit => hit.Title));
+        Assert.Equal("", Assert.Single(Cache.Search("findbar")).Title);
+        Assert.Equal("Aus einem PDF", Assert.Single(Cache.Search("verbundestrich")).Title);
+        var log = string.Concat(Directory.EnumerateFiles(AppPaths.LogDirectory, "*.log").Select(File.ReadAllText));
+        Assert.DoesNotContain("words of the record", log);
+        Assert.Equal(2, log.Split(FakeNotes.Type).Length); // it stands there once, not for every record
+    }
+
+    [Fact]
+    public void Folding_a_text_never_fails()
+    {
+        foreach (var (text, expected) in new[]
+                 {
+                     ("Estrich\uFFFE", "estrich"), ("\uD83DMüller", "muller"), ("Müller\uDE00", "muller"), // half a character, which an attribute could not hold
+                     ("\uD83D\uDE00 Müller", "\uD83D\uDE00 muller"), ("\uFFFF\uFDD0Ä", "\uFFFF\uFDD0a"), ("\uFFFE", ""), ("", ""),
+                 })
+        {
+            Assert.Equal(expected, CacheKinds.Fold(text));
+            Assert.Empty(Cache.Search(text));
+        }
+    }
+
+    [Fact]
+    public async Task A_cache_that_cannot_be_opened_is_tried_again_and_can_be_rebuilt()
+    {
+        Notes.AddOnServer("Wieder da");
+        var connection = await Open();
+        await SyncService.StopAsync();
+        Execute(FileOf(connection), "INSERT INTO Record VALUES ('sample', 'sample.note', 'no id', 9, '{}', 0, '')"); // nothing a damaged file looks like
+        var before = Pauses.Count;
+        await Restart();
+        await Until(() => Pauses.Count == before + 1);
+        Assert.Equal((SyncState.Offline, false, true), (SyncService.Status.State, SyncService.CanWrite, SyncService.Status.CanRebuild));
+        EndPause();
+        await Until(() => Pauses.Count == before + 2); // it goes on by itself
+        Assert.Equal([5, 10], Pauses.Skip(before).Select(pause => (int)pause.TotalSeconds));
+
+        Assert.True(await SyncService.RebuildAsync());
+        Assert.Equal((SyncState.Online, true, true), (SyncService.Status.State, SyncService.CanWrite, SyncService.Status.CanRebuild));
+        Assert.Equal(["Wieder da"], Titles());
+        await Restart();
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal(["Wieder da"], Titles());
+    }
+
+    [Fact]
     public async Task An_answer_that_never_ends_does_not_keep_MatBiz_busy()
     {
         var at = 0;

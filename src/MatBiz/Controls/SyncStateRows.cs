@@ -110,6 +110,7 @@ public sealed class SyncStateRows : UserControl
         _synced.Text = status switch
         {
             { State: SyncState.Lost } => "",
+            { IsCacheBroken: true } => T("Cache gestört", "Cache out of order"),
             { State: SyncState.Syncing, CanWrite: true } => T("Wird abgeglichen …", "Syncing …"),
             { LastSync: { } last } => F("Abgeglichen {0}", "Synced {0}", Formats.Ago(last)),
             { State: SyncState.Offline } => T("Noch nie abgeglichen", "Never synced"),

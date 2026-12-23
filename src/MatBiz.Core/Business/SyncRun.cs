@@ -181,15 +181,6 @@ internal sealed class SyncRun
         {
             await before.ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
-            try
-            {
-                Open();
-            }
-            catch (CacheStoreException exception)
-            {
-                Replace(exception);
-            }
-
             while (true)
             {
                 TaskCompletionSource<bool>? wish;
@@ -233,6 +224,11 @@ internal sealed class SyncRun
         var retryAfter = ServerHttp.WatchRetryAfter();
         try
         {
+            if (_store is null)
+            {
+                Open();
+            }
+
             var isDone = await SyncOnceAsync(ct).ConfigureAwait(false);
             (_failures, _storeFailures) = (0, 0);
             return (isDone, Longer(SettingsService.SyncInterval, retryAfter.Time));
@@ -276,7 +272,7 @@ internal sealed class SyncRun
         }
 
         ct.ThrowIfCancellationRequested();
-        SetStatus(SyncState.Offline);
+        SetStatus(SyncState.Offline, isCacheBroken: !ApiErrors.IsServerFault(exception));
     }
 
     private async Task<bool> SyncOnceAsync(CancellationToken ct)
@@ -476,15 +472,36 @@ internal sealed class SyncRun
 
     // ---------------------------------------------------------------------------------------------------------------- the file and the lists
 
+    /// <summary>Opens the file and reads the lists from it. When that fails, the next sync tries it again; "Cache neu aufbauen" starts with an empty file.</summary>
     private void Open()
     {
+        bool isRebuild;
+        lock (_gate)
+        {
+            isRebuild = _isRebuildWanted;
+        }
+
         lock (_writing)
         {
-            _store = CacheStore.Open(_owner);
-            _lastSync = _writtenSync = _store.LastSync;
-            foreach (var (kind, table) in Tables)
+            var store = CacheStore.Open(_owner, discard: isRebuild);
+            try
             {
-                table.Change([.. _store.All(kind.Type).Select(record => (record.Id, kind.Read(record.Json!)))], isFull: true);
+                foreach (var (kind, table) in Tables)
+                {
+                    table.Change([.. store.All(kind.Type).Select(record => (record.Id, kind.Read(record.Json!)))], isFull: true);
+                }
+
+                (_store, _lastSync, _writtenSync) = (store, store.LastSync, store.LastSync);
+            }
+            catch (CacheStoreException exception)
+            {
+                store.Dispose();
+                Replace(exception);
+            }
+            catch
+            {
+                store.Dispose();
+                throw;
             }
         }
 
@@ -557,6 +574,6 @@ internal sealed class SyncRun
         }
     }
 
-    private void SetStatus(SyncState state) =>
-        SyncService.TellStatus(this, () => Status = new SyncStatus(state, _host, _lastSync, state == SyncState.Online || (state == SyncState.Syncing && _hasAnswered)));
+    private void SetStatus(SyncState state, bool isCacheBroken = false) =>
+        SyncService.TellStatus(this, () => Status = new SyncStatus(state, _host, _lastSync, state == SyncState.Online || (state == SyncState.Syncing && _hasAnswered)) { IsCacheBroken = isCacheBroken });
 }
