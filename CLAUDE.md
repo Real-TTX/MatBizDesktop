@@ -87,8 +87,8 @@ docs/images/          the snapshots
 
 - **The server decides**: rights, numbers, documents and money are its business. The client never computes what the server answers.
 - **Servers**: sign-in through `MatDeviceClient`, everything else through `Session.Client` (`MatBizClient`), never an HTTP client of its own. The client belongs to one connection and one company: take it once
-  per piece of work and ask `Session.IsCurrent(client)` before you keep an answer, so a late one never lands in another company. The device key stands only in `DeviceKeys`: never in the database,
-  a log, a message, a picture or a `ToString`.
+  per piece of work and ask `Session.IsCurrent(client)` before you keep an answer, so a late one never lands in another company. The device key is read and written only by `DeviceKeys`: never in the clear in the
+  database (on Windows the row holds the DPAPI value, on macOS nothing), never in a log, a message, a picture or a `ToString`.
 - Words: Verbindungen, Server, Server verbinden, Anmelden im Browser, Prüfen, Neu verbinden, Trennen, E-Mail (Matthix.Apps `docs/CONNECTIONS.md`).
 - Business layer: **static classes** only; no SQL or file I/O in models or UI; every permission and policy check in the business layer, the UI only hides what is not allowed.
 - Names say what things are; avoid needless nesting; Microsoft C# conventions; `BusinessException(message, field)` for errors a person can fix (the UI shows it at the field).

@@ -195,7 +195,7 @@ public sealed class ConnectionForm : UserControl
         OpenPageButton.IsEnabled = false;
         _card.IsVisible = isSigningIn;
         _facts.IsVisible = !isSigningIn && _id is not null;
-        AddressBox.IsEnabled = !isSigningIn;
+        AddressBox.IsReadOnly = isSigningIn;
         _page.ShowTools(!isSigningIn);
     }
 
@@ -208,7 +208,7 @@ public sealed class ConnectionForm : UserControl
 
         _start = start;
         CodeText.Text = start.UserCode;
-        _cardText.Text = T("Erlaube diesen Computer im Browser, wenn dort derselbe Code steht.", "Allow this computer in the browser when the same code stands there.");
+        _cardText.Text = T("Erlaube diesen Computer im Browser, wenn dort derselbe Code steht.", "Allow this computer in the browser if it shows the same code.");
         OpenPageButton.IsEnabled = true;
     }
 

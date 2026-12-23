@@ -27,6 +27,7 @@ public sealed class ConnectionTests : IDisposable
     public async Task This_computer_signs_in_in_the_browser_and_gets_its_own_key()
     {
         AppInfo.Pin("0.1.42", "release", buildNumber: 42);
+        ServerHttp.UseHandlerForTests(_biz, ServerHttp.DelayForTests); // the client is made once, with the version of then
         MatDeviceStart? shown = null;
         var signIn = ConnectionService.ConnectAsync(" biz.example.com/Account/Login?x=1 ", _opened.Add, new Report<MatDeviceStart>(start => shown = start));
         await Until(() => _biz.Calls.Any(call => call.Name == "POST device/poll")); // asked once: nobody decided yet

@@ -56,7 +56,8 @@ public sealed class ConnectionSignInTests : IDisposable
         Assert.True(form.CodeText.IsEffectivelyVisible);
         Assert.Contains("Dein Code", TextsOf(window));
         Assert.Equal([$"{Server}/Account/Devices/Link?code=WXYZ-1234"], _data.Opened);
-        Assert.False(form.AddressBox.IsEffectivelyEnabled || form.SignInButton.IsEffectivelyVisible);
+        Assert.True(form.AddressBox.IsReadOnly);
+        Assert.False(form.SignInButton.IsEffectivelyVisible);
         WindowTests.Click(form.OpenPageButton); // the browser was closed: once more
         Assert.Equal(2, _data.Opened.Count);
         TestData.Keep(window, "sign-in-waiting");
@@ -67,7 +68,7 @@ public sealed class ConnectionSignInTests : IDisposable
         Assert.Equal("Verbunden mit biz.example.com.", form.Message.Text);
         Assert.Equal(MatInfoSeverity.Success, form.Message.Severity);
         Assert.True(form.CheckButton.IsVisible && form.DisconnectButton.IsVisible);
-        Assert.Equal(Server, form.AddressBox.Text);
+        Assert.Equal((Server, false), (form.AddressBox.Text, form.AddressBox.IsReadOnly));
         Assert.Contains("anna@klangwerk.example", TextsOf(window));
         Assert.Equal("Klangwerk HiFi GmbH", window.CompanySwitch.Text);
         Assert.Equal("Mat.Success", window.CompanySwitch.DotColour);
@@ -129,7 +130,9 @@ public sealed class ConnectionSignInTests : IDisposable
         var items = bar.Menu!.Items.OfType<MenuItem>().ToList();
         Assert.Equal(["Alpenklang Handels GmbH", "Klangwerk HiFi GmbH"], items.Select(item => (string)item.Header!));
         Assert.Equal([0, 1], items.Select(item => ((MatIcon)item.Icon!).Opacity)); // the check marks the one of now
+        TestData.Keep(TopLevel.GetTopLevel(items[0])!, "company-menu");
         items[0].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        bar.Menu!.Hide(); // as the menu does itself after a real click
         await TestData.UntilAsync(() => bar.Text == "Alpenklang Handels GmbH");
         await TestData.SettleAsync();
         Session.Changed -= Count;

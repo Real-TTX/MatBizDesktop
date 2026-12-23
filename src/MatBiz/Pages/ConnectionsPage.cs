@@ -21,8 +21,8 @@ public sealed class ConnectionsPage : UserControl
         List.Table
             .AddColumn("Server", "3*", connection => MatTable.TwoLineCell(connection.ServerName, connection.Host))
             .AddColumn(T("E-Mail", "E-mail"), "3*", connection => MatTable.TextCell(connection.AccountName))
-            .AddColumn(T("Zustand", "State"), "170", connection => ConnectionViews.Pill(connection.State))
-            .AddColumn(T("Geprüft", "Checked"), "130", connection => MatTable.TextCell(Formats.When(connection.CheckedAt), "Mat.TextMuted"))
+            .AddColumn(T("Zustand", "State"), "160", connection => ConnectionViews.Pill(connection.State))
+            .AddColumn(T("Geprüft", "Checked"), "120", connection => MatTable.TextCell(Formats.When(connection.CheckedAt), "Mat.TextMuted"))
             .AddColumn(T("Offen", "Open"), "64", OpenMark);
         List.Table.EmptyText = T("Kein Server passt zur Suche.", "No server matches the search.");
 

@@ -97,7 +97,7 @@ internal sealed class TestData : IDisposable
     }
 
     /// <summary>Keeps a picture of the window for a person to look at (MATBIZ_SCREENSHOTS=&lt;folder&gt;; nothing without it).</summary>
-    public static void Keep(Avalonia.Controls.Window window, string name)
+    public static void Keep(Avalonia.Controls.TopLevel window, string name)
     {
         if (Environment.GetEnvironmentVariable("MATBIZ_SCREENSHOTS") is { Length: > 0 } folder)
         {
