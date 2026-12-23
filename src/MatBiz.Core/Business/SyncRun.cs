@@ -20,6 +20,9 @@ internal sealed class SyncRun
     /// <summary>A server may ask for patience, but not for ever.</summary>
     private static readonly TimeSpan LongestPatience = TimeSpan.FromMinutes(10);
 
+    /// <summary>How long a record that could not be fetched because of a fault of the server waits for the next try.</summary>
+    private static readonly TimeSpan FaultPasses = TimeSpan.FromMinutes(10);
+
     private static readonly TimeSpan LastSyncIsWritten = TimeSpan.FromMinutes(5);
     private static readonly int[] Backoff = [5, 10, 20, 40, 60];
 
@@ -28,7 +31,7 @@ internal sealed class SyncRun
     private readonly CancellationTokenSource _end = new();
     private readonly Lock _writing = new(); // the file and the lists change in the same order
     private readonly Lock _gate = new();
-    private readonly HashSet<Guid> _givenUp = [];
+    private readonly Dictionary<Guid, GivenUp> _givenUp = [];
     private CacheStore? _store;
     private TaskCompletionSource<bool>? _wish;
     private TaskCompletionSource? _wake;
@@ -317,10 +320,14 @@ internal sealed class SyncRun
             }
 
             var isFull = answer.Full || cursor is null;
+            if (isFull)
+            {
+                _givenUp.Clear();
+            }
+
             if (isFull && cursor is not null)
             {
                 isOther = true; // rights or modules changed
-                _givenUp.Clear();
                 if (++beginnings > 2)
                 {
                     throw new JsonException("The server starts again and again.");
@@ -396,7 +403,7 @@ internal sealed class SyncRun
     private async Task FetchMissingAsync(CacheStore store, CancellationToken ct)
     {
         var kinds = Tables.Keys.ToDictionary(kind => kind.Type);
-        foreach (var missing in store.Missing(kinds.Keys.ToHashSet()).Where(missing => !_givenUp.Contains(missing.Id)).Take(MostFetched))
+        foreach (var missing in store.Missing(kinds.Keys.ToHashSet()).Where(missing => !IsGivenUp(missing)).Take(MostFetched))
         {
             try
             {
@@ -408,7 +415,7 @@ internal sealed class SyncRun
 
                 if (record.ValueKind != JsonValueKind.Object)
                 {
-                    _givenUp.Add(missing.Id);
+                    _givenUp[missing.Id] = new GivenUp(missing.Revision, FaultAt: null);
                     continue;
                 }
 
@@ -425,11 +432,15 @@ internal sealed class SyncRun
             }
             catch (MatBizApiException exception) when (exception.Status is not (401 or 502 or 503 or 504))
             {
-                _givenUp.Add(missing.Id); // this one record: the others are not to wait for it
+                _givenUp[missing.Id] = new GivenUp(missing.Revision, exception.Status is 408 or >= 500 ? AppClock.UtcNow : null); // this one record: the others are not to wait for it
                 Log.Info($"A record of {missing.Type} could not be fetched: {ApiErrors.Kind(exception)}");
             }
         }
     }
+
+    /// <summary>The server did not give this state of the record: asking every few seconds would not help. A newer state is another question, and a fault goes by.</summary>
+    private bool IsGivenUp(MissingRecord missing) => _givenUp.TryGetValue(missing.Id, out var given) && missing.Revision <= given.Revision
+        && (given.FaultAt is not { } faultAt || (AppClock.UtcNow - faultAt).Duration() < FaultPasses);
 
     /// <summary>Asks who is signed in; what follows from it (another company, no key any more) the session does.</summary>
     private static async Task ReadMeAsync(CancellationToken ct)
@@ -522,6 +533,7 @@ internal sealed class SyncRun
     private void Replace(CacheStoreException exception)
     {
         Log.Warning($"The cache is filled again: {exception.Message}");
+        _givenUp.Clear();
         lock (_writing)
         {
             _store?.Dispose();
@@ -582,4 +594,7 @@ internal sealed class SyncRun
 
     private void SetStatus(SyncState state, bool isCacheBroken = false) =>
         SyncService.TellStatus(this, () => Status = new SyncStatus(state, _host, _lastSync, state == SyncState.Online || (state == SyncState.Syncing && _hasAnswered)) { IsCacheBroken = isCacheBroken });
+
+    /// <summary>A state of a record that could not be fetched. <paramref name="FaultAt"/>: when the server had a fault; null: it said no.</summary>
+    private sealed record GivenUp(long Revision, DateTimeOffset? FaultAt);
 }

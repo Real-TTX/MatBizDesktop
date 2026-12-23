@@ -150,6 +150,40 @@ public sealed class SyncTests : SyncWorld
     }
 
     [Fact]
+    public async Task A_record_that_could_not_be_fetched_gets_another_chance()
+    {
+        AppClock.Pin(new DateTimeOffset(2026, 12, 14, 8, 0, 0, TimeSpan.Zero));
+        Notes.NamesOnly = true;
+        var note = Notes.AddOnServer("Eins");
+        await Open();
+        Biz.TroubleOnly = "GET " + FakeNotes.List;
+
+        async Task ChangeInTroubleAsync(HttpStatusCode trouble, string title)
+        {
+            Biz.Trouble = trouble;
+            Notes.ChangeOnServer(note.Id, old => old with { Title = title });
+            Assert.True(await SyncService.SyncNowAsync());
+            Biz.Trouble = null;
+            Assert.True(await SyncService.SyncNowAsync());
+            Assert.NotEqual([title], Titles()); // not every ten seconds again
+        }
+
+        await ChangeInTroubleAsync(HttpStatusCode.Forbidden, "Zwei");
+        Notes.ChangeOnServer(note.Id, old => old with { Title = "Drei" });
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal(["Drei"], Titles()); // a newer state is another question
+
+        await ChangeInTroubleAsync(HttpStatusCode.Forbidden, "Vier");
+        await SyncService.RebuildAsync();
+        Assert.Equal(["Vier"], Titles());
+
+        await ChangeInTroubleAsync(HttpStatusCode.InternalServerError, "Fünf");
+        AppClock.Pin(AppClock.UtcNow.AddMinutes(11));
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal(["Fünf"], Titles()); // a fault of the server goes by, without any change of the record
+    }
+
+    [Fact]
     public async Task Without_the_server_the_cache_is_readable_and_every_write_is_refused()
     {
         var note = Notes.AddOnServer("Lesbar");
