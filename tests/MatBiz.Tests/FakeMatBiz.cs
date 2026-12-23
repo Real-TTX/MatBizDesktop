@@ -1,0 +1,283 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using MatBiz.Contracts.Client;
+using MatBiz.Core.Business;
+using MatBiz.Core.Infrastructure;
+
+namespace MatBiz.Tests;
+
+/// <summary>
+/// MatBiz's client API in memory (docs/API.md of the server), as the real one answers: the sign-in of a device, <c>me</c> per company, <c>DELETE device</c>, problem details with a fixed code. It
+/// answers for every address, each one a server of its own; the packages of the modules add their endpoints here. While it lives, no call of MatBiz leaves the test.
+/// </summary>
+internal sealed class FakeMatBiz : HttpMessageHandler
+{
+    /// <summary>The key of the first sign-in; the next ones are <c>mbz_test2</c>, <c>mbz_test3</c> …</summary>
+    public const string Key = "mbz_test";
+
+    public const string UserCode = "WXYZ-1234";
+
+    private const string Api = "/api/apps/v1/";
+    private const string DeviceCode = "secret-code-of-the-device";
+
+    private readonly Lock _gate = new();
+    private readonly List<Device> _devices = [];
+    private readonly List<Call> _calls = [];
+    private readonly Dictionary<Guid, TaskCompletionSource> _held = [];
+    private TaskCompletionSource _decision = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private string _signIn = "none";
+    private int _keys;
+    private int _waits;
+
+    public FakeMatBiz() => ServerHttp.UseHandlerForTests(this, WaitAsync);
+
+    /// <summary>Who allows the next sign-in: an e-mail address; every address is an account of its own.</summary>
+    public string Account { get; set; } = "anna@klangwerk.example";
+
+    /// <summary>The companies the person may work in.</summary>
+    public IReadOnlyList<MeCompanyChoiceDto> Companies { get; set; } = SampleCompany.Me().Companies;
+
+    /// <summary>The company the server names when the call names none; null: the person has several and chose none yet.</summary>
+    public Guid? LastCompany { get; set; } = SampleCompany.Id;
+
+    /// <summary>False: an old server without the sign-in in the browser.</summary>
+    public bool SupportsSignIn { get; set; } = true;
+
+    /// <summary>False: nobody answers.</summary>
+    public bool IsReachable { get; set; } = true;
+
+    /// <summary>Every call is sent to this address instead (302).</summary>
+    public string? RedirectTo { get; set; }
+
+    /// <summary>What the server gives out as the key, when it is no good one.</summary>
+    public string? KeyInstead { get; set; }
+
+    /// <summary>The status of every answer but the sign-in's (503: a server that is just starting).</summary>
+    public HttpStatusCode? Trouble { get; set; }
+
+    /// <summary>The body of the last <c>device/start</c>.</summary>
+    public JsonObject? LastSignIn { get; private set; }
+
+    /// <summary>The company the last call named (<c>X-MatBiz-Company</c>).</summary>
+    public string? LastCompanyHeader => Calls.LastOrDefault()?.Company;
+
+    /// <summary>Every call, in its order.</summary>
+    public IReadOnlyList<Call> Calls
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _calls];
+            }
+        }
+    }
+
+    /// <summary>The keys the servers still take.</summary>
+    public IReadOnlyList<string> ValidKeys
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _devices.Select(device => device.Key)];
+            }
+        }
+    }
+
+    /// <summary>The person allows this computer in the browser.</summary>
+    public void Approve() => Decide("approved");
+
+    /// <summary>The person says no.</summary>
+    public void Deny() => Decide("denied");
+
+    /// <summary>Nobody allowed it in time.</summary>
+    public void Expire() => Decide("expired");
+
+    /// <summary>The person removes every device at the server: from now on its keys are no good.</summary>
+    public void RemoveDevice()
+    {
+        lock (_gate)
+        {
+            _devices.Clear();
+        }
+    }
+
+    /// <summary>The answer to the next <c>me</c> of this company is made at once and comes only when the returned source is completed.</summary>
+    public TaskCompletionSource Hold(Guid company)
+    {
+        lock (_gate)
+        {
+            return _held[company] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        ServerHttp.UseHandlerForTests(new NoNetwork());
+        base.Dispose(disposing);
+    }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var uri = request.RequestUri!;
+        var path = uri.AbsolutePath.StartsWith(Api, StringComparison.Ordinal) ? uri.AbsolutePath[Api.Length..] : uri.AbsolutePath;
+        var key = request.Headers.Authorization?.Parameter;
+        var company = request.Headers.TryGetValues(ApiHeaders.Company, out var values) ? values.Single() : null;
+        var body = request.Content is null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellationToken))!.AsObject();
+        HttpResponseMessage answer;
+        Task held = Task.CompletedTask;
+        lock (_gate)
+        {
+            _calls.Add(new Call(uri.Authority, $"{request.Method} {path}", key, company, request.Headers.UserAgent.ToString()));
+            if (!IsReachable)
+            {
+                throw new HttpRequestException(HttpRequestError.ConnectionError, "No connection could be made.");
+            }
+
+            answer = Answer(uri, request.Method, path, key, company, body);
+            if (path == "me" && Guid.TryParse(company, out var id) && _held.Remove(id, out var source))
+            {
+                held = source.Task;
+            }
+        }
+
+        await held.WaitAsync(cancellationToken);
+        return answer;
+    }
+
+    private HttpResponseMessage Answer(Uri uri, HttpMethod method, string path, string? key, string? company, JsonObject? body)
+    {
+        if (RedirectTo is { } target)
+        {
+            var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+            redirect.Headers.Location = new Uri(target);
+            return redirect;
+        }
+
+        switch (method.Method, path)
+        {
+            case ("POST", "device/start") when SupportsSignIn:
+                LastSignIn = body;
+                (_signIn, _waits, _decision) = ("pending", 0, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                return Json(new JsonObject
+                {
+                    ["deviceCode"] = DeviceCode, ["userCode"] = UserCode, ["verificationUrl"] = $"{uri.Scheme}://{uri.Authority}/Account/Devices/Link?code={UserCode}",
+                    ["interval"] = 5, ["expiresIn"] = 600,
+                });
+            case ("POST", "device/poll") when SupportsSignIn:
+                return Poll(uri.Authority, body?["deviceCode"]?.GetValue<string>());
+            case ("POST", "device/start" or "device/poll"):
+                return Error(HttpStatusCode.NotFound, ApiCodes.NotFound);
+        }
+
+        if (Trouble is { } trouble)
+        {
+            return Error(trouble, "trouble");
+        }
+
+        if (_devices.Find(device => device.Host == uri.Authority && device.Key == key) is not { } known)
+        {
+            return Error(HttpStatusCode.Unauthorized, ApiCodes.Unauthorized);
+        }
+
+        if (method == HttpMethod.Delete && path == "device")
+        {
+            _devices.Remove(known);
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        }
+
+        Guid? wanted = company is null ? null : Guid.Parse(company);
+        if (wanted is not null && Companies.All(choice => choice.Id != wanted))
+        {
+            return Error(HttpStatusCode.Forbidden, ApiCodes.CompanyForbidden);
+        }
+
+        return (method.Method, path) switch
+        {
+            ("GET", "me") => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(Me(known.Account, wanted ?? LastCompany), MatBizJson.Default.MeDto), Encoding.UTF8, "application/json"),
+            },
+            _ => Error(HttpStatusCode.NotFound, ApiCodes.NotFound),
+        };
+    }
+
+    private MeDto Me(string account, Guid? company)
+    {
+        var sample = SampleCompany.Me(company);
+        var named = Companies.FirstOrDefault(choice => choice.Id == company);
+        return sample with
+        {
+            Person = sample.Person! with { Id = AccountId(account), Email = account },
+            Companies = Companies,
+            Company = named is null ? null : sample.Company! with { Id = named.Id, Name = named.Name },
+            Rights = named is null ? [] : sample.Rights,
+            Modules = named is null ? [] : sample.Modules,
+            Features = named is null ? [] : sample.Features,
+        };
+    }
+
+    private static Guid AccountId(string account) => new(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(account)).AsSpan(0, 16));
+
+    private HttpResponseMessage Poll(string host, string? code)
+    {
+        switch (code == DeviceCode ? _signIn : "expired")
+        {
+            case "pending":
+                return Error((HttpStatusCode)428, ApiCodes.AuthorizationPending);
+            case "approved":
+                _signIn = "done";
+                var key = KeyInstead ?? (++_keys == 1 ? Key : Key + _keys);
+                // the same account on the same computer has one device: the old key ends
+                _devices.RemoveAll(device => device.Host == host && device.Account == Account);
+                _devices.Add(new Device(host, key, Account));
+                return Json(new JsonObject { ["token"] = key, ["accountName"] = "Anna Beispiel" });
+            case "denied":
+                return Error(HttpStatusCode.BadRequest, ApiCodes.AccessDenied);
+            default:
+                return Error(HttpStatusCode.BadRequest, ApiCodes.ExpiredToken);
+        }
+    }
+
+    private void Decide(string decision)
+    {
+        lock (_gate)
+        {
+            _signIn = decision;
+            _decision.TrySetResult();
+        }
+    }
+
+    /// <summary>In place of the seconds between two questions: the first one comes at once (nobody decided yet), the next one when the person has decided.</summary>
+    private Task WaitAsync(TimeSpan pause, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            return ++_waits == 1 ? Task.CompletedTask : _decision.Task.WaitAsync(cancellationToken);
+        }
+    }
+
+    private static HttpResponseMessage Error(HttpStatusCode status, string code) => new(status)
+    {
+        // the sentence of a server may hold anything, also the key: MatBiz shows its own
+        Content = new StringContent(
+            new JsonObject { ["title"] = code, ["status"] = (int)status, ["detail"] = $"Words of the server about {Key}.", ["code"] = code }.ToJsonString(), Encoding.UTF8, "application/problem+json"),
+    };
+
+    private static HttpResponseMessage Json(JsonObject body) => new(HttpStatusCode.OK) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
+
+    /// <summary>One call as the server saw it.</summary>
+    internal sealed record Call(string Host, string Name, string? Key, string? Company, string UserAgent);
+
+    private sealed record Device(string Host, string Key, string Account);
+}
+
+/// <summary>In place of the network: a call no test answers fails, it never goes out.</summary>
+internal sealed class NoNetwork : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        throw new HttpRequestException(HttpRequestError.ConnectionError, $"A test called {request.RequestUri?.Host} without a FakeMatBiz.");
+}

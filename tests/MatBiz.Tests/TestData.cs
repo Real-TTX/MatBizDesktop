@@ -21,6 +21,8 @@ internal sealed class TestData : IDisposable
         AppPaths.UseDirectoryForTests(Path.Combine(Folder, "data"));
         SettingsStore.Reset();
         DeviceKeys.UseStoreForTests(MatDesktop.MatTokenStore.InMemory());
+        ServerHttp.UseHandlerForTests(new NoNetwork()); // a test that needs a server makes a FakeMatBiz
+        Session.Reset();
         AccessPolicy.UsePolicyReaderForTests(_ => false);
         LauncherLink.Folder = Path.Combine(Folder, "launcher");
         LauncherLink.Forget();
@@ -40,6 +42,8 @@ internal sealed class TestData : IDisposable
         FileSystemActions.ForTests = null;
         AccessPolicy.UsePolicyReaderForTests(null);
         DeviceKeys.UseStoreForTests(null);
+        ServerHttp.UseHandlerForTests(null);
+        Session.Reset();
         LauncherLink.Folder = LauncherLink.DefaultFolder();
         LauncherLink.Forget();
         SettingsStore.Reset();
