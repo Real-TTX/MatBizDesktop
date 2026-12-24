@@ -225,6 +225,7 @@ internal static class SelfTest
             await Settle(20);
             Ensure(window.CurrentPage is Pages.ItemsPage { List.Matching.Count: > 0 }, "the items are not in their list");
             window.OpenRecord(ItemService.Type, SampleCompany.IdOf(SampleCompany.Turntable));
+            (window.CurrentPage as Pages.ItemForm)?.Tabs.SelectedIndex = 1; // the prices are asked for when they are seen
             await Settle(20);
             Ensure(window.CurrentPage is Pages.ItemForm { Prices.Items.Count: 3 }, "the item does not have its prices");
             Session.CloseSample();

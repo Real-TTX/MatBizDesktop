@@ -216,7 +216,7 @@ internal sealed class ContactForm : RecordForm<ContactDto>
             .Texts(T("Noch keine Personen", "No people yet"), T("Offline stehen hier nur die Personen, die auf diesem Computer sind.", "Offline, only the people on this computer are shown here."), KnownPersons)
             .WithNew(T("Person hinzufügen", "Add person"), () => Open(new PersonForm(Record!, null, [.. Persons!.Items.Select(link => link.PersonId)])))
             .WithEdit(person => Open(new PersonForm(Record!, person, [])))
-            .WithRemove(Page, T("Entfernen", "Remove"), person => (F("„{0}“ entfernen?", "Remove “{0}”?", person.PersonName), T("Der Kontakt der Person bleibt.", "The contact of the person stays.")),
+            .WithRemove(Page, T("Zuordnung lösen", "End link"), person => (F("Zuordnung von „{0}“ lösen?", "End the link to “{0}”?", person.PersonName), T("Die Person bleibt erhalten.", "The person stays.")),
                 (person, attempt) => ContactService.RemovePersonAsync(Record!.Id, person.PersonId, attempt));
         Persons.Table
             .AddColumn("Name", "2*", person => MatTable.TwoLineCell(person.PersonName, person.Position ?? person.Department ?? ""))
