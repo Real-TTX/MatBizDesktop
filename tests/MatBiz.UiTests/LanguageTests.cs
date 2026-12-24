@@ -50,6 +50,8 @@ public sealed partial class LanguageTests : IDisposable
     public async Task Every_page_speaks_english()
     {
         Assert.False(MatLanguage.IsGerman);
+        ModulePages.RegisterKinds();
+        ModulePages.Register();
         var found = new SortedSet<string>(StringComparer.Ordinal);
         var window = await TestData.WindowAsync();
 
@@ -82,6 +84,20 @@ public sealed partial class LanguageTests : IDisposable
             search.Field.Text = words;
             await TestData.UntilAsync(() => !search.IsLoading);
             await Look($"Search, {words}");
+        }
+
+        foreach (var (page, show) in WindowTests.ModulePagesOf(window))
+        {
+            show();
+            await TestData.UntilAsync(() => !window.IsLoading);
+            await Look(page.Name);
+            var tabs = (window.CurrentPage as ContactForm)?.Tabs ?? (window.CurrentPage as ItemForm)?.Tabs;
+            for (var tab = 1; tab < tabs?.ItemCount; tab++)
+            {
+                tabs.SelectedIndex = tab;
+                await TestData.UntilAsync(() => !window.IsLoading);
+                await Look($"{page.Name}, tab {tab}");
+            }
         }
 
         Session.OpenSample(null, "home", "menu");

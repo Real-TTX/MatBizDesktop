@@ -361,6 +361,63 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await AskAsync("the point deleted", "DELETE", $"todos/{todo}", key: key, company: company, idempotencyKey: Guid.NewGuid().ToString("D"));
         lines[^1] = lines[^1].Replace(todo, "id", StringComparison.Ordinal);
         await ShellAsync("a point nobody has", "POST", $"todos/{Guid.NewGuid()}/close", problem => $"{problem["code"]}", []);
+
+        // a contact and an item with what lies below them, and what their forms offer
+        async Task<JsonNode> PartAsync(string what, string method, string path, JsonObject? body = null)
+        {
+            var isNew = lines.Count;
+            var answer = await AskAsync(what, method, path, body, key, company, method == "GET" ? null : Guid.NewGuid().ToString("D"));
+            var status = lines[isNew].Split(' ').First(part => int.TryParse(part, out var number) && number is >= 200 and < 600);
+            lines[isNew] = $"{what}: {status} " + answer switch
+            {
+                JsonArray { Count: > 0 } list => $"a list of {Fields(list[0])}",
+                JsonArray => "an empty list",
+                JsonObject { } problem when problem["code"] is not null => $"{problem["code"]} at {problem["field"]}, in current {problem["current"] is not null}",
+                JsonObject record => Fields(record),
+                _ => "nothing",
+            };
+            return answer ?? new JsonObject();
+        }
+
+        var (contact, item) = ($"contacts/{Guid.NewGuid():D}", $"items/{Guid.NewGuid():D}");
+        JsonObject New(string path, string words) => new() { ["id"] = path.Split('/')[1], ["name"] = words };
+        await PartAsync("a contact", "POST", "contacts", New(contact, "The talk of the tests"));
+        await PartAsync("a contact without a name", "POST", "contacts", New($"contacts/{Guid.NewGuid():D}", ""));
+        var wrong = New($"contacts/{Guid.NewGuid():D}", "The talk of the tests");
+        wrong["email"] = "anna@klangwerk";
+        await PartAsync("a contact with a wrong address", "POST", "contacts", wrong);
+        await PartAsync("no address yet", "GET", contact + "/addresses");
+        var address = await PartAsync("an address", "POST", contact + "/addresses", new JsonObject { ["kind"] = "Shipping", ["city"] = "Kiel" });
+        await PartAsync("an address without a city", "POST", contact + "/addresses", new JsonObject { ["kind"] = "Shipping" });
+        var addressPath = $"{contact}/addresses/{address["id"]}";
+        await PartAsync("the address changed", "PUT", addressPath, new JsonObject { ["kind"] = "Shipping", ["city"] = "Laboe", ["revision"] = address["revision"]!.GetValue<long>() });
+        await PartAsync("the address as it was", "PUT", addressPath, new JsonObject { ["kind"] = "Shipping", ["city"] = "Kiel", ["revision"] = address["revision"]!.GetValue<long>() });
+        await PartAsync("the addresses", "GET", contact + "/addresses");
+        await PartAsync("the address deleted", "DELETE", addressPath);
+        await PartAsync("the address deleted again", "DELETE", addressPath);
+        var person = $"contacts/{Guid.NewGuid():D}";
+        await PartAsync("a person", "POST", "contacts", new JsonObject { ["id"] = person.Split('/')[1], ["kind"] = "Person", ["lastName"] = "Talk" });
+        await PartAsync("the person in the company", "POST", contact + "/persons", new JsonObject { ["personId"] = person.Split('/')[1], ["position"] = "Test" });
+        await PartAsync("the people", "GET", contact + "/persons");
+        await PartAsync("the person out of it", "DELETE", $"{contact}/persons/{person.Split('/')[1]}");
+        var note = await PartAsync("a note", "POST", contact + "/notes", new JsonObject { ["kind"] = "Call", ["text"] = "The talk of the tests" });
+        await PartAsync("the notes", "GET", contact + "/notes");
+        await PartAsync("the note deleted", "DELETE", $"{contact}/notes/{note["id"]}");
+        await PartAsync("the person deleted", "DELETE", person);
+        await PartAsync("the contact deleted", "DELETE", contact);
+        await PartAsync("the addresses of nobody", "GET", contact + "/addresses");
+        await PartAsync("an item", "POST", "items", New(item, "The talk of the tests"));
+        var gtin = New($"items/{Guid.NewGuid():D}", "The talk of the tests");
+        gtin["gtin"] = "4006381333932";
+        await PartAsync("an item with a wrong GTIN", "POST", "items", gtin);
+        var price = await PartAsync("a price", "POST", item + "/prices", new JsonObject { ["minQuantity"] = 10, ["price"] = 5 });
+        await PartAsync("a price without one", "POST", item + "/prices", new JsonObject { ["minQuantity"] = 10 });
+        await PartAsync("the prices", "GET", item + "/prices");
+        await PartAsync("the price deleted", "DELETE", $"{item}/prices/{price["id"]}");
+        await PartAsync("the pictures", "GET", item + "/images");
+        await PartAsync("the item deleted", "DELETE", item);
+        await PartAsync("the value lists", "GET", "lookups");
+        await PartAsync("the fields of nothing", "GET", "fields/nobody.nothing");
         await AskAsync("the company of before", "GET", "me", key: key);
         await AskAsync("a foreign company", "GET", "me", key: key, company: Guid.NewGuid().ToString("D"));
         await AskAsync("no such way", "GET", "no-such-way", key: key);

@@ -34,6 +34,10 @@ internal sealed class FakeNotes(Lock gate, Guid company)
     private readonly List<(string Type, Guid Id, long Revision, bool IsDeleted)> _log = [];
     private readonly Dictionary<string, (string Request, HttpStatusCode Status, string? Answer, string? Code, string? Field)> _done = [];
     private readonly Dictionary<string, (string Method, string Path, JsonObject? Body)> _slow = [];
+    private FakeModules? _modules;
+
+    /// <summary>The records of the modules; they stand in the same stream.</summary>
+    public FakeModules Modules => _modules ??= new FakeModules(gate, this);
 
     /// <summary>The stream only names the records, without what stands in them: their kind has no reader at the server.</summary>
     public bool NamesOnly { get; set; }
@@ -62,7 +66,10 @@ internal sealed class FakeNotes(Lock gate, Guid company)
     /// <summary>What a retained document names: deleting it locks it, the answer is <c>200</c> with the record. Deleting it once more changes nothing and answers the same.</summary>
     public HashSet<Guid> Retained { get; } = [];
 
-    public static bool Has(string path) => path == List || path.StartsWith(List + "/", StringComparison.Ordinal);
+    public static bool Has(string path) => path == List || path.StartsWith(List + "/", StringComparison.Ordinal) || FakeModules.Has(path);
+
+    /// <summary>A line of the stream about a record of another kind.</summary>
+    internal void Log(string type, Guid id, long revision, bool isDeleted) => _log.Add((type, id, revision, isDeleted));
 
     /// <summary>The program registers the kind of the tests.</summary>
     public static CacheKind<NoteDto> Register() =>
@@ -208,6 +215,12 @@ internal sealed class FakeNotes(Lock gate, Guid company)
 
     private (HttpStatusCode Status, JsonNode? Answer, string? Code, string? Field) Do(string method, string path, JsonObject? body)
     {
+        if (FakeModules.Has(path))
+        {
+            var (status, answer, code, field) = Modules.Answer(method, path, body);
+            return (status, answer, code, field);
+        }
+
         if (path == List)
         {
             return method == "POST" ? Create(body!) : (HttpStatusCode.MethodNotAllowed, null, "method", null);
@@ -283,8 +296,10 @@ internal sealed class FakeNotes(Lock gate, Guid company)
     private ChangeEntryDto Entry((string Type, Guid Id, long Revision, bool IsDeleted) line)
     {
         var note = _notes.GetValueOrDefault(line.Id);
-        var isDeleted = line.IsDeleted || (line.Type == Type && note is null);
+        var ofModule = Modules.Record(line.Type, line.Id);
+        var isDeleted = line.IsDeleted || (line.Type == Type && note is null) || (line.Type is ContactService.Type or ItemService.Type && ofModule is null);
         JsonElement? record = isDeleted || NamesOnly ? null
+            : ofModule is not null ? JsonSerializer.SerializeToElement(ofModule)
             : note is not null ? JsonSerializer.SerializeToElement(note, NoteJson.Default.NoteDto)
             : line.Type.EndsWith(".empty", StringComparison.Ordinal) ? null
             : JsonSerializer.SerializeToElement(new JsonObject { ["id"] = line.Id, ["revision"] = line.Revision, ["fromTheFuture"] = true });

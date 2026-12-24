@@ -1,0 +1,404 @@
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
+using System.Text.RegularExpressions;
+using MatBiz.Contracts.Client;
+using MatBiz.Contracts.Contacts;
+using MatBiz.Contracts.Items;
+using MatBiz.Core.Business;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Domain.Items;
+using ContactInput = MatBiz.Contracts.Contacts.ContactInput;
+
+namespace MatBiz.Tests;
+
+/// <summary>An answer of a module; a code instead of a record is a problem.</summary>
+internal sealed record FakeAnswer(HttpStatusCode Status, JsonNode? Answer = null, string? Code = null, string? Field = null)
+{
+    public static FakeAnswer NotFound { get; } = new(HttpStatusCode.NotFound, null, ApiCodes.NotFound);
+
+    public static FakeAnswer Done { get; } = new(HttpStatusCode.NoContent);
+
+    public static FakeAnswer Refused(string code, string field) => new(HttpStatusCode.UnprocessableEntity, null, code, field);
+}
+
+/// <summary>
+/// The contacts and items of one company of <see cref="FakeMatBiz"/> with what lies below them, by the rules of <c>/api/apps/v1/contacts</c> and <c>/items</c> of the server as far as the program
+/// meets them. They stand in the same stream as the notes. There are none at the beginning: a test adds what it needs, or the ones of the sample company (<see cref="AddSample"/>).
+/// </summary>
+internal sealed class FakeModules
+{
+    private readonly Lock _gate;
+    private readonly FakeTable<ContactDto> _contacts;
+    private readonly FakeTable<ItemDto> _items;
+    private readonly Dictionary<Guid, List<AddressDto>> _addresses = [];
+    private readonly Dictionary<Guid, List<ContactLinkDto>> _persons = [];
+    private readonly Dictionary<Guid, List<Contracts.Contacts.NoteDto>> _notes = [];
+    private readonly Dictionary<Guid, List<ItemPriceDto>> _prices = [];
+
+    public FakeModules(Lock gate, FakeNotes stream)
+    {
+        _gate = gate;
+        _contacts = new FakeTable<ContactDto>(stream, ContactService.Type, ContactJson.Default.ContactDto, contact => contact.Revision);
+        _items = new FakeTable<ItemDto>(stream, ItemService.Type, ItemJson.Default.ItemDto, item => item.Revision) { Seen = item => SeesPurchasePrices ? item : item with { PurchasePrice = null, Margin = null } };
+    }
+
+    /// <summary>False: the person has no right to the purchase prices, no answer has them.</summary>
+    public bool SeesPurchasePrices { get; set; } = true;
+
+    /// <summary>The contacts a document names: deleting one locks it.</summary>
+    public HashSet<Guid> Named { get; } = [];
+
+    /// <summary>The first picture of an item.</summary>
+    public Dictionary<Guid, byte[]> Pictures { get; } = [];
+
+    public IReadOnlyList<ContactDto> Contacts => Locked(() => _contacts.All);
+
+    public IReadOnlyList<ItemDto> Items => Locked(() => _items.All);
+
+    /// <summary>The paths of the two modules; the categories are an answer of the sample company.</summary>
+    public static bool Has(string path) => path.Split('/') is ["contacts", ..] or ["items"] or ["items", not "categories", ..];
+
+    /// <summary>The contacts and items of the sample company, with everything below them.</summary>
+    public void AddSample() => Locked(() =>
+    {
+        foreach (var contact in SampleCompany.Contacts())
+        {
+            _contacts.Store(contact.Id, contact);
+            _addresses[contact.Id] = SampleCompany.Addresses(contact.Id);
+            _persons[contact.Id] = SampleCompany.Persons(contact.Id);
+            _notes[contact.Id] = SampleCompany.Notes(contact.Id);
+        }
+
+        foreach (var item in SampleCompany.Items())
+        {
+            _items.Store(item.Id, item);
+            _prices[item.Id] = SampleCompany.Prices(item.Id);
+        }
+
+        return true;
+    });
+
+    /// <summary>Somebody else adds or changes a contact.</summary>
+    public ContactDto Store(ContactDto contact) => Locked(() => _contacts.Store(contact.Id, contact with { Revision = (_contacts.Find(contact.Id)?.Revision ?? 0) + 1 }));
+
+    /// <summary>Somebody else adds or changes an item.</summary>
+    public ItemDto Store(ItemDto item) => Locked(() => _items.Store(item.Id, item with { Revision = (_items.Find(item.Id)?.Revision ?? 0) + 1 }));
+
+    /// <summary>The addresses of a contact.</summary>
+    public List<AddressDto> AddressesOf(Guid contact) => Locked(() => PartsOf(_addresses, contact).ToList());
+
+    /// <summary>The prices of an item.</summary>
+    public List<ItemPriceDto> PricesOf(Guid item) => Locked(() => PartsOf(_prices, item).ToList());
+
+    /// <summary>A record of one of the two for the stream; null: neither has it.</summary>
+    internal JsonNode? Record(string type, Guid id) => type switch
+    {
+        ContactService.Type => _contacts.JsonOf(id),
+        ItemService.Type => _items.JsonOf(id),
+        _ => null,
+    };
+
+    internal FakeAnswer Answer(string method, string path, JsonObject? body)
+    {
+        var parts = path.Split('/');
+        if (parts.Length == 1)
+        {
+            return method != "POST" ? new FakeAnswer(HttpStatusCode.MethodNotAllowed, null, "method")
+                : parts[0] == "contacts" ? _contacts.Create(body!, (id, words) => Checked(id, null, words)) : _items.Create(body!, (id, words) => CheckedItem(id, null, words));
+        }
+
+        if (!Guid.TryParse(parts[1], out var id))
+        {
+            return FakeAnswer.NotFound;
+        }
+
+        if (parts[0] == "contacts")
+        {
+            return _contacts.Find(id) is not { } contact ? FakeAnswer.NotFound
+                : parts.Length > 2 ? BelowContact(method, contact, parts[2], parts.Length > 3 ? Guid.Parse(parts[3]) : null, body)
+                : _contacts.Change(method, id, body, words => Checked(id, contact, words),
+                    () => !Named.Contains(id) ? null : contact.Status == ContactStatus.Locked ? contact : contact with { Status = ContactStatus.Locked, Revision = contact.Revision + 1 });
+        }
+
+        return _items.Find(id) is not { } item ? FakeAnswer.NotFound
+            : parts.Length > 2 ? BelowItem(method, item, parts[2], parts.Length > 3 ? Guid.Parse(parts[3]) : null, body)
+            : _items.Change(method, id, body, words => CheckedItem(id, item, words), () => null);
+    }
+
+    /// <summary>The picture behind <c>items/{id}/images/{id}/content</c>; null for any other path.</summary>
+    internal byte[]? Picture(string path) => path.Split('/') is ["items", var id, "images", _, "content"] ? Pictures.GetValueOrDefault(Guid.Parse(id)) : null;
+
+    // ---------------------------------------------------------------------------------------------------------------- contacts
+
+    private (ContactDto?, FakeAnswer?) Checked(Guid id, ContactDto? before, JsonObject words)
+    {
+        var input = words.Deserialize(ContactJson.Default.ContactInput)!;
+        var name = input.Kind == ContactKind.Company ? input.Name?.Trim() : string.Join(' ', new[] { input.Title, input.FirstName, input.LastName }.Where(part => !string.IsNullOrWhiteSpace(part)));
+        var problem = before?.Status == ContactStatus.Locked ? FakeAnswer.Refused("locked", "status")
+            : input.Kind == ContactKind.Company && string.IsNullOrEmpty(name) ? FakeAnswer.Refused("required", "name")
+            : input.Kind == ContactKind.Person && string.IsNullOrWhiteSpace(input.LastName) ? FakeAnswer.Refused("required", "lastName")
+            : input.Email is { } email && !Regex.IsMatch(email, @"^[^@\s]+@[^@\s]+\.[^@\s]+$") ? FakeAnswer.Refused(ApiCodes.Invalid, "email")
+            : input.Country is { Length: not 2 } ? FakeAnswer.Refused(ApiCodes.Invalid, "country")
+            : null;
+        var (custom, wrong) = CustomFields(ContactService.Type, before?.CustomFields, input.CustomFields);
+        return (problem ?? wrong) is { } refused ? (null, refused) : (new ContactDto
+        {
+            Id = id, Revision = (before?.Revision ?? 0) + 1, Number = before?.Number ?? $"K-{_contacts.Made + 20:00000}", Kind = input.Kind, Status = input.Status, IsCustomer = input.IsCustomer,
+            IsSupplier = input.IsSupplier, Name = name!, Addition = input.Addition, Salutation = input.Salutation, Title = input.Title, FirstName = input.FirstName, LastName = input.LastName,
+            Email = input.Email, Phone = input.Phone, Mobile = input.Mobile, Website = input.Website, Street = input.Street, PostalCode = input.PostalCode, City = input.City, Country = input.Country ?? "DE",
+            Language = input.Language, IsBusiness = input.IsBusiness ?? input.Kind == ContactKind.Company, VatId = input.VatId, TaxNumber = input.TaxNumber, BuyerReference = input.BuyerReference,
+            InvoiceEmail = input.InvoiceEmail, Iban = input.Iban, Bic = input.Bic, PaymentTermDays = input.PaymentTermDays, TaxCase = input.TaxCase, PriceGroup = input.PriceGroup, Industry = input.Industry,
+            Group = input.Group, Source = input.Source, ParentId = input.ParentId, Tags = input.Tags ?? [], Remarks = input.Remarks, CustomFields = custom, Created = Now, Updated = Now,
+        }, null);
+    }
+
+    private FakeAnswer BelowContact(string method, ContactDto contact, string parts, Guid? id, JsonObject? body)
+    {
+        if (method != "GET" && contact.Status == ContactStatus.Locked)
+        {
+            return FakeAnswer.Refused("locked", "status");
+        }
+
+        switch (parts)
+        {
+            case "addresses":
+                var addresses = PartsOf(_addresses, contact.Id);
+                return Below(method, addresses, id, address => address.Id, ContactJson.Default.ListAddressDto, () =>
+                {
+                    var input = body!.Deserialize(ContactJson.Default.AddressInput)!;
+                    var before = addresses.Find(address => address.Id == id);
+                    if (input.Revision is { } seen && before is not null && seen != before.Revision)
+                    {
+                        return new FakeAnswer(HttpStatusCode.Conflict, JsonSerializer.SerializeToNode(before, ContactJson.Default.AddressDto), ApiCodes.Conflict);
+                    }
+
+                    return string.IsNullOrWhiteSpace(input.City) ? FakeAnswer.Refused("required", "city") : Put(addresses, address => address.Id, new AddressDto(id ?? Guid.NewGuid(), contact.Id, input.Kind, input.Name,
+                        input.Addition, input.Street, input.PostalCode, input.City, input.Country ?? "DE", input.IsDefault || addresses.TrueForAll(other => other.Kind != input.Kind), (before?.Revision ?? 0) + 1), ContactJson.Default.AddressDto, isNew: id is null);
+                });
+            case "persons":
+                var persons = PartsOf(_persons, contact.Id);
+                return Below(method, persons, id, person => person.PersonId, ContactJson.Default.ListContactLinkDto, () =>
+                {
+                    var input = body!.Deserialize(ContactJson.Default.LinkInput)!;
+                    return _contacts.Find(input.PersonId) is not { } person ? FakeAnswer.NotFound : Put(persons, link => link.PersonId, new ContactLinkDto(Guid.NewGuid(), person.Id, person.Name, contact.Id, contact.Name,
+                        input.Position, input.Department, input.Email, input.Phone, input.IsPrimary, 1), ContactJson.Default.ContactLinkDto, isNew: false);
+                });
+            case "notes":
+                var notes = PartsOf(_notes, contact.Id);
+                return Below(method, notes, id, note => note.Id, ContactJson.Default.ListNoteDto, () =>
+                {
+                    var input = body!.Deserialize(ContactJson.Default.NoteInput)!;
+                    return string.IsNullOrWhiteSpace(input.Text) ? FakeAnswer.Refused("required", "text")
+                        : Put(notes, note => note.Id, new Contracts.Contacts.NoteDto(Guid.NewGuid(), contact.Id, input.Kind, input.OccurredAt ?? Now, input.Text, "Anna Beispiel"), ContactJson.Default.NoteDto, isNew: true);
+                });
+            default:
+                return FakeAnswer.NotFound;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- items
+
+    private (ItemDto?, FakeAnswer?) CheckedItem(Guid id, ItemDto? before, JsonObject words)
+    {
+        var input = words.Deserialize(ItemJson.Default.ItemInput)!;
+        var problem = string.IsNullOrWhiteSpace(input.Name) ? FakeAnswer.Refused("required", "name")
+            : !string.IsNullOrEmpty(input.Gtin) && !Gtin.IsValid(input.Gtin) ? FakeAnswer.Refused(ApiCodes.Invalid, "gtin")
+            : null;
+        var (custom, wrong) = CustomFields(ItemService.Type, before?.CustomFields, input.CustomFields);
+        var purchase = SeesPurchasePrices ? input.PurchasePrice : before?.PurchasePrice;
+        var unit = input.Unit ?? "stueck";
+        return (problem ?? wrong) is { } refused ? (null, refused) : (new ItemDto
+        {
+            Id = id, Revision = (before?.Revision ?? 0) + 1, Number = before?.Number ?? $"{(input.Kind == ItemKind.Service ? 'L' : 'A')}-{_items.Made + 400:00000}", Kind = input.Kind, Status = input.Status,
+            Name = input.Name!, ShortDescription = input.ShortDescription, Description = input.Description, CategoryId = input.CategoryId,
+            Category = SampleCompany.Categories().Find(category => category.Id == input.CategoryId)?.Name, Unit = unit, UnitLabel = unit, SalesPrice = input.SalesPrice,
+            PriceMode = input.PriceMode ?? before?.PriceMode ?? default, PurchasePrice = purchase, Margin = ItemMath.Margin(input.SalesPrice, purchase), RateClass = input.RateClass ?? before?.RateClass ?? "standard",
+            TracksStock = input.Kind == ItemKind.Goods && (input.TracksStock ?? true), Gtin = input.Gtin, WeightKg = input.WeightKg, Manufacturer = input.Manufacturer, ManufacturerNumber = input.ManufacturerNumber, Tags = input.Tags ?? [],
+            Remarks = input.Remarks, MainImageFileId = before?.MainImageFileId, CustomFields = custom, Created = Now, Updated = Now,
+        }, null);
+    }
+
+    private FakeAnswer BelowItem(string method, ItemDto item, string parts, Guid? id, JsonObject? body)
+    {
+        switch (parts)
+        {
+            case "prices":
+                var prices = PartsOf(_prices, item.Id);
+                return method == "PUT" ? FakeAnswer.NotFound : Below(method, prices, id, price => price.Id, ItemJson.Default.ListItemPriceDto, () =>
+                {
+                    var input = body!.Deserialize(ItemJson.Default.ItemPriceInput)!;
+                    var tier = new PriceTier(input.MinQuantity ?? 1, input.Price ?? 0, input.PriceGroup, input.ValidFrom, input.ValidTo);
+                    return input.Price is null ? FakeAnswer.Refused("required", "price")
+                        : PriceRules.Problem(tier) is { } wrong ? FakeAnswer.Refused(ApiCodes.Invalid, char.ToLowerInvariant(wrong[0]) + wrong[1..])
+                        : Put(prices, price => price.Id, new ItemPriceDto(Guid.NewGuid(), tier.MinQuantity, tier.Price, tier.PriceGroup, tier.PriceGroup, tier.ValidFrom, tier.ValidTo), ItemJson.Default.ItemPriceDto, isNew: true);
+                });
+            case "images" when method == "GET" && id is null:
+                return new FakeAnswer(HttpStatusCode.OK, Pictures.ContainsKey(item.Id)
+                    ? new JsonArray(new JsonObject { ["id"] = SampleCompany.IdOf(1), ["fileId"] = SampleCompany.IdOf(2), ["fileName"] = "picture.png", ["contentType"] = "image/png", ["size"] = 70, ["sortOrder"] = 1, ["isMain"] = true })
+                    : []);
+            default:
+                return FakeAnswer.NotFound;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- for both
+
+    private static DateTime Now => AppClock.UtcNow.UtcDateTime;
+
+    /// <summary>What was left out stays as it was, null takes the value away; a number has to be one.</summary>
+    private static (JsonElement?, FakeAnswer?) CustomFields(string type, JsonElement? before, JsonElement? input)
+    {
+        var values = before is { ValueKind: JsonValueKind.Object } known ? JsonObject.Create(known)! : [];
+        foreach (var value in input is { ValueKind: JsonValueKind.Object } words ? words.EnumerateObject().ToList() : [])
+        {
+            var field = SampleCompany.Lookups().Fields[type].FirstOrDefault(field => field.Key == value.Name);
+            if (field is { Type: Contracts.Fields.CustomFieldType.Text } && value.Value.ValueKind == JsonValueKind.String && value.Value.GetString()!.Contains('!', StringComparison.Ordinal))
+            {
+                return (null, FakeAnswer.Refused(ApiCodes.Invalid, "cf." + value.Name)); // stands for every rule of the server this client does not know
+            }
+
+            values[value.Name] = value.Value.ValueKind == JsonValueKind.Null ? null : JsonNode.Parse(value.Value.GetRawText());
+        }
+
+        foreach (var gone in values.Where(value => value.Value is null).Select(value => value.Key).ToList())
+        {
+            values.Remove(gone);
+        }
+
+        return (values.Count == 0 ? null : JsonElement.Parse(values.ToJsonString()), null);
+    }
+
+    private static FakeAnswer Below<T>(string method, List<T> parts, Guid? id, Func<T, Guid> idOf, JsonTypeInfo<List<T>> json, Func<FakeAnswer> put)
+    {
+        switch (method)
+        {
+            case "GET" when id is null:
+                return new FakeAnswer(HttpStatusCode.OK, JsonSerializer.SerializeToNode(parts, json));
+            case "POST" when id is null:
+                return put();
+            case "PUT" when parts.Exists(part => idOf(part) == id):
+                return put();
+            case "DELETE" when parts.RemoveAll(part => idOf(part) == id) > 0:
+                return FakeAnswer.Done;
+            default:
+                return FakeAnswer.NotFound;
+        }
+    }
+
+    private static FakeAnswer Put<T>(List<T> parts, Func<T, Guid> idOf, T part, JsonTypeInfo<T> json, bool isNew)
+    {
+        parts.RemoveAll(other => idOf(other) == idOf(part));
+        parts.Add(part);
+        return new FakeAnswer(isNew ? HttpStatusCode.Created : HttpStatusCode.OK, JsonSerializer.SerializeToNode(part, json));
+    }
+
+    private static List<T> PartsOf<T>(Dictionary<Guid, List<T>> all, Guid id) => all.TryGetValue(id, out var parts) ? parts : all[id] = [];
+
+    private TResult Locked<TResult>(Func<TResult> read)
+    {
+        lock (_gate)
+        {
+            return read();
+        }
+    }
+}
+
+/// <summary>The records of one kind at the server: created with the id of the client, changed with the revision it saw, deleted, each change a line in the stream.</summary>
+internal sealed class FakeTable<T>(FakeNotes stream, string type, JsonTypeInfo<T> json, Func<T, long> revisionOf)
+    where T : class
+{
+    private readonly Dictionary<Guid, T> _records = [];
+    private readonly HashSet<Guid> _deleted = [];
+
+    /// <summary>How the person sees a record.</summary>
+    public Func<T, T> Seen { get; init; } = record => record;
+
+    public IReadOnlyList<T> All => [.. _records.Values];
+
+    /// <summary>So many were created here.</summary>
+    public int Made { get; private set; }
+
+    public T? Find(Guid id) => _records.GetValueOrDefault(id);
+
+    public JsonNode? JsonOf(Guid id) => Find(id) is { } record ? JsonSerializer.SerializeToNode(Seen(record), json) : null;
+
+    public T Store(Guid id, T record)
+    {
+        _records[id] = record;
+        stream.Log(type, id, revisionOf(record), isDeleted: false);
+        return record;
+    }
+
+    public FakeAnswer Create(JsonObject body, Func<Guid, JsonObject, (T? Record, FakeAnswer? Problem)> check)
+    {
+        var id = body["id"]?.GetValue<Guid>() ?? Guid.NewGuid();
+        if (_records.ContainsKey(id))
+        {
+            return new FakeAnswer(HttpStatusCode.OK, JsonOf(id)); // the same create once more
+        }
+
+        if (_deleted.Contains(id))
+        {
+            return new FakeAnswer(HttpStatusCode.Conflict, null, "id_taken");
+        }
+
+        Made++;
+        var (record, problem) = check(id, body);
+        if (problem is not null)
+        {
+            Made--;
+            return problem;
+        }
+
+        Store(id, record!);
+        return new FakeAnswer(HttpStatusCode.Created, JsonOf(id));
+    }
+
+    /// <param name="method">GET, PUT or DELETE.</param>
+    /// <param name="id">The record.</param>
+    /// <param name="body">What the client sent.</param>
+    /// <param name="check">The record as it is after a PUT, or what is wrong.</param>
+    /// <param name="keep">What stays of a record that cannot be deleted; null: it goes.</param>
+    public FakeAnswer Change(string method, Guid id, JsonObject? body, Func<JsonObject, (T? Record, FakeAnswer? Problem)> check, Func<T?> keep)
+    {
+        var before = _records[id];
+        if (method == "GET")
+        {
+            return new FakeAnswer(HttpStatusCode.OK, JsonOf(id));
+        }
+
+        if (body?["revision"]?.GetValue<long>() is { } seen && seen != revisionOf(before))
+        {
+            return new FakeAnswer(HttpStatusCode.Conflict, JsonOf(id), ApiCodes.Conflict);
+        }
+
+        if (method == "PUT")
+        {
+            var (record, problem) = check(body!);
+            if (problem is not null)
+            {
+                return problem;
+            }
+
+            Store(id, record!);
+            return new FakeAnswer(HttpStatusCode.OK, JsonOf(id));
+        }
+
+        if (keep() is { } kept)
+        {
+            if (!ReferenceEquals(kept, before))
+            {
+                Store(id, kept);
+            }
+
+            return new FakeAnswer(HttpStatusCode.OK, JsonOf(id));
+        }
+
+        stream.Log(type, id, revisionOf(before) + 1, isDeleted: true);
+        _records.Remove(id);
+        _deleted.Add(id);
+        return FakeAnswer.Done;
+    }
+}

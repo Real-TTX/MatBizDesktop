@@ -121,6 +121,9 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         }
     }
 
+    /// <summary>The contacts and items of a company; null: the sample one.</summary>
+    public FakeModules Records(Guid? company = null) => Notes(company).Modules;
+
     public void GoOffline() => IsReachable = false;
 
     public void GoOnline() => IsReachable = true;
@@ -297,6 +300,11 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         if (wanted is not null && Companies.All(choice => choice.Id != wanted))
         {
             return Error(HttpStatusCode.Forbidden, ApiCodes.CompanyForbidden);
+        }
+
+        if (Records(wanted ?? LastCompany).Picture(path) is { } picture)
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(picture) { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png") } } };
         }
 
         if (path == "changes" || FakeNotes.Has(path))

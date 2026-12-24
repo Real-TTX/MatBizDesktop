@@ -254,6 +254,8 @@ public sealed class WindowTests : IDisposable
     [AvaloniaFact]
     public async Task Every_page_opens_in_light_and_dark()
     {
+        ModulePages.RegisterKinds();
+        ModulePages.Register();
         var window = await TestData.WindowAsync();
         foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
         {
@@ -267,6 +269,14 @@ public sealed class WindowTests : IDisposable
                     await TestData.SettleAsync(2);
                     Assert.NotNull(window.CaptureRenderedFrame());
                 }
+            }
+
+            foreach (var (page, show) in ModulePagesOf(window))
+            {
+                show();
+                await TestData.SettleAsync(2);
+                Assert.Equal(page, window.CurrentPage?.GetType());
+                Assert.NotNull(window.CaptureRenderedFrame());
             }
 
             foreach (var tab in new[] { SettingsPage.GeneralTab, SettingsPage.UpdatesTab, SettingsPage.AdvancedTab })
@@ -288,16 +298,20 @@ public sealed class WindowTests : IDisposable
     [AvaloniaFact]
     public async Task Every_page_fits_into_the_smallest_window()
     {
+        ModulePages.RegisterKinds();
+        ModulePages.Register();
         Session.OpenSample();
         AppStore.Save(new Connection { Id = Guid.NewGuid(), ServerUrl = "https://a-server-with-a-long-name.example.com:8443", ServerName = "MatBiz", AccountName = "anna.with.a.long.name@example.com", State = ConnectionState.Lost }, "");
         var window = await TestData.WindowAsync();
         (window.Width, window.Height) = (window.MinWidth, window.MinHeight);
-        foreach (var (name, show) in new (string, Action)[]
-                 {
+        await TestData.UntilAsync(() => !window.IsLoading);
+        foreach (var (name, show) in (IEnumerable<(string, Action)>)
+                 [
+                     .. ModulePagesOf(window).Select(page => (page.Page.Name, page.Show)),
                      ("today", window.ShowToday), ("search", () => SearchFor(window, "nord")), ("connections", window.ShowConnections), ("connection", () => window.ShowConnection(SampleCompany.Connection.Id)),
                      ("general", () => window.ShowSettings(SettingsPage.GeneralTab)), ("updates", () => window.ShowSettings(SettingsPage.UpdatesTab)),
                      ("advanced", () => window.ShowSettings(SettingsPage.AdvancedTab)), ("about", window.ShowAbout),
-                 })
+                 ])
         {
             show();
             await TestData.SettleAsync();
@@ -312,6 +326,19 @@ public sealed class WindowTests : IDisposable
 
         Close(window);
     }
+
+    /// <summary>The lists and forms of the modules, of the sample company.</summary>
+    internal static IEnumerable<(Type Page, Action Show)> ModulePagesOf(MainWindow window) =>
+    [
+        (typeof(ContactsPage), () => window.Show(ContactPages.Key)),
+        (typeof(ContactForm), () => window.OpenRecord(ContactService.Type, SampleCompany.IdOf(SampleCompany.Hafenblick))),
+        (typeof(AddressForm), () => window.Show(ContactPages.Key, new AddressForm(ContactService.Find(SampleCompany.IdOf(SampleCompany.Hafenblick))!, null))),
+        (typeof(PersonForm), () => window.Show(ContactPages.Key, new PersonForm(ContactService.Find(SampleCompany.IdOf(SampleCompany.Hafenblick))!, null, []))),
+        (typeof(NoteForm), () => window.Show(ContactPages.Key, new NoteForm(ContactService.Find(SampleCompany.IdOf(SampleCompany.Hafenblick))!))),
+        (typeof(ItemsPage), () => window.Show(ItemPages.Key)),
+        (typeof(ItemForm), () => window.OpenRecord(ItemService.Type, SampleCompany.IdOf(SampleCompany.Turntable))),
+        (typeof(PriceForm), () => window.Show(ItemPages.Key, new PriceForm(ItemService.Find(SampleCompany.IdOf(SampleCompany.Turntable))!))),
+    ];
 
     private static void SearchFor(MainWindow window, string words)
     {
