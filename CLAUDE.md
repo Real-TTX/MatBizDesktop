@@ -5,11 +5,12 @@ Guidance for working in this repository. Keep it in sync with the code: update i
 ## What MatBiz Desktop is
 
 The **desktop client of MatBiz** (the modular ERP, repository [MatBiz](https://github.com/Real-TTX/MatBiz)) for **Windows and macOS**. The server is the
-truth: it holds the data, the rules and the documents (PDF, e-invoice); this program shows them and will keep a cache on the computer. The plan and its packages
+truth: it holds the data, the rules and the documents (PDF, e-invoice); this program shows them and keeps a cache on the computer. The plan and its packages
 (`D-01` … `D-11`) are in the main repository under `docs/rebuild`.
 
-**State: connected, without data (packages D-01, D-02).** The program starts, installs and updates itself, checks itself and draws its windows as pictures. It signs in at a MatBiz server in the
-browser, keeps its connections and names the company in the title bar. It shows no records yet: the cache is package D-03, the menu of modules and "Heute" D-04.
+**State: connected, with a cache (packages D-01 to D-03).** The program starts, installs and updates itself, checks itself and draws its windows as pictures. It signs in at a MatBiz server in the
+browser, keeps its connections, names the company in the title bar and keeps a copy of its records in step with the server. No page shows records yet: the menu of modules and
+"Heute" are package D-04, the first lists D-05.
 
 Stack: **.NET 10**, C#, **Avalonia 11.3** with **MatDesktop** (the desktop toolkit of MatDesign), SQLite (Microsoft.Data.Sqlite), and the packages `MatBiz.Domain`
 and `MatBiz.Contracts` of the main repository. The scaffold (setup, updates, autostart, tray, self test, snapshots, CI) is the one of the owner's other desktop
@@ -26,12 +27,14 @@ The product is called **MatBiz** everywhere; "MatBiz Desktop" stands only in Abo
   with a config of your own outside this repository (`-p:RestoreConfigFile=<file>`); never change `nuget.config` for that.
 - `dotnet test MatBiz.slnx`:
   - `tests/MatBiz.Tests` (no UI): `PlatformTests` (install options, autostart, setup, macOS bundle, updates from the launcher), `UpdateChannelTests` (checksum, a package that was
-    replaced meanwhile, an installation that failed), `StorageTests` (settings, database, device key), `ConnectionTests` (sign-in, connections, company, late answers, the key nowhere but in its store, against `FakeMatBiz`, a server in memory), `ProblemReportTests`, `WorkflowTests` (who may write in the CI).
+    replaced meanwhile, an installation that failed), `StorageTests` (settings, database, device key), `ConnectionTests` (sign-in, connections, company, late answers, the key nowhere but in its store, against `FakeMatBiz`, a server in memory), `ProblemReportTests`, `WorkflowTests` (who may write in the CI),
+    `SyncTests` (the cache and the sync) and `RecordTests` (changes), both with the invented kind of `FakeNotes`.
   - `tests/MatBiz.UiTests`: the UI rendered headless. `WindowTests` (first start, menu and keys, the tray option off and on, resetting, the setup's options, every page light and
-    dark and in the smallest window (960 × 600; `MATBIZ_SCREENSHOTS=<folder>` keeps those pictures), About, the name rule, no colour of its own, the copy of MatDesktop unchanged), `TitleBarTests`, `UpdateTests` (the page and the check in the background), `ConnectionSignInTests` (the pages of the connections and the company in the title bar), `LanguageTests` (no German text in the English program). Every UI test ends
+    dark and in the smallest window (960 × 600; `MATBIZ_SCREENSHOTS=<folder>` keeps those pictures), About, the name rule, no colour of its own, the copy of MatDesktop unchanged), `TitleBarTests`, `UpdateTests` (the page and the check in the background), `ConnectionSignInTests` (the pages of the connections and the company in the title bar), `SyncStateTests` (the foot of the menu, the note without a connection), `LanguageTests` (no German text in the English program). Every UI test ends
     with no exception a handler threw on the dispatcher (`TestApp.LateErrors`): the end of its `TestData` checks it.
   - What only macOS can do (Security.framework, `access`, the update script) is a thin call; what its answers mean is a pure function every system tests.
   - `LiveServerTests` walk through the connections against a real MatBiz server on this computer and compare `FakeMatBiz` with it; skipped unless `MATBIZ_LIVE_SERVER` (localhost only), `MATBIZ_LIVE_USER` and `MATBIZ_LIVE_PASSWORD` (a test account of a server with demo data) are set. Run them (`--filter LiveServerTests`) when the sign-in or `me` changes on either side.
+    An endpoint new in `FakeMatBiz` gets its path there and a line in `TalkAsync`, so the fake is compared with the real server.
   - Tests never touch real data, the key store, the network, the registry (but a key of their own) or LaunchAgents (`TestData`: the keys lie in memory, a call to a server fails without a `FakeMatBiz`).
 - **Snapshots**: `dotnet run --project src/MatBiz -- --snapshot docs/images [--language en]` draws every window headless, light and dark: clock 14.12.2026 09:47,
   version 0.1.0, channel nightly, computer ANNA-PC, company Klangwerk HiFi GmbH (`SampleCompany`, no server). A new page goes into `Snapshot.cs` (`FileNames` and `RenderMainWindow`). Look at the pictures after a change of the UI.
@@ -52,12 +55,15 @@ The product is called **MatBiz** everywhere; "MatBiz Desktop" stands only in Abo
 ```
 src/MatBiz.Core       (no UI) models, business layer (static classes), infrastructure, native code
   installer.json       what the setup offers and its defaults; embedded, and written into the update manifest as "installer"
-  Models/              AppSettings (this computer only), Connection, InstallerConfig, BusinessException(message, field)
+  Models/              AppSettings (this computer only), Connection, SyncStatus, InstallerConfig, BusinessException(message, field), ConflictException (somebody changed the record meanwhile)
   Infrastructure/      AppInfo (names, version, channel; Pin for tests and snapshots), AppPaths (data folder, matbiz.db, logs), AppClock, SettingsStore (settings.json),
                        DeviceKeys (the device keys in MatTokenStore: DPAPI / Keychain), AppStore (the table Connection), ServerHttp (the one HttpClient for servers: no redirects, no cookies),
-                       ServerAccess (connection, key and company of a call), Log, ProblemReports, CoreLanguage
+                       ServerAccess (connection, key and company of a call), CacheStore (one SQLite file per connection and company), ApiErrors (what an error means for a change), Pause,
+                       Log, ProblemReports, CoreLanguage
   Business/            SettingsService (the only way to change a setting), Database (the connection of matbiz.db and the lock around it), ServerAddress (what counts as an address; http only in the own network),
-                       ConnectionService (connect, reconnect, check, open, choose the company, disconnect), Session (who is signed in where: Me, Company, Client, rights and modules), SampleCompany, UpdateService (manifest
+                       ConnectionService (connect, reconnect, check, open, choose the company, disconnect), Session (who is signed in where: Me, Company, Client, rights and modules),
+                       SyncService (follows the session, asks for changes every ten seconds; one SyncRun per open company), CacheKinds (the kinds of records the cache holds), Cache (reads and searches it, CacheTable
+                       in memory), Records (create, save, action, delete) with WriteAttempt, SampleCompany, UpdateService (manifest
                        matbiz-update.json of the channel, download, hash, install; a build whose installation failed is not installed automatically again), InstallService + InstallerOptions (Windows setup), MacAppBundle (macOS update),
                        AutostartService (Run key / LaunchAgent), AccessPolicy (policy DisableUpdates), LauncherLink (updates come from MatLauncher when it installed MatBiz)
   Platform/            WindowActivation, FileSystemActions, StorageException, Windows/ (ShellLink, EnvironmentChange), Mac/ (ObjC, MacTrash)
@@ -65,7 +71,7 @@ src/MatBiz            the app (Avalonia)
   Program, App         start, one instance, setup, tray, language, theme (the accent #17b0a7 stands only in the call of MatTheme.Install)
   MainWindow           title bar (over it, in the middle of the window, the company: CompanySwitch), menu (MatDesktop's MatNav with a MatNavModel) and the page; Esc goes back
   Pages/               StartPage, ConnectionsPage, ConnectionForm, SettingsPage (tabs Allgemein, Updates, Erweitert), AboutPage; ConnectionViews (states in words, "Trennen"), PageActions (errors at the field)
-  Controls/, Dialogs/  CompanySwitch, InfoBar, ActionBar, FormErrors, IconLabel, Spinner, Formats; ConfirmDialog, ProblemReportDialog. New pages take MatDesktop's MatPage, MatFormFields, MatEntryList
+  Controls/, Dialogs/  CompanySwitch, SyncStateRows (the foot of the menu), OfflineNote (on every page that changes something), SyncViews (its words and dots), InfoBar, ActionBar, FormErrors, IconLabel, Spinner, Formats; ConfirmDialog, ProblemReportDialog. New pages take MatDesktop's MatPage, MatFormFields, MatEntryList
   Setup/, Tray/        MatBizSetup (the program is its own setup), TrayIcon; TrayBehavior ("Anwendung ins Tray minimieren", off by default)
   UpdateCoordinator    checks at the start and every 6 hours; SessionCoordinator asks the server at the start and every 15 minutes; SelfTest, Snapshot, UiWatchdog
   MatDesktop/          COPY of MatDesign's toolkit
@@ -90,6 +96,11 @@ docs/images/          the snapshots
 - **Servers**: sign-in through `MatDeviceClient`, everything else through `Session.Client` (`MatBizClient`), never an HTTP client of its own. The client belongs to one connection and one company: take it once
   per piece of work and ask `Session.IsCurrent(client)` before you keep an answer, so a late one never lands in another company. The device key is read and written only by `DeviceKeys`: never in the clear in the
   database (on Windows the row holds the DPAPI value, on macOS nothing), never in a log, a message, a picture or a `ToString`.
+- **The cache is never the truth** (D-03): pages read through `Cache` and change only through `Records`. Nothing is written or queued without a connection; the buttons are off then and an `OfflineNote` says why
+  (`SyncState.Offline` is not `Lost`: the sign-in still holds). An older revision never replaces a newer one; records and cursor are saved in one transaction.
+- **A kind of record** is registered once with `CacheKinds.Register(…)` before `SyncService.Start()`; its title and search text cope with empty values. `Cache.Changed` comes from a background thread.
+- **A change** needs a `WriteAttempt`. A form makes it when it OPENS and keeps it: it carries the id and the key of the call, so pressing "Speichern" again never saves twice, and it belongs to the company of
+  that moment. `DeleteAsync` returns the record when the server keeps it; `ConflictException` carries what the server has now.
 - Words: Verbindungen, Server, Server verbinden, Anmelden im Browser, Prüfen, Neu verbinden, Trennen, E-Mail (Matthix.Apps `docs/CONNECTIONS.md`).
 - Business layer: **static classes** only; no SQL or file I/O in models or UI; every permission and policy check in the business layer, the UI only hides what is not allowed.
 - Names say what things are; avoid needless nesting; Microsoft C# conventions; `BusinessException(message, field)` for errors a person can fix (the UI shows it at the field).
