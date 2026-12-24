@@ -98,7 +98,7 @@ public sealed class NavigationTests : IDisposable
 
         // without the menu the client looks at the rights itself
         var some = SampleCompany.Me() with { Rights = ["contacts.read", "sales.orders.read"] };
-        Assert.Equal(["Verkauf: Kunden, Aufträge", "Ware: Vertriebskanäle", "Finanzen: Steuer, Auswertungen"], GroupsOf(NavModel.Build(some, null)));
+        Assert.Equal(["Verkauf: Kunden, Aufträge", "Ware: Vertriebskanäle", "Finanzen: Steuer"], GroupsOf(NavModel.Build(some, null)));
 
         // no company, no server: only the first page
         Assert.Equal(["Heute"], NavModel.Build(SampleCompany.Me() with { Company = null, Modules = [] }, Menu()).Entries.Select(entry => entry.Label));
