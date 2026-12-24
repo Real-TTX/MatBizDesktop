@@ -4,6 +4,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Web;
 using MatBiz.Contracts.Client;
+using MatBiz.Contracts.Home;
+using MatBiz.Contracts.Todos;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 
@@ -27,6 +29,9 @@ internal sealed class FakeMatBiz : HttpMessageHandler
 
     /// <summary>What there is behind a key; any other path is 404, with a key or without.</summary>
     private static readonly string[] Paths = ["me", "device", "changes"];
+
+    /// <summary>The points somebody wrote with <c>POST todos</c>.</summary>
+    private readonly List<TodoDto> _ownTodos = [];
 
     private readonly Lock _gate = new();
     private readonly List<Device> _devices = [];
@@ -76,6 +81,22 @@ internal sealed class FakeMatBiz : HttpMessageHandler
 
     /// <summary>So many of the next changes are done, but their answers never arrive: the program waits until it gives up.</summary>
     public int LostAnswers { get; set; }
+
+    /// <summary>The menu, "Heute", its points and the search: what the server says about the sample company. <c>Shell.Missing</c> are the endpoints this server does not have (<c>home</c>).</summary>
+    public SampleAnswers Shell { get; } = new();
+
+    /// <summary>What <c>home</c> answers instead.</summary>
+    public HomeDto? HomeInstead { get; set; }
+
+    /// <summary>The modules of the sample company that are on; null: all.</summary>
+    public IReadOnlyCollection<string>? Modules
+    {
+        get => Shell.Modules;
+        set => Shell.Modules = value;
+    }
+
+    /// <summary>What the person may do; null: everything they may in the sample company.</summary>
+    public IReadOnlyList<string>? Rights { get; set; }
 
     /// <summary>The modules that are on beside the ones of the sample company.</summary>
     public IReadOnlyList<string> MoreModules { get; set; } = [FakeNotes.Module];
@@ -251,7 +272,8 @@ internal sealed class FakeMatBiz : HttpMessageHandler
             return answer;
         }
 
-        if (!Paths.Contains(path) && !FakeNotes.Has(path))
+        var isOfShell = SampleAnswers.Paths.Contains(path.Split('/')[0]) && !Shell.Missing.Contains(path.Split('/')[0]);
+        if (!Paths.Contains(path) && !FakeNotes.Has(path) && !isOfShell)
         {
             return Error(HttpStatusCode.NotFound, ApiCodes.NotFound);
         }
@@ -278,6 +300,18 @@ internal sealed class FakeMatBiz : HttpMessageHandler
             return Records(method.Method, path, HttpUtility.ParseQueryString(uri.Query)["since"], body, idempotencyKey, Notes(wanted ?? LastCompany));
         }
 
+        if (path == "home" && HomeInstead is { } home)
+        {
+            return Text(HttpStatusCode.OK, JsonSerializer.Serialize(home, ShellJson.Default.HomeDto));
+        }
+
+        if (isOfShell)
+        {
+            return OwnTodo(method.Method, path, body) ?? (Shell.Answer(method.Method, path, uri.Query, wanted ?? LastCompany) is { } answer
+                ? Text(HttpStatusCode.OK, answer)
+                : Error(HttpStatusCode.NotFound, ApiCodes.NotFound));
+        }
+
         return (method.Method, path) switch
         {
             ("GET", "me") => new HttpResponseMessage(HttpStatusCode.OK)
@@ -286,6 +320,38 @@ internal sealed class FakeMatBiz : HttpMessageHandler
             },
             _ => Error(HttpStatusCode.NotFound, ApiCodes.NotFound),
         };
+    }
+
+    /// <summary>A point a person wrote: written, closed (also twice) and deleted; null for any other.</summary>
+    private HttpResponseMessage? OwnTodo(string method, string path, JsonObject? body)
+    {
+        if ((method, path) == ("POST", "todos"))
+        {
+            var made = new TodoDto(Guid.Parse(body!["id"]!.GetValue<string>()), null, null, null, body["title"]!.GetValue<string>(), null, null, null, null, null, "check", TodoSeverity.Info, null, null, null,
+                TodoState.Open, null, null, IsOwn: true, IsDue: false, DateTimeOffset.UnixEpoch, 1);
+            _ownTodos.Add(made);
+            return Text(HttpStatusCode.Created, JsonSerializer.Serialize(made, ShellJson.Default.TodoDto));
+        }
+
+        var id = path.Split('/').ElementAtOrDefault(1);
+        var at = _ownTodos.FindIndex(todo => todo.Id.ToString("D") == id);
+        if (at < 0)
+        {
+            return null;
+        }
+
+        if (method == "DELETE")
+        {
+            _ownTodos.RemoveAt(at);
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        }
+
+        if (_ownTodos[at] is { State: TodoState.Open } open)
+        {
+            _ownTodos[at] = open with { State = TodoState.Done, ClosedBy = TodoClosedBy.Person, ClosedUtc = DateTimeOffset.UnixEpoch, Revision = open.Revision + 1 };
+        }
+
+        return Text(HttpStatusCode.OK, JsonSerializer.Serialize(_ownTodos[at], ShellJson.Default.TodoDto));
     }
 
     private HttpResponseMessage Records(string method, string path, string? since, JsonObject? body, string? idempotencyKey, FakeNotes notes)
@@ -306,14 +372,14 @@ internal sealed class FakeMatBiz : HttpMessageHandler
 
     private MeDto Me(string account, Guid? company)
     {
-        var sample = SampleCompany.Me(company);
+        var sample = SampleCompany.Me(company, Modules);
         var named = Companies.FirstOrDefault(choice => choice.Id == company);
         return sample with
         {
             Person = sample.Person! with { Id = AccountId(account), Email = account },
             Companies = Companies,
             Company = named is null ? null : sample.Company! with { Id = named.Id, Name = named.Name },
-            Rights = named is null ? [] : sample.Rights,
+            Rights = named is null ? [] : Rights ?? sample.Rights,
             Modules = named is null ? [] : [.. sample.Modules, .. MoreModules.Select((module, at) => new MeModuleDto(module, module, "operations", "box", 200 + at))],
             Features = named is null ? [] : sample.Features,
         };

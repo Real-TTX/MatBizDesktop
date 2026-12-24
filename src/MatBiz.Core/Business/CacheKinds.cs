@@ -8,11 +8,12 @@ namespace MatBiz.Core.Business;
 
 /// <summary>Where a kind of record lives in the client API, relative to it: the list (<c>contacts/contacts</c>, also where a new one is posted), a record of it, an action of a record.</summary>
 /// <param name="List">The list.</param>
-public sealed record RecordPaths(string List)
+/// <param name="Actions">What stands between a record and the name of an action: documents have <c>actions/</c>, a point or a stocktake nothing (<c>todos/{id}/close</c>).</param>
+public sealed record RecordPaths(string List, string Actions = "actions/")
 {
     public string Record(Guid id) => $"{List}/{id:D}";
 
-    public string Action(Guid id, string action) => $"{List}/{id:D}/actions/{Uri.EscapeDataString(action)}";
+    public string Action(Guid id, string action) => $"{List}/{id:D}/{Actions}{Uri.EscapeDataString(action)}";
 }
 
 /// <summary>A kind of record this client knows: how its stream calls it, where it lives, how it is read and what a search finds it by.</summary>

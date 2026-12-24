@@ -9,7 +9,7 @@ namespace MatBiz.Core.Business;
 /// The sample company of MatBiz, „Klangwerk HiFi GmbH“, as its server would answer: the pictures of docs/images, the self test and the tests show it. The packages of the modules add their
 /// records here.
 /// </summary>
-internal static class SampleCompany
+internal static partial class SampleCompany
 {
     public const string ServerUrl = "https://erp.klangwerk.example";
 
@@ -41,15 +41,26 @@ internal static class SampleCompany
     };
 
     /// <summary>The answer of <c>GET me</c> in a company; without one the server takes the last one, here Klangwerk.</summary>
-    public static MeDto Me(Guid? company = null)
+    /// <param name="company">The company.</param>
+    /// <param name="only">The modules that are on; null: the ones of the company.</param>
+    public static MeDto Me(Guid? company = null, IReadOnlyCollection<string>? only = null)
     {
         var isOther = company == OtherId;
         MeModuleDto[] modules =
         [
-            new("contacts", T("Kontakte", "Contacts"), "sales", "users", 10),
-            new("items", T("Artikel & Leistungen", "Items & services"), "goods", "tag", 20),
-            new("sales", T("Angebote & Aufträge", "Quotes & orders"), "sales", "clipboard", 30),
-            .. isOther ? Array.Empty<MeModuleDto>() : [new("documents", T("Dokumente", "Documents"), "operations", "folder", 100)],
+            .. new MeModuleDto[]
+            {
+                new("contacts", T("Kontakte", "Contacts"), "sales", "users", 10),
+                new("sales", T("Angebote & Aufträge", "Quotes & orders"), "sales", "clipboard", 20),
+                new("invoicing", T("Rechnungen", "Invoices"), "sales", "currency", 30),
+                new("items", T("Artikel & Leistungen", "Items & services"), "goods", "tag", 20),
+                new("stock", T("Lager", "Stock"), "goods", "box", 30),
+                new("purchasing", T("Einkauf", "Purchasing"), "goods", "export", 35),
+                new("channels", T("Vertriebskanäle", "Sales channels"), "goods", "store", 40),
+                new("payments", T("Zahlungen & Mahnwesen", "Payments & dunning"), "finance", "dollar", 10),
+                new("tax", T("Steuer", "Tax"), "finance", "percent", 20),
+                new("reports", T("Auswertungen", "Reports"), "finance", "chart-column", 30),
+            }.Where(module => only?.Contains(module.Id) ?? (!isOther || module.Id is "contacts" or "sales" or "items")),
         ];
         return new MeDto(
             new MePersonDto(PersonId, "Anna Beispiel", "anna@klangwerk.example", CoreLanguage.IsGerman ? "de" : "en", "Europe/Berlin"),
@@ -57,8 +68,8 @@ internal static class SampleCompany
             new MeServerDto("MatBiz", "0.1.0", AppClock.UtcNow),
             [new MeCompanyChoiceDto(Id, Name), new MeCompanyChoiceDto(OtherId, OtherName)],
             isOther ? new MeCompanyDto(OtherId, OtherName, "AT", "EUR") : new MeCompanyDto(Id, Name, "DE", "EUR"),
-            [.. modules.SelectMany(module => isOther ? new[] { module.Id + ".read" } : [module.Id + ".read", module.Id + ".write"])],
+            [.. modules.SelectMany(module => module.Id == "sales" ? new[] { "sales.quotes", "sales.orders" } : [module.Id]).SelectMany(area => isOther ? new[] { area + ".read" } : [area + ".read", area + ".write"])],
             modules,
-            isOther ? [] : ["documents.filing"]);
+            modules.Any(module => module.Id == "purchasing") ? ["purchasing.orders"] : []);
     }
 }

@@ -1,0 +1,21 @@
+namespace MatBiz.Core.Models;
+
+/// <summary>How a question to the server ended that only reads.</summary>
+public enum AnswerState
+{
+    /// <summary>The answer is here.</summary>
+    Here = 0,
+
+    /// <summary>This server does not have it (an older one): the page does without.</summary>
+    Missing = 1,
+
+    /// <summary>No answer: the server is away or has a problem. What the page shows already stays.</summary>
+    NotReached = 2,
+
+    /// <summary>Another company is open by now: the answer is nobody's any more.</summary>
+    Outdated = 3,
+}
+
+/// <summary>An answer of the server for a page that reads; <paramref name="Value"/> is null unless it is <see cref="AnswerState.Here"/>.</summary>
+public sealed record ServerAnswer<T>(AnswerState State, T? Value = null)
+    where T : class;

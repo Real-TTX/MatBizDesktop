@@ -472,9 +472,22 @@ public static class ConnectionService
     /// <summary>The server answered and refuses; not that it is away, busy or in trouble.</summary>
     private static bool IsNo(Exception exception) => exception is MatBizApiException { Status: >= 400 and < 500 and not 429 };
 
-    /// <summary>What the cache remembers of <c>GET me</c> in a company of this connection.</summary>
-    private static MeDto? Remembered(Connection connection, Guid? company) =>
-        company is { } id ? CacheStore.ReadMe(new CacheOwner(connection.Id, id, connection.AccountId, connection.ServerUrl)) : null;
+    /// <summary>What the cache remembers of <c>GET me</c> in a company of this connection; the menu it remembers goes to <see cref="ShellService"/>.</summary>
+    private static MeDto? Remembered(Connection connection, Guid? company)
+    {
+        if (company is not { } id)
+        {
+            return null;
+        }
+
+        var (me, menu) = CacheStore.ReadRemembered(new CacheOwner(connection.Id, id, connection.AccountId, connection.ServerUrl));
+        if (me is not null && menu is not null)
+        {
+            ShellService.Remember(connection.KeyId, id, menu);
+        }
+
+        return me;
+    }
 
     /// <summary>What a call to a server may end with: its no, no network, no answer in time, an answer that is none of MatBiz.</summary>
     private static bool IsServerFault(Exception exception) => ApiErrors.IsServerFault(exception);

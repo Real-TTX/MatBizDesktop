@@ -149,6 +149,24 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         Assert.True(differences.Count == 0, string.Concat(differences));
     }
 
+    /// <summary>The half of the talk that needs no server: every question of it has an answer here, so a run with a real one compares two whole talks.</summary>
+    [Fact]
+    public async Task The_fake_server_of_the_tests_takes_part_in_the_whole_talk()
+    {
+        using var biz = new FakeMatBiz();
+        using var memory = new HttpClient(biz, disposeHandler: false);
+        var talk = await TalkAsync(memory, "https://biz.example.com", FakeNotes.List, "title", (_, allow) =>
+        {
+            (allow ? (Action)biz.Approve : biz.Deny)();
+            return Task.CompletedTask;
+        });
+        Assert.Contains("the menu: 200 application/json groups manage top; first today / kernel, an entry also badge children href icon key moduleId title, a group area items title", talk);
+        Assert.Contains(talk, line => line.StartsWith("today: 200 application/json date dueCount from greeting period", StringComparison.Ordinal) && line.EndsWith("of the week", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("a search for one letter: 200 application/json count groups text; 0", talk);
+        Assert.Contains(talk, line => line.StartsWith("the point closed again: 200 ", StringComparison.Ordinal) && line.EndsWith("True done", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("a point nobody has: 404 application/problem+json not_found", talk);
+    }
+
     /// <summary>Signs in as the program does; the person signs in at the server when needed, compares the code and decides. What goes wrong in the browser ends the sign-in and fails the test.</summary>
     private async Task<Connection?> SignInAsync(bool allow, Guid? id = null, Func<Task>? before = null)
     {
@@ -306,6 +324,29 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await RecordAsync("deleted again", "DELETE", revision: second);
         await RecordAsync("a change of what is gone", "PUT", "Too late", second);
         await RecordAsync("a new record with the id of a deleted one", "POST", "Too late");
+
+        // what the window asks for beside the records: each line says what the program builds on
+        async Task<JsonNode> ShellAsync(string what, string method, string path, Func<JsonNode, string> form, JsonObject? body = null)
+        {
+            var answer = (await AskAsync(what, method, path, body, key, company, method == "GET" ? null : Guid.NewGuid().ToString("D")))!;
+            lines[^1] = $"{what}: {string.Join(' ', lines[^1].Split(' ').SkipWhile(part => !int.TryParse(part, out var number) || number < 200).Take(2))} {form(answer)}";
+            return answer;
+        }
+
+        static string Fields(JsonNode? node) => string.Join(' ', node!.AsObject().Select(field => field.Key).Order(StringComparer.Ordinal));
+        await ShellAsync("the menu", "GET", "menu", menu => $"{Fields(menu)}; first {menu["top"]![0]!["key"]} {menu["top"]![0]!["href"]} {menu["top"]![0]!["moduleId"]}, an entry {Fields(menu["top"]![0])}, a group {Fields(menu["groups"]![0])}");
+        await ShellAsync("today", "GET", "home?period=week", home => $"{Fields(home)}; of the {home["period"]}");
+        await ShellAsync("today without a period", "GET", "home", home => $"{Fields(home)}; of the {home["period"]}"); // the server remembers the choice, the line before set it
+        await ShellAsync("a search for nothing there is", "GET", "search?q=" + Guid.NewGuid().ToString("N"), found => $"{Fields(found)}; {found["groups"]!.AsArray().Count}");
+        await ShellAsync("a search for one letter", "GET", "search?q=a", found => $"{Fields(found)}; {found["groups"]!.AsArray().Count}");
+        var todo = Guid.NewGuid().ToString("D");
+        string Point(JsonNode point) => $"{Fields(point)}; {point["id"]!.GetValue<string>() == todo} {point["state"]}";
+        await ShellAsync("a point", "POST", "todos", Point, new JsonObject { ["id"] = todo, ["title"] = "The talk of the tests" });
+        await ShellAsync("the point closed", "POST", $"todos/{todo}/close", Point, []);
+        await ShellAsync("the point closed again", "POST", $"todos/{todo}/close", Point, []);
+        await AskAsync("the point deleted", "DELETE", $"todos/{todo}", key: key, company: company, idempotencyKey: Guid.NewGuid().ToString("D"));
+        lines[^1] = lines[^1].Replace(todo, "id", StringComparison.Ordinal);
+        await ShellAsync("a point nobody has", "POST", $"todos/{Guid.NewGuid()}/close", problem => $"{problem["code"]}", []);
         await AskAsync("the company of before", "GET", "me", key: key);
         await AskAsync("a foreign company", "GET", "me", key: key, company: Guid.NewGuid().ToString("D"));
         await AskAsync("no such way", "GET", "no-such-way", key: key);

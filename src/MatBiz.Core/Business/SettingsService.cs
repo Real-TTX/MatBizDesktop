@@ -35,7 +35,7 @@ public static class SettingsService
         var next = change(current);
         return current with
         {
-            WindowWidth = Math.Clamp(next.WindowWidth, 960, 4000),
+            WindowWidth = Math.Clamp(next.WindowWidth, 860, 4000),
             WindowHeight = Math.Clamp(next.WindowHeight, 600, 3000),
             IsSidebarCollapsed = next.IsSidebarCollapsed,
             FirstStartDone = next.FirstStartDone,

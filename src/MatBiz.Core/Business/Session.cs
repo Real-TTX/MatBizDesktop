@@ -156,12 +156,17 @@ public static class Session
         Raise();
     }
 
-    /// <summary>The snapshots, the self test and the tests: the sample company without a server (<see cref="SampleCompany"/>). Calls of its client find no network.</summary>
-    internal static void OpenSample()
+    /// <summary>
+    /// The snapshots, the self test and the tests: the sample company without a server (<see cref="SampleCompany"/>). Its client gets the menu, "Heute" and the search from memory
+    /// (<see cref="SampleAnswers"/>), any other call finds no network.
+    /// </summary>
+    /// <param name="modules">The modules that are on; null: all of the company.</param>
+    /// <param name="missing">What this server does not have (<c>home</c>).</param>
+    internal static void OpenSample(IReadOnlyCollection<string>? modules = null, params string[] missing)
     {
         var connection = SampleCompany.Connection with { CheckedAt = AppClock.UtcNow };
-        var access = new ServerAccess(connection.Id, connection.KeyId, connection.ServerUrl, "mbz_sample", connection.CompanyId, ServerHttp.Create(new NoNetwork()));
-        Begin(Wish(), access, SampleCompany.Me(connection.CompanyId), () =>
+        var access = new ServerAccess(connection.Id, connection.KeyId, connection.ServerUrl, "mbz_sample", connection.CompanyId, ServerHttp.Create(new SampleAnswers(modules, missing)));
+        Begin(Wish(), access, SampleCompany.Me(connection.CompanyId, modules), () =>
         {
             AppStore.Save(connection, "");
             return true;
@@ -179,6 +184,8 @@ public static class Session
             _wish++;
             _open = Nothing;
         }
+
+        ShellService.Reset();
     }
 
     private static void Raise() => Changed?.Invoke(null, EventArgs.Empty);
@@ -186,10 +193,4 @@ public static class Session
     internal sealed record Question(ServerAccess Access, long Number);
 
     private sealed record OpenConnection(ServerAccess? Access, MeDto? Me, DateTimeOffset? ReadAt, long Answered);
-
-    private sealed class NoNetwork : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromException<HttpResponseMessage>(new HttpRequestException(HttpRequestError.ConnectionError, "The sample company has no server."));
-    }
 }

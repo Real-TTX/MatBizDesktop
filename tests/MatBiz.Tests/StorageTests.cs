@@ -27,7 +27,7 @@ public sealed class StorageTests : IDisposable
         SettingsStore.Reset();
 
         var read = SettingsService.Get();
-        Assert.Equal((ThemeChoice.Dark, "en", 960d, true), (read.Theme, read.Language, read.WindowWidth, read.IsSidebarCollapsed));
+        Assert.Equal((ThemeChoice.Dark, "en", 860d, true), (read.Theme, read.Language, read.WindowWidth, read.IsSidebarCollapsed));
         Assert.Throws<BusinessException>(() => SettingsService.Update(settings => settings with { Theme = (ThemeChoice)7 }));
         Assert.Equal(ThemeChoice.Dark, SettingsService.Get().Theme);
     }

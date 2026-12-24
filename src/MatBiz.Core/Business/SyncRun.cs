@@ -1,5 +1,6 @@
 using System.Text.Json;
 using MatBiz.Contracts.Client;
+using MatBiz.Contracts.Shell;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
 
@@ -53,6 +54,8 @@ internal sealed class SyncRun
     private bool _isRebuildWanted;
     private volatile bool _isMeWanted;
     private MeDto? _rememberedMe;
+    private volatile MenuDto? _menu;
+    private MenuDto? _rememberedMenu;
     private DateTimeOffset? _lastSync;
     private DateTimeOffset? _writtenSync;
     private bool _hasAnswered;
@@ -120,6 +123,9 @@ internal sealed class SyncRun
         _isMeWanted = true;
         Wake();
     }
+
+    /// <summary>The menu the server gave the person: the cache keeps it for a start without the server (written with the next sync).</summary>
+    public void RememberMenu(MenuDto menu) => _menu = menu;
 
     /// <summary>Asks the server at once. <paramref name="fromTheStart"/>: the cache is filled anew; one that is just being filled goes on instead of starting again.</summary>
     public Task<SyncResult> SyncAsync(bool fromTheStart)
@@ -478,6 +484,12 @@ internal sealed class SyncRun
             store.SetMe(me);
             _rememberedMe = me;
         }
+
+        if (_menu is { } menu && !ReferenceEquals(menu, _rememberedMenu))
+        {
+            store.SetMenu(menu);
+            _rememberedMenu = menu;
+        }
     }
 
     /// <summary>Waits, but no longer than until somebody wants a sync.</summary>
@@ -555,7 +567,7 @@ internal sealed class SyncRun
             _store?.Dispose();
             _store = null;
             _store = CacheStore.Open(_owner, discard: true, inMemory: !exception.IsBroken || ++_storeFailures > 1);
-            (_rememberedMe, _writtenSync) = (null, null);
+            (_rememberedMe, _rememberedMenu, _writtenSync) = (null, null, null);
         }
     }
 

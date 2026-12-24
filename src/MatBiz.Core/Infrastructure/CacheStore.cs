@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using MatBiz.Contracts.Client;
+using MatBiz.Contracts.Shell;
 using MatBiz.Core.Models;
 using Microsoft.Data.Sqlite;
 
@@ -35,6 +36,7 @@ internal sealed class CacheStore : IDisposable
     private const string LastSyncKey = "last-sync";
     private const string MeKey = "me";
     private const string ServerVersionKey = "server-version";
+    private const string MenuKey = "menu";
 
     /// <summary>The files somebody works with; whoever opens or deletes one holds it.</summary>
     private static readonly HashSet<string> InUse = new(StringComparer.OrdinalIgnoreCase);
@@ -105,14 +107,17 @@ internal sealed class CacheStore : IDisposable
     /// <summary>
     /// The answer of <c>GET me</c> the cache of <paramref name="owner"/> remembers, for a start without the server: what the person may see. Null when there is none, or none of this owner.
     /// </summary>
-    public static MeDto? ReadMe(CacheOwner owner)
+    public static MeDto? ReadMe(CacheOwner owner) => ReadRemembered(owner).Me;
+
+    /// <summary><see cref="ReadMe"/>, and the menu the server gave this person last (<see cref="SetMenu"/>); null when there is none.</summary>
+    public static (MeDto? Me, MenuDto? Menu) ReadRemembered(CacheOwner owner)
     {
         lock (InUse)
         {
             var path = FileOf(owner.ConnectionId, owner.CompanyId);
             if (!File.Exists(path))
             {
-                return null;
+                return default;
             }
 
             try
@@ -121,11 +126,23 @@ internal sealed class CacheStore : IDisposable
                 connection.Open();
                 Execute(connection, "PRAGMA busy_timeout = 1000");
                 var me = IsOf(connection, owner) && Read(connection, MeKey) is { } json ? JsonSerializer.Deserialize(json, MatBizJson.Default.MeDto) : null;
-                return me?.Company?.Id == owner.CompanyId ? me : null;
+                return me?.Company?.Id == owner.CompanyId ? (me, MenuOf(Read(connection, MenuKey))) : default;
             }
             catch (Exception exception) when (exception is SqliteException or JsonException or IOException)
             {
-                return null; // the cache is opened a moment later and says what is wrong
+                return default; // the cache is opened a moment later and says what is wrong
+            }
+
+            static MenuDto? MenuOf(string? json)
+            {
+                try
+                {
+                    return json is null ? null : JsonSerializer.Deserialize(json, ShellJson.Default.MenuDto);
+                }
+                catch (JsonException)
+                {
+                    return null; // the menu comes from the modules until the server gives it again
+                }
             }
         }
     }
@@ -436,6 +453,13 @@ internal sealed class CacheStore : IDisposable
     {
         Write(_connection, MeKey, JsonSerializer.Serialize(me, MatBizJson.Default.MeDto));
         Write(_connection, ServerVersionKey, me.Server.Version);
+        return null;
+    });
+
+    /// <summary>Remembers the menu, so that the next start shows the same one before the server answers, or without it.</summary>
+    public void SetMenu(MenuDto menu) => Change(_ =>
+    {
+        Write(_connection, MenuKey, JsonSerializer.Serialize(menu, ShellJson.Default.MenuDto));
         return null;
     });
 

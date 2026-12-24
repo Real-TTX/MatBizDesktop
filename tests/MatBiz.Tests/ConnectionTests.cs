@@ -45,8 +45,8 @@ public sealed class ConnectionTests : IDisposable
 
         // me is read, and the pages may ask
         Assert.Equal("Klangwerk HiFi GmbH", Session.Company?.Name);
-        Assert.True(Session.HasModule("contacts") && Session.Can("contacts.write") && Session.Has("documents.filing"));
-        Assert.False(Session.HasModule("stock") || Session.Can("stock.read") || Session.Has("stock.none"));
+        Assert.True(Session.HasModule("contacts") && Session.Can("contacts.write") && Session.Has("purchasing.orders"));
+        Assert.False(Session.HasModule("documents") || Session.Can("documents.read") || Session.Has("purchasing.none"));
 
         // what the server got: the program, the name of this computer, its system; and later the key of this computer
         Assert.Equal("matbiz-desktop", _biz.LastSignIn!["client"]!.GetValue<string>());
@@ -334,7 +334,7 @@ public sealed class ConnectionTests : IDisposable
         Session.Changed -= Count;
         Assert.Equal(1, changes);
         Assert.Equal(SampleCompany.OtherId.ToString("D"), _biz.LastCompanyHeader);
-        Assert.False(Session.Has("documents.filing")); // rights, modules and features are the ones of the new company
+        Assert.False(Session.Has("purchasing.orders")); // rights, modules and features are the ones of the new company
         Assert.False(Session.Can("contacts.write"));
 
         // another start of the program
