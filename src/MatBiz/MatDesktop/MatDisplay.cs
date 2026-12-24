@@ -1,4 +1,4 @@
-// MatDesktop 0.8.1 – a copy from MatDesign, do not edit here
+// MatDesktop 0.8.2 – a copy from MatDesign, do not edit here
 // Plain C#, only System: a tray or an agent without Avalonia can take it too.
 using System.Runtime.InteropServices;
 
