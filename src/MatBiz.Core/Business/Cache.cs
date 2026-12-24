@@ -40,7 +40,14 @@ public static class Cache
     public static int Count<T>(string? type = null)
         where T : class => Tables<T>(type).Sum(table => table.Count);
 
-    /// <summary>The records of every kind that have all words of <paramref name="text"/> in their title or their search text; those whose title starts with it first.</summary>
+    /// <summary>
+    /// Whether a search here says something: a kind that can be searched is there, and everything the server had was here once. If not, "nothing found" would be wrong.
+    /// </summary>
+    public static bool CanSearch => SyncService.Open is { } run && SyncService.Status.LastSync is not null && run.Tables.Keys.Any(IsSearched);
+
+    /// <summary>
+    /// The records that have all words of <paramref name="text"/> in their title or their search text, at most <paramref name="limit"/> of each kind; those whose title starts with it first.
+    /// </summary>
     public static IReadOnlyList<CacheHit> Search(string text, int limit = 50)
     {
         var words = CacheKinds.Fold(text)?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) ?? [];
@@ -49,20 +56,22 @@ public static class Cache
             return [];
         }
 
+        var start = string.Join(' ', words);
+        IOrderedEnumerable<CacheHit> InOrder(IEnumerable<CacheHit> found) =>
+            found.OrderBy(hit => CacheKinds.Fold(hit.Title).StartsWith(start, StringComparison.Ordinal) ? 0 : 1).ThenBy(hit => hit.Title, StringComparer.CurrentCultureIgnoreCase);
+
         var hits = new List<CacheHit>();
         foreach (var (kind, table) in run.Tables)
         {
-            if (IsShown(kind))
+            if (IsSearched(kind))
             {
-                table.Search(words, hits);
+                var found = new List<CacheHit>();
+                table.Search(words, found);
+                hits.AddRange(InOrder(found).Take(limit)); // of each kind: a long one pushes no other out
             }
         }
 
-        var start = string.Join(' ', words);
-        return
-        [
-            .. hits.OrderBy(hit => CacheKinds.Fold(hit.Title).StartsWith(start, StringComparison.Ordinal) ? 0 : 1).ThenBy(hit => hit.Title, StringComparer.CurrentCultureIgnoreCase).Take(limit),
-        ];
+        return [.. InOrder(hits)];
     }
 
     /// <summary>Tells the pages. One that fails does not end the sync.</summary>
@@ -87,6 +96,8 @@ public static class Cache
         where T : class => SyncService.Open is { } run
         ? CacheKinds.Of<T>(type).Where(IsShown).Select(kind => run.Tables.GetValueOrDefault(kind)).OfType<CacheTable<T>>()
         : [];
+
+    private static bool IsSearched(CacheKind kind) => kind.IsSearchable && IsShown(kind);
 
     /// <summary>The kernel is always on; a module when the server names it for this person and company.</summary>
     private static bool IsShown(CacheKind kind) => kind.Module == "kernel" || Session.HasModule(kind.Module);

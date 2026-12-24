@@ -111,13 +111,19 @@ public sealed class NavigationTests : IDisposable
         Session.OpenSample();
         var model = NavModel.Build(SampleCompany.Me(), Menu(), key => key == "contacts.Menu.Customers");
         Assert.Equal(["today", "search", "contacts.Menu.Customers"], model.Entries.Where(entry => !entry.OpensInBrowser).Select(entry => entry.Key));
-        Assert.Equal(SampleCompany.ServerUrl + "/invoicing/Invoices", ShellService.WebUrlOf(model.Find("invoicing.Menu.Invoices")!));
-        Assert.Equal(SampleCompany.ServerUrl + "/Todos", ShellService.WebUrlOf(model.Find("todos")!));
-        Assert.Equal(SampleCompany.ServerUrl + "/stock", ShellService.WebUrlOf(model.Find("stock.Menu.Stock")! with { WebHref = null })); // the start page of its module
+        Assert.Equal(InCompany("/invoicing/Invoices"), ShellService.WebUrlOf(model.Find("invoicing.Menu.Invoices")!));
+        Assert.Equal(InCompany("/Todos"), ShellService.WebUrlOf(model.Find("todos")!));
+        Assert.Equal(InCompany("/stock"), ShellService.WebUrlOf(model.Find("stock.Menu.Stock")! with { WebHref = null })); // the start page of its module
 
         // a record, whatever its page is
         var id = new Guid("0198c1a0-0000-7000-8000-000000000431");
-        Assert.Equal(SampleCompany.ServerUrl + "/Open/invoicing.invoice/0198c1a0-0000-7000-8000-000000000431", ShellService.WebUrlOf("invoicing.invoice", id));
+        Assert.Equal(InCompany("/Open/invoicing.invoice/0198c1a0-0000-7000-8000-000000000431"), ShellService.WebUrlOf("invoicing.invoice", id));
+
+        // the address of the page is one value, whatever stands in it
+        Assert.Equal($"{SampleCompany.ServerUrl}/Company/Open/{SampleCompany.Id:D}?returnUrl=%2Fcontacts%3Frole%3Dcustomer%26q%3Da%2520b", ShellService.WebUrlOf("/contacts?role=customer&q=a%20b"));
+
+        // the person of the sample company has two: the browser may work in the other one
+        static string InCompany(string path) => $"{SampleCompany.ServerUrl}/Company/Open/{SampleCompany.Id:D}?returnUrl={Uri.EscapeDataString(path)}";
     }
 
     [Theory]

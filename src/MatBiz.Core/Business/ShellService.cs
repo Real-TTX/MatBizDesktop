@@ -22,15 +22,20 @@ public static class ShellService
     /// <summary>The server searches from this many letters on.</summary>
     public const int ShortestSearch = 2;
 
+    /// <summary>The most records of one kind a search brings, the server's own limit. A group with as many may have more: nobody knows how many.</summary>
+    public const int MostOfAKind = 50;
+
     private const int LongestSearch = 100;
 
     private static readonly Lock Gate = new();
     private static readonly Dictionary<(Guid Key, Guid Company), MenuDto> Menus = []; // by the key of the sign-in: another account never sees the menu of the one before
     private static MatBizClient? _doubted; // the client whose key or company the server refused last
 
-    /// <summary>The kinds of the kernel, before <see cref="SyncService.Start"/>.</summary>
+    /// <summary>
+    /// The kinds of the kernel, before <see cref="SyncService.Start"/>. No search lists the points, as on the server: the cache holds those that are done as well.
+    /// </summary>
     public static void RegisterKinds() =>
-        CacheKinds.Register("kernel", TodoType, new RecordPaths("todos", Actions: ""), ShellJson.Default.TodoDto, todo => todo.Title, todo => $"{todo.Line} {todo.Note}");
+        CacheKinds.Register("kernel", TodoType, new RecordPaths("todos", Actions: ""), ShellJson.Default.TodoDto, todo => todo.Title, _ => "", isSearchable: false);
 
     /// <summary>The menu of the open company with its counts.</summary>
     public static async Task<ServerAnswer<MenuDto>> MenuAsync(CancellationToken ct = default)
@@ -78,7 +83,8 @@ public static class ShellService
     public static Task<TodoDto> CloseTodoAsync(Guid id, WriteAttempt attempt, CancellationToken ct = default) => Records.ActionAsync<TodoDto>(id, "close", attempt, type: TodoType, ct: ct);
 
     /// <summary>
-    /// The records with these words, by kind: from the server, and without it (or when it has no search) from the cache. Fewer than <see cref="ShortestSearch"/> letters find nothing.
+    /// The records with these words, by kind, at most <see cref="MostOfAKind"/> of each. Without an answer of the server the state says so (<see cref="AnswerState.NotReached"/>, or
+    /// <see cref="AnswerState.Missing"/> when it has no search) and the records are the ones of the cache. Fewer than <see cref="ShortestSearch"/> letters find nothing.
     /// </summary>
     public static async Task<ServerAnswer<SearchResultDto>> SearchAsync(string text, CancellationToken ct = default)
     {
@@ -89,20 +95,24 @@ public static class ShellService
         }
 
         words = words.Length > LongestSearch ? words[..LongestSearch] : words;
+        var state = AnswerState.NotReached;
         if (SyncService.Status.State != SyncState.Offline) // known to be away: nobody waits for that once more
         {
-            var answer = await AskAsync("search?q=" + Uri.EscapeDataString(words), ShellJson.Default.SearchResultDto, ct).ConfigureAwait(false);
+            var answer = await AskAsync($"search?q={Uri.EscapeDataString(words)}&perType={MostOfAKind}", ShellJson.Default.SearchResultDto, ct).ConfigureAwait(false);
             if (answer.State is AnswerState.Here or AnswerState.Outdated)
             {
                 return answer;
             }
+
+            state = answer.State;
         }
 
-        return new ServerAnswer<SearchResultDto>(AnswerState.Here, new SearchResultDto(words, FromCache(words)));
+        return new ServerAnswer<SearchResultDto>(state, new SearchResultDto(words, FromCache(words)));
     }
 
     /// <summary>
-    /// The address of a page of the open server (<c>/stock</c>); null without a server and for anything that is no path on it: an address the server sends never leads somewhere else.
+    /// The address of a page of the open server (<c>/stock</c>); null without a server and for anything that is no path on it: an address the server sends never leads somewhere else. The browser
+    /// works in a company of its own: a person with several gets the address that opens the page in the company that is open here.
     /// </summary>
     public static string? WebUrlOf(string? href)
     {
@@ -111,9 +121,12 @@ public static class ShellService
             return null;
         }
 
-        return Uri.TryCreate(server + href, UriKind.Absolute, out var page) && Uri.TryCreate(server, UriKind.Absolute, out var home) && page.Authority == home.Authority && page.UserInfo.Length == 0
-            ? server + href
-            : null;
+        if (!Uri.TryCreate(server + href, UriKind.Absolute, out var page) || !Uri.TryCreate(server, UriKind.Absolute, out var home) || page.Authority != home.Authority || page.UserInfo.Length > 0)
+        {
+            return null;
+        }
+
+        return Session.Me is { Companies.Count: > 1, Company: { } company } ? $"{server}/Company/Open/{company.Id:D}?returnUrl={Uri.EscapeDataString(href)}" : server + href;
     }
 
     /// <summary>The address that leads to a record, whatever its page is.</summary>
@@ -158,7 +171,7 @@ public static class ShellService
         try
         {
             var value = await client.GetAsync(path, json, ct).ConfigureAwait(false);
-            return !Session.IsCurrent(client) ? new ServerAnswer<T>(AnswerState.Outdated) : value is null ? new ServerAnswer<T>(AnswerState.Missing) : new ServerAnswer<T>(AnswerState.Here, value);
+            return Session.IsCurrent(client) ? new ServerAnswer<T>(AnswerState.Here, value) : new ServerAnswer<T>(AnswerState.Outdated);
         }
         catch (Exception exception) when (ApiErrors.IsServerFault(exception))
         {
@@ -168,7 +181,7 @@ public static class ShellService
                 return new ServerAnswer<T>(AnswerState.Outdated);
             }
 
-            if (exception is MatBizApiException { Status: 404 })
+            if (exception is MatBizApiException api && ApiErrors.IsNotFound(api)) // a proxy's 404, while the server restarts, says nothing about the server
             {
                 return new ServerAnswer<T>(AnswerState.Missing);
             }
@@ -208,7 +221,7 @@ public static class ShellService
 
     private static List<SearchGroupDto> FromCache(string words) =>
     [
-        .. Cache.Search(words).GroupBy(hit => hit.Type).Select(group =>
+        .. Cache.Search(words, MostOfAKind).GroupBy(hit => hit.Type).Select(group =>
         {
             var (title, icon) = KindOf(group.Key, group.First().Module);
             return new SearchGroupDto(group.Key, title, icon,

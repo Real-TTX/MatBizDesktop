@@ -76,8 +76,8 @@ internal sealed class FakeMatBiz : HttpMessageHandler
     /// <summary>Only the calls whose name starts with this are in <see cref="Trouble"/> (<c>GET changes</c>); null: all.</summary>
     public string? TroubleOnly { get; set; }
 
-    /// <summary>The code of <see cref="Trouble"/>.</summary>
-    public string TroubleCode { get; set; } = "trouble";
+    /// <summary>The code of <see cref="Trouble"/>; null: it is no answer of MatBiz but the page of a proxy before it.</summary>
+    public string? TroubleCode { get; set; } = "trouble";
 
     /// <summary>So many of the next changes are done, but their answers never arrive: the program waits until it gives up.</summary>
     public int LostAnswers { get; set; }
@@ -267,7 +267,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
 
         if (Trouble is { } trouble && (TroubleOnly is null || $"{method} {path}".StartsWith(TroubleOnly, StringComparison.Ordinal)))
         {
-            var answer = Error(trouble, TroubleCode);
+            var answer = TroubleCode is { } code ? Error(trouble, code) : new HttpResponseMessage(trouble) { Content = new StringContent("<html>Not here</html>", Encoding.UTF8, "text/html") };
             answer.Headers.RetryAfter = RetryAfter is { } time ? new System.Net.Http.Headers.RetryConditionHeaderValue(time) : null;
             return answer;
         }

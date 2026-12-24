@@ -19,7 +19,7 @@ public sealed record RecordPaths(string List, string Actions = "actions/")
 /// <summary>A kind of record this client knows: how its stream calls it, where it lives, how it is read and what a search finds it by.</summary>
 public abstract class CacheKind
 {
-    private protected CacheKind(string module, string type, RecordPaths paths) => (Module, Type, Paths) = (module, type, paths);
+    private protected CacheKind(string module, string type, RecordPaths paths, bool isSearchable) => (Module, Type, Paths, IsSearchable) = (module, type, paths, isSearchable);
 
     /// <summary>The module, as in the stream (<c>contacts</c>).</summary>
     public string Module { get; }
@@ -28,6 +28,9 @@ public abstract class CacheKind
     public string Type { get; }
 
     public RecordPaths Paths { get; }
+
+    /// <summary>A search lists its records.</summary>
+    public bool IsSearchable { get; }
 
     /// <summary>The DTO of its records.</summary>
     public abstract Type RecordType { get; }
@@ -46,8 +49,8 @@ public sealed class CacheKind<T> : CacheKind
     private int _unreadable;
     private int _wordless;
 
-    internal CacheKind(string module, string type, RecordPaths paths, JsonTypeInfo<T> json, Func<T, string> titleOf, Func<T, string> searchTextOf)
-        : base(module, type, paths) => (_json, TitleOf, SearchTextOf) = (json, titleOf, searchTextOf);
+    internal CacheKind(string module, string type, RecordPaths paths, JsonTypeInfo<T> json, Func<T, string> titleOf, Func<T, string> searchTextOf, bool isSearchable)
+        : base(module, type, paths, isSearchable) => (_json, TitleOf, SearchTextOf) = (json, titleOf, searchTextOf);
 
     /// <summary>What names a record in a list of any kinds.</summary>
     public Func<T, string> TitleOf { get; }
@@ -106,12 +109,12 @@ public static class CacheKinds
 
     /// <summary>
     /// Registers a kind. <paramref name="json"/> comes from the source generator of the module (the published program is trimmed). Several kinds may share a DTO (the documents): then the calls
-    /// of <see cref="Cache"/> and <see cref="Records"/> name the kind.
+    /// of <see cref="Cache"/> and <see cref="Records"/> name the kind. <paramref name="isSearchable"/> is false for a kind no search lists.
     /// </summary>
-    public static CacheKind<T> Register<T>(string module, string type, RecordPaths paths, JsonTypeInfo<T> json, Func<T, string> titleOf, Func<T, string> searchTextOf)
+    public static CacheKind<T> Register<T>(string module, string type, RecordPaths paths, JsonTypeInfo<T> json, Func<T, string> titleOf, Func<T, string> searchTextOf, bool isSearchable = true)
         where T : class
     {
-        var kind = new CacheKind<T>(module, type, paths, json, titleOf, searchTextOf);
+        var kind = new CacheKind<T>(module, type, paths, json, titleOf, searchTextOf, isSearchable);
         lock (Gate)
         {
             if (_all.Any(known => known.Type == type))

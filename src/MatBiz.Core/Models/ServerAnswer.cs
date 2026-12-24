@@ -16,6 +16,9 @@ public enum AnswerState
     Outdated = 3,
 }
 
-/// <summary>An answer of the server for a page that reads; <paramref name="Value"/> is null unless it is <see cref="AnswerState.Here"/>.</summary>
+/// <summary>
+/// An answer of the server for a page that reads; <paramref name="Value"/> is null unless it is <see cref="AnswerState.Here"/>. Only the search has a value without an answer: what this computer
+/// knows, and the state says that it is not the server's.
+/// </summary>
 public sealed record ServerAnswer<T>(AnswerState State, T? Value = null)
     where T : class;

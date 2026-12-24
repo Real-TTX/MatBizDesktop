@@ -43,7 +43,7 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
         {
             ("GET", ["menu"]) => Text(SampleCompany.Menu(company, Modules, _closed), ShellJson.Default.MenuDto),
             ("GET", ["home"]) => Text(SampleCompany.Home(company, _period = HomePeriods.Parse(ValueOf(query, "period")) ?? _period, Modules, _closed), ShellJson.Default.HomeDto),
-            ("GET", ["search"]) => Text(SampleCompany.Search(ValueOf(query, "q") ?? "", company, Modules), ShellJson.Default.SearchResultDto),
+            ("GET", ["search"]) => Text(SampleCompany.Search(ValueOf(query, "q") ?? "", company, Modules, int.TryParse(ValueOf(query, "perType"), out var most) ? most : 10), ShellJson.Default.SearchResultDto),
             ("POST", ["todos", var id, "close"]) when Guid.TryParse(id, out var todo) && SampleCompany.Close(todo, company) is { } closed => _closed.Add(todo) || true
                 ? Text(closed, ShellJson.Default.TodoDto)
                 : null,

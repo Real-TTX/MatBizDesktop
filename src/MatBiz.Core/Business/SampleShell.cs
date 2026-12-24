@@ -51,8 +51,8 @@ internal static partial class SampleCompany
     public static TodoDto? Close(Guid id, Guid? company = null) =>
         Todos(company).Find(todo => todo.Id == id) is { } todo ? todo with { State = TodoState.Done, ClosedBy = TodoClosedBy.Person, ClosedUtc = AppClock.UtcNow, Revision = todo.Revision + 1 } : null;
 
-    /// <summary>The answer of <c>GET search</c>: the records with every word in their title or the line below it.</summary>
-    public static SearchResultDto Search(string text, Guid? company = null, IReadOnlyCollection<string>? only = null)
+    /// <summary>The answer of <c>GET search</c>: the records with every word in their title or the line below it, at most <paramref name="perType"/> of a kind (the server's own number is ten).</summary>
+    public static SearchResultDto Search(string text, Guid? company = null, IReadOnlyCollection<string>? only = null, int perType = 10)
     {
         var words = (CacheKinds.Fold(text) ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (text.Trim().Length < ShellService.ShortestSearch)
@@ -64,7 +64,7 @@ internal static partial class SampleCompany
         return new SearchResultDto(text.Trim(),
         [
             .. Known().Where(group => me.Modules.Any(on => on.Id == group.Type.Split('.')[0]))
-                .Select(group => group with { Items = [.. group.Items.Where(item => words.All(word => CacheKinds.Fold($"{item.Title} {item.Subtitle}").Contains(word, StringComparison.Ordinal)))] })
+                .Select(group => group with { Items = [.. group.Items.Where(item => words.All(word => CacheKinds.Fold($"{item.Title} {item.Subtitle}").Contains(word, StringComparison.Ordinal))).Take(Math.Clamp(perType, 1, ShellService.MostOfAKind))] })
                 .Where(group => group.Items.Count > 0),
         ]);
     }
@@ -117,14 +117,15 @@ internal static partial class SampleCompany
 
     private static TileDto[] Tiles(HomePeriod period, int open, bool sells)
     {
+        // every revenue is net, and the figure of a period is the sum of its months in the chart beside it
+        decimal[] months = [26218.49m, 23865.55m, 30168.07m, 32016.81m, 30840.34m, 34621.85m, 33445.38m, 28235.29m, 36050.42m, 37058.82m, 36571.43m, 41109.24m];
         var (name, before, revenue) = period switch
         {
             HomePeriod.Week => (T("Umsatz diese Woche", "Revenue this week"), T("zur Vorwoche", "on last week"), 9120.50m),
-            HomePeriod.Quarter => (T("Umsatz 4. Quartal", "Revenue Q4"), T("zum Vorquartal", "on last quarter"), 131940m),
-            HomePeriod.Year => (T("Umsatz 2026", "Revenue 2026"), T("zum Vorjahr", "on last year"), 486300m),
-            _ => (T("Umsatz Dezember", "Revenue December"), T("zum Vormonat", "on last month"), 48920m),
+            HomePeriod.Quarter => (T("Umsatz 4. Quartal", "Revenue Q4"), T("zum Vorquartal", "on last quarter"), months[9..].Sum()),
+            HomePeriod.Year => (T("Umsatz 2026", "Revenue 2026"), T("zum Vorjahr", "on last year"), months.Sum()),
+            _ => (T("Umsatz Dezember", "Revenue December"), T("zum Vormonat", "on last month"), months[11]),
         };
-        decimal[] months = [26218.49m, 23865.55m, 30168.07m, 32016.81m, 30840.34m, 34621.85m, 33445.38m, 28235.29m, 36050.42m, 37058.82m, 36571.43m, 41109.24m];
         string[] names = ["Jan", "Feb", T("Mär", "Mar"), "Apr", T("Mai", "May"), "Jun", "Jul", "Aug", "Sep", T("Okt", "Oct"), "Nov", T("Dez", "Dec")];
         return
         [
