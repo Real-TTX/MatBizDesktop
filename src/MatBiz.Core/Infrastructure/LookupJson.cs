@@ -1,0 +1,44 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using MatBiz.Contracts.Client;
+using MatBiz.Contracts.Fields;
+using MatBiz.Contracts.Items;
+
+namespace MatBiz.Core.Infrastructure;
+
+/// <summary>What the forms of a company offer beside its records: the value lists, the categories of the items and the fields of its own by the kind of record. The cache keeps it as one JSON.</summary>
+internal sealed record LookupData(IReadOnlyList<LookupListDto> Lists, IReadOnlyList<CategoryDto> Categories, IReadOnlyDictionary<string, IReadOnlyList<CustomFieldDto>> Fields)
+{
+    public static LookupData Empty { get; } = new([], [], new Dictionary<string, IReadOnlyList<CustomFieldDto>>());
+}
+
+/// <summary>
+/// The type of a field, where a word this client does not know stays one it does not know (<see cref="Unknown"/>). The tolerant reading of the other enums would make a text of it, and a form
+/// would write a text into something that is none.
+/// </summary>
+internal sealed class CustomFieldTypeConverter : JsonConverter<CustomFieldType>
+{
+    /// <summary>A type of a newer server.</summary>
+    public const CustomFieldType Unknown = (CustomFieldType)(-1);
+
+    public override CustomFieldType Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            reader.Skip();
+            return Unknown;
+        }
+
+        return Enum.TryParse<CustomFieldType>(reader.GetString(), ignoreCase: true, out var known) && Enum.IsDefined(known) ? known : Unknown;
+    }
+
+    public override void Write(Utf8JsonWriter writer, CustomFieldType value, JsonSerializerOptions options) => writer.WriteStringValue(Enum.IsDefined(value) ? value.ToString() : "Unknown");
+}
+
+/// <summary>The JSON of <see cref="LookupData"/> and of the answers it is made of (the published program is trimmed).</summary>
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, Converters = [typeof(CustomFieldTypeConverter), typeof(TolerantEnumConverterFactory)])]
+[JsonSerializable(typeof(LookupData))]
+[JsonSerializable(typeof(List<LookupListDto>))]
+[JsonSerializable(typeof(List<CategoryDto>))]
+[JsonSerializable(typeof(List<CustomFieldDto>))]
+internal sealed partial class LookupJson : JsonSerializerContext;

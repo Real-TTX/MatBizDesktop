@@ -171,17 +171,17 @@ internal static partial class SampleCompany
     {
         static SearchGroupDto Group(string type, string title, string icon, params (int Number, string Title, string Subtitle)[] records) => new(type, title, icon,
         [
-            .. records.Select(record => (Id: new Guid($"0198c1a0-0000-7000-8000-{record.Number:000000000000}"), record.Title, record.Subtitle))
+            .. records.Select(record => (Id: IdOf(record.Number), record.Title, record.Subtitle))
                 .Select(record => new RecordSummaryDto(new RecordRef(type, record.Id), record.Title, record.Subtitle, icon, $"/Open/{type}/{record.Id}")),
         ]);
         yield return Group("contacts.contact", T("Kontakte", "Contacts"), "users",
-            (11, "Studio Nordlicht", "K-00011 · Hamburg"), (12, "Café Elbblick", "K-00012 · Hamburg"), (13, "Hotel Hafenblick KG", "K-00013 · Kiel"), (14, T("Nordwind Akustik GmbH", "Nordwind Acoustics Ltd"), "K-00014 · Flensburg"));
+            [.. Contacts().Select(contact => (NumberOf(contact.Id), contact.Name, string.Join(" · ", new[] { contact.Number, contact.City }.OfType<string>())))]);
         yield return Group("sales.quote", T("Angebote", "Quotes"), "file-text",
             (188, "AN-2026-0188", $"Café Elbblick · {Money(6480)}"), (191, "AN-2026-0191", $"{T("Nordwind Akustik GmbH", "Nordwind Acoustics Ltd")} · {Money(2310)}"));
         yield return Group("sales.order", T("Aufträge", "Orders"), "clipboard", (297, "AU-2026-0297", $"Thomas Brandt · {Money(1249)}"));
         yield return Group("invoicing.invoice", T("Rechnungen", "Invoices"), "currency",
             (412, "RE-2026-0412", $"Studio Nordlicht · {Money(1904)}"), (430, "RE-2026-0430", $"Studio Nordlicht · {Money(892.50m)}"), (431, "RE-2026-0431", $"Hotel Hafenblick KG · {Money(3867.50m)}"));
         yield return Group("items.item", T("Artikel", "Items"), "tag",
-            (521, T("Plattenspieler Nordic One", "Turntable Nordic One"), $"A-10521 · {Money(899)}"), (522, T("Phono-Vorverstärker PV-20", "Phono preamplifier PV-20"), $"A-10522 · {Money(149)}"));
+            [.. Items().Select(item => (NumberOf(item.Id), item.Name, $"{item.Number} · {Money(item.SalesPrice ?? 0)}"))]);
     }
 }

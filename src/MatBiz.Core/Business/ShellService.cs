@@ -170,7 +170,7 @@ public static class ShellService
         }
     }
 
-    private static async Task<ServerAnswer<T>> AskAsync<T>(string path, JsonTypeInfo<T> json, CancellationToken ct)
+    internal static async Task<ServerAnswer<T>> AskAsync<T>(string path, JsonTypeInfo<T> json, CancellationToken ct)
         where T : class
     {
         if (Session.Client is not { } client)

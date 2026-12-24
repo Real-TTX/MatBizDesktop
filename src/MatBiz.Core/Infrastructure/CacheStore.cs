@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using MatBiz.Contracts.Client;
 using MatBiz.Contracts.Shell;
 using MatBiz.Core.Models;
@@ -37,6 +38,7 @@ internal sealed class CacheStore : IDisposable
     private const string MeKey = "me";
     private const string ServerVersionKey = "server-version";
     private const string MenuKey = "menu";
+    private const string LookupsKey = "lookups";
 
     /// <summary>The files somebody works with; whoever opens or deletes one holds it.</summary>
     private static readonly HashSet<string> InUse = new(StringComparer.OrdinalIgnoreCase);
@@ -109,8 +111,8 @@ internal sealed class CacheStore : IDisposable
     /// </summary>
     public static MeDto? ReadMe(CacheOwner owner) => ReadRemembered(owner).Me;
 
-    /// <summary><see cref="ReadMe"/>, and the menu the server gave this person last (<see cref="SetMenu"/>); null when there is none.</summary>
-    public static (MeDto? Me, MenuDto? Menu) ReadRemembered(CacheOwner owner)
+    /// <summary><see cref="ReadMe"/>, the menu the server gave this person last (<see cref="SetMenu"/>) and what the forms offer (<see cref="SetLookups"/>); null when there is none.</summary>
+    public static (MeDto? Me, MenuDto? Menu, LookupData? Lookups) ReadRemembered(CacheOwner owner)
     {
         lock (InUse)
         {
@@ -126,22 +128,25 @@ internal sealed class CacheStore : IDisposable
                 connection.Open();
                 Execute(connection, "PRAGMA busy_timeout = 1000");
                 var me = IsOf(connection, owner) && Read(connection, MeKey) is { } json ? JsonSerializer.Deserialize(json, MatBizJson.Default.MeDto) : null;
-                return me?.Company?.Id == owner.CompanyId ? (me, MenuOf(Read(connection, MenuKey))) : default;
+                return me?.Company?.Id == owner.CompanyId
+                    ? (me, Remembered(Read(connection, MenuKey), ShellJson.Default.MenuDto), Remembered(Read(connection, LookupsKey), LookupJson.Default.LookupData))
+                    : default;
             }
             catch (Exception exception) when (exception is SqliteException or JsonException or IOException)
             {
                 return default; // the cache is opened a moment later and says what is wrong
             }
 
-            static MenuDto? MenuOf(string? json)
+            static T? Remembered<T>(string? json, JsonTypeInfo<T> type)
+                where T : class
             {
                 try
                 {
-                    return json is null ? null : JsonSerializer.Deserialize(json, ShellJson.Default.MenuDto);
+                    return json is null ? null : JsonSerializer.Deserialize(json, type);
                 }
                 catch (JsonException)
                 {
-                    return null; // the menu comes from the modules until the server gives it again
+                    return null; // the pages do without until the server gives it again
                 }
             }
         }
@@ -460,6 +465,13 @@ internal sealed class CacheStore : IDisposable
     public void SetMenu(MenuDto menu) => Change(_ =>
     {
         Write(_connection, MenuKey, JsonSerializer.Serialize(menu, ShellJson.Default.MenuDto));
+        return null;
+    });
+
+    /// <summary>Remembers the value lists, the categories and the fields of the company, so that a form can be read without the server.</summary>
+    public void SetLookups(LookupData lookups) => Change(_ =>
+    {
+        Write(_connection, LookupsKey, JsonSerializer.Serialize(lookups, LookupJson.Default.LookupData));
         return null;
     });
 

@@ -44,6 +44,7 @@ public static class SyncService
             }
 
             _isStarted = true;
+            _run = null; // the sample has no sync
             Session.Changed += OnSessionChanged;
             ConnectionService.Changed += OnSessionChanged;
         }
@@ -150,6 +151,47 @@ public static class SyncService
     {
         _status = status;
         TellPages();
+    }
+
+    /// <summary>
+    /// The pictures and the self test: the records of the sample company in the lists, without a file and without a server. Nothing while the sync runs: that one follows the session itself.
+    /// </summary>
+    internal static void OpenSample(ServerAccess access, IEnumerable<(string Type, Guid Id, object Record)> records)
+    {
+        lock (Gate)
+        {
+            if (_isStarted || access.Company is not { } company)
+            {
+                return;
+            }
+
+            _run = new SyncRun(access, new CacheOwner(access.ConnectionId, company, null, ""));
+            foreach (var kind in records.GroupBy(record => record.Type))
+            {
+                if (_run.Tables.FirstOrDefault(table => table.Key.Type == kind.Key).Value is { } table)
+                {
+                    table.Change([.. kind.Select(record => (record.Id, (object?)record.Record))], isFull: true);
+                }
+            }
+        }
+
+        Cache.Raise(new HashSet<string>(), isEverything: true);
+    }
+
+    /// <summary>The sample goes again, and with it its lists.</summary>
+    internal static void CloseSample()
+    {
+        lock (Gate)
+        {
+            if (_isStarted || _run is null)
+            {
+                return;
+            }
+
+            _run = null;
+        }
+
+        Cache.Raise(new HashSet<string>(), isEverything: true);
     }
 
     // ---------------------------------------------------------------------------------------------------------------- following the session

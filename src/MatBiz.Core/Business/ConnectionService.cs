@@ -472,7 +472,9 @@ public static class ConnectionService
     /// <summary>The server answered and refuses; not that it is away, busy or in trouble.</summary>
     private static bool IsNo(Exception exception) => exception is MatBizApiException { Status: >= 400 and < 500 and not 429 };
 
-    /// <summary>What the cache remembers of <c>GET me</c> in a company of this connection; the menu it remembers goes to <see cref="ShellService"/>.</summary>
+    /// <summary>
+    /// What the cache remembers of <c>GET me</c> in a company of this connection; the menu it remembers goes to <see cref="ShellService"/>, what the forms offer to <see cref="Lookups"/>.
+    /// </summary>
     private static MeDto? Remembered(Connection connection, Guid? company)
     {
         if (company is not { } id)
@@ -480,10 +482,15 @@ public static class ConnectionService
             return null;
         }
 
-        var (me, menu) = CacheStore.ReadRemembered(new CacheOwner(connection.Id, id, connection.AccountId, connection.ServerUrl));
+        var (me, menu, lookups) = CacheStore.ReadRemembered(new CacheOwner(connection.Id, id, connection.AccountId, connection.ServerUrl));
         if (me is not null && menu is not null)
         {
             ShellService.Remember(connection.KeyId, id, menu);
+        }
+
+        if (me is not null && lookups is not null)
+        {
+            Lookups.Remember(connection.KeyId, id, lookups);
         }
 
         return me;

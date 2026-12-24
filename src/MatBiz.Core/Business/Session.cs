@@ -158,7 +158,7 @@ public static class Session
 
     /// <summary>
     /// The snapshots, the self test and the tests: the sample company without a server (<see cref="SampleCompany"/>). Its client gets the menu, "Heute" and the search from memory
-    /// (<see cref="SampleAnswers"/>), any other call finds no network.
+    /// (<see cref="SampleAnswers"/>), any other call finds no network. Its records stand in the cache as if they had been synced.
     /// </summary>
     /// <param name="modules">The modules that are on; null: all of the company.</param>
     /// <param name="missing">What this server does not have (<c>home</c>).</param>
@@ -166,15 +166,21 @@ public static class Session
     {
         var connection = SampleCompany.Connection with { CheckedAt = AppClock.UtcNow };
         var access = new ServerAccess(connection.Id, connection.KeyId, connection.ServerUrl, "mbz_sample", connection.CompanyId, ServerHttp.Create(new SampleAnswers(modules, missing)));
+        Lookups.Remember(connection.KeyId, SampleCompany.Id, SampleCompany.Lookups());
         Begin(Wish(), access, SampleCompany.Me(connection.CompanyId, modules), () =>
         {
             AppStore.Save(connection, "");
             return true;
         });
+        SyncService.OpenSample(access, SampleCompany.Records());
     }
 
     /// <summary>The sample company goes again (the next picture shows the program without a server).</summary>
-    internal static void CloseSample() => End(_ => true, () => AppStore.Delete(SampleCompany.Connection.Id));
+    internal static void CloseSample()
+    {
+        SyncService.CloseSample();
+        End(_ => true, () => AppStore.Delete(SampleCompany.Connection.Id));
+    }
 
     /// <summary>Between two tests.</summary>
     internal static void Reset()
@@ -186,6 +192,8 @@ public static class Session
         }
 
         ShellService.Reset();
+        Lookups.Reset();
+        SyncService.CloseSample();
     }
 
     private static void Raise() => Changed?.Invoke(null, EventArgs.Empty);

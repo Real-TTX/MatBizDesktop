@@ -70,7 +70,7 @@ internal static class ApiErrors
     {
         MatBizApiException { Status: 429 or >= 500 } or HttpRequestException when isOpen && !IsUnanswered(exception) => new BusinessException(MaybeSaved),
         MatBizApiException { Status: 401 } => new BusinessException(SignedOff),
-        MatBizApiException { Code: ApiCodes.Forbidden } => new BusinessException(T("Dafür fehlt dir das Recht.", "You don’t have the right to do that.")),
+        MatBizApiException { Code: ApiCodes.Forbidden } => new BusinessException(Business.WriteAccess.NoRight),
         MatBizApiException { Code: ApiCodes.IdempotencyInProgress } => new BusinessException(T("Der Server arbeitet noch daran, versuch es gleich noch einmal.", "The server is still working on it, try again in a moment.")),
         MatBizApiException { Code: ApiCodes.IdempotencyMismatch } => new BusinessException(T("Das hat nicht geklappt, versuch es noch einmal.", "That did not work, try again.")),
         MatBizApiException { Status: 429 } => new BusinessException(T("Das waren zu viele Anfragen, versuch es gleich noch einmal.", "Those were too many requests, try again in a moment.")),

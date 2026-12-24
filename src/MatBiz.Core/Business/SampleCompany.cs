@@ -1,5 +1,6 @@
 using MatBiz.Contracts.Client;
 using MatBiz.Contracts.Devices;
+using MatBiz.Contracts.Items;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
 
@@ -68,7 +69,11 @@ internal static partial class SampleCompany
             new MeServerDto("MatBiz", "0.1.0", AppClock.UtcNow),
             [new MeCompanyChoiceDto(Id, Name), new MeCompanyChoiceDto(OtherId, OtherName)],
             isOther ? new MeCompanyDto(OtherId, OtherName, "AT", "EUR") : new MeCompanyDto(Id, Name, "DE", "EUR"),
-            [.. modules.SelectMany(module => module.Id == "sales" ? new[] { "sales.quotes", "sales.orders" } : [module.Id]).SelectMany(area => isOther ? new[] { area + ".read" } : [area + ".read", area + ".write"])],
+            [
+                .. modules.SelectMany(module => module.Id == "sales" ? new[] { "sales.quotes", "sales.orders" } : [module.Id]).SelectMany(area => isOther ? new[] { area + ".read" } : [area + ".read", area + ".write"]),
+                .. modules.Where(module => !isOther && module.Id is ("contacts" or "items")).Select(module => module.Id + ".delete"),
+                .. modules.Where(module => !isOther && module.Id == "items").Select(_ => ItemRights.PurchasePrices),
+            ],
             modules,
             modules.Any(module => module.Id == "purchasing") ? ["purchasing.orders"] : []);
     }

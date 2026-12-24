@@ -67,6 +67,62 @@ public static class Records
         return Task.Run(() => DeleteAsync(kind, id, revision, attempt, ct), CancellationToken.None);
     }
 
+    /// <summary>
+    /// Saves a part of a record that has a path of its own (an address of a contact, a price of an item): a new one, or the one of <paramref name="partId"/>. The server saves it at once, the record
+    /// itself stays as it is. The next question for the list of the parts brings it.
+    /// </summary>
+    /// <param name="id">The record.</param>
+    /// <param name="parts">The word of the path (<c>addresses</c>).</param>
+    /// <param name="partId">The part; null makes a new one.</param>
+    /// <param name="input">What the person typed.</param>
+    /// <param name="revision">The revision the form was filled with, where the part has one.</param>
+    /// <param name="attempt">The form's, made when it opened.</param>
+    /// <param name="type">The kind of the record, where several have the same DTO.</param>
+    /// <param name="ct">Ends the waiting; the server may have done it all the same.</param>
+    public static Task SavePartAsync<T>(Guid id, string parts, Guid? partId, RecordInput input, long? revision, WriteAttempt attempt, string? type = null, CancellationToken ct = default)
+        where T : class
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return PartAsync(CacheKinds.One<T>(type), id, partId is null ? HttpMethod.Post : HttpMethod.Put, parts, partId, RecordInput.Body(input, null, revision), attempt, ct);
+    }
+
+    /// <summary>Deletes a part of a record; one that is gone already is no error. <paramref name="revision"/> is the one the person saw, where the part has one.</summary>
+    public static Task DeletePartAsync<T>(Guid id, string parts, Guid partId, long? revision, WriteAttempt attempt, string? type = null, CancellationToken ct = default)
+        where T : class => PartAsync(CacheKinds.One<T>(type), id, HttpMethod.Delete, parts, partId, RecordInput.Body(null, null, revision), attempt, ct);
+
+    private static Task PartAsync<T>(CacheKind<T> kind, Guid id, HttpMethod method, string parts, Guid? partId, string body, WriteAttempt attempt, CancellationToken ct)
+        where T : class
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(parts);
+        ArgumentNullException.ThrowIfNull(attempt);
+        var path = $"{kind.Paths.Record(id)}/{parts}" + (partId is { } part ? $"/{part:D}" : "");
+        return Task.Run(RunAsync, CancellationToken.None);
+
+        async Task RunAsync()
+        {
+            var run = Writable(attempt);
+            try
+            {
+                await SendAsync(run, attempt, attempt.CallFor(method, path, body), ct).ConfigureAwait(false);
+            }
+            catch (MatBizApiException exception) when (method == HttpMethod.Delete && ApiErrors.IsNotFound(exception))
+            {
+                // gone is what the person wanted, whoever did it
+            }
+            catch (MatBizApiException exception) when (exception.Code == ApiCodes.Conflict)
+            {
+                throw new ConflictException(ChangedMeanwhile, null); // the state of now is the one of the part, not of the record
+            }
+            catch (Exception exception) when (ApiErrors.IsServerFault(exception))
+            {
+                throw await ToldAsync(run, kind, id, attempt, exception, ct).ConfigureAwait(false);
+            }
+
+            attempt.StartAnew();
+            run.Wake(); // the record may tell of its parts
+        }
+    }
+
     private static async Task<T> CreateAsync<T>(CacheKind<T> kind, RecordInput input, WriteAttempt attempt, CancellationToken ct)
         where T : class
     {
@@ -266,9 +322,11 @@ public static class Records
         return record ?? throw new BusinessException(CoreLanguage.T("Gespeichert, aber diese Version von MatBiz kann die Antwort nicht lesen.", "Saved, but this version of MatBiz can’t read the answer."));
     }
 
+    private static string ChangedMeanwhile => T("Dieser Datensatz wurde inzwischen geändert.", "This record has been changed meanwhile.");
+
     private static ConflictException Conflict<T>(SyncRun run, CacheKind<T> kind, Guid id, JsonElement current)
         where T : class =>
-        new(CoreLanguage.T("Dieser Datensatz wurde inzwischen geändert.", "This record has been changed meanwhile."), run.Take(kind, id, current));
+        new(ChangedMeanwhile, run.Take(kind, id, current));
 
     /// <summary>What a no of the server means for the rest of the program, and what the person reads about it.</summary>
     private static async Task<BusinessException> ToldAsync<T>(SyncRun run, CacheKind<T> kind, Guid id, WriteAttempt attempt, Exception exception, CancellationToken ct)

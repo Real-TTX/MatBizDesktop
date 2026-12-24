@@ -170,6 +170,13 @@ public static class ClientModules
         }
     }
 
+    /// <summary>The word of an entry without the server; null for a key this client does not know.</summary>
+    public static string? LabelOf(string key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return Of(key.Split('.')[0]).FirstOrDefault(row => row.Key == key)?.Label;
+    }
+
     private static ModuleArea AreaOf(string area) => Enum.TryParse<ModuleArea>(area, ignoreCase: true, out var known) && Enum.IsDefined(known) ? known : ModuleArea.Operations;
 
     private static IReadOnlyList<Row> Of(string module) => module switch

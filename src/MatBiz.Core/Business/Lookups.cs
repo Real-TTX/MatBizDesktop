@@ -1,0 +1,154 @@
+using MatBiz.Contracts.Fields;
+using MatBiz.Contracts.Items;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
+
+namespace MatBiz.Core.Business;
+
+/// <summary>
+/// What the forms of the open company offer beside its records: the value lists (units, groups, salutations), the categories of the items and the fields the company made itself. The stream of the
+/// changes does not have them: they are asked for when a company opens and with every new answer about who is signed in, and the cache keeps them, so a form can be read without the server.
+/// Reading never waits.
+/// </summary>
+public static class Lookups
+{
+    /// <summary>The list of the units.</summary>
+    public const string UnitList = "items.unit";
+
+    private static readonly Lock Gate = new();
+    private static readonly Dictionary<(Guid Key, Guid Company), LookupData> Known = [];
+    private static object? _asked; // the answer about who is signed in that was followed last
+    private static bool _isStarted;
+
+    /// <summary>Other lists are here (any thread).</summary>
+    public static event EventHandler? Changed;
+
+    /// <summary>From now on the lists follow the open company.</summary>
+    public static void Start()
+    {
+        lock (Gate)
+        {
+            if (_isStarted)
+            {
+                return;
+            }
+
+            _isStarted = true;
+        }
+
+        Session.Changed += OnSessionChanged;
+        OnSessionChanged(null, EventArgs.Empty);
+    }
+
+    /// <summary>The program ends.</summary>
+    public static void Stop()
+    {
+        Session.Changed -= OnSessionChanged;
+        lock (Gate)
+        {
+            _isStarted = false;
+        }
+    }
+
+    /// <summary>The units a person can choose.</summary>
+    public static IReadOnlyList<LookupValueDto> Units() => List(UnitList);
+
+    /// <summary>The categories of the items, each one below its parent.</summary>
+    public static IReadOnlyList<CategoryDto> Categories() => Now.Categories;
+
+    /// <summary>The values of a list a person can choose; none for a list the server does not have.</summary>
+    public static IReadOnlyList<LookupValueDto> List(string name) => [.. All(name).Where(value => value.Active)];
+
+    /// <summary>The word for a value, also of one nobody can choose any more; the key itself when nobody knows it.</summary>
+    public static string? LabelOf(string name, string? key) => string.IsNullOrEmpty(key) ? null : All(name).FirstOrDefault(value => value.Key == key)?.Label ?? key;
+
+    /// <summary>The fields the company made for a kind of record (<c>contacts.contact</c>), in their order; those switched off are not among them.</summary>
+    public static IReadOnlyList<CustomFieldDto> FieldsOf(string recordType) =>
+        [.. (Now.Fields.GetValueOrDefault(recordType) ?? []).Where(field => field.Active).OrderBy(field => field.SortOrder).ThenBy(field => field.Label, StringComparer.CurrentCulture)];
+
+    /// <summary>Asks the server for everything again. What it does not answer stays as it was. False: another company is open by now, or the server was not reached.</summary>
+    public static async Task<bool> RefreshAsync(CancellationToken ct = default)
+    {
+        if (Session.Access is not { Company: { } company } access)
+        {
+            return false;
+        }
+
+        var before = Now;
+        var types = CacheKinds.All.Where(kind => kind.Module != "kernel" && Session.HasModule(kind.Module)).Select(kind => kind.Type).ToList();
+        var lists = ShellService.AskAsync("lookups", LookupJson.Default.ListLookupListDto, ct);
+        var categories = Session.HasModule("items") ? ShellService.AskAsync("items/categories", LookupJson.Default.ListCategoryDto, ct) : Task.FromResult(new ServerAnswer<List<CategoryDto>>(AnswerState.Missing));
+        var fields = types.ToDictionary(type => type, type => ShellService.AskAsync("fields/" + Uri.EscapeDataString(type), LookupJson.Default.ListCustomFieldDto, ct));
+        await Task.WhenAll([lists, categories, .. fields.Values]).ConfigureAwait(false);
+        if (!Session.IsCurrent(access.Client))
+        {
+            return false;
+        }
+
+        var data = new LookupData(
+            Or(await lists.ConfigureAwait(false), before.Lists),
+            Or(await categories.ConfigureAwait(false), before.Categories),
+            fields.ToDictionary(field => field.Key, field => Or(field.Value.Result, before.Fields.GetValueOrDefault(field.Key) ?? [])));
+        Remember(access.KeyId, company, data);
+        SyncService.Open?.RememberLookups(data);
+        Changed?.Invoke(null, EventArgs.Empty);
+        return lists.Result.State == AnswerState.Here;
+
+        static IReadOnlyList<T> Or<T>(ServerAnswer<List<T>> answer, IReadOnlyList<T> known) => answer.State switch
+        {
+            AnswerState.Here => answer.Value!,
+            AnswerState.Missing => [],
+            _ => known,
+        };
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- for the business layer
+
+    /// <summary>What the cache remembers of an earlier day.</summary>
+    internal static void Remember(Guid key, Guid company, LookupData lookups)
+    {
+        lock (Gate)
+        {
+            Known[(key, company)] = lookups;
+        }
+    }
+
+    /// <summary>Between two tests.</summary>
+    internal static void Reset()
+    {
+        Stop();
+        lock (Gate)
+        {
+            Known.Clear();
+            _asked = null;
+        }
+    }
+
+    private static LookupData Now
+    {
+        get
+        {
+            lock (Gate)
+            {
+                return Session.Access is { Company: { } company } access ? Known.GetValueOrDefault((access.KeyId, company)) ?? LookupData.Empty : LookupData.Empty;
+            }
+        }
+    }
+
+    private static IEnumerable<LookupValueDto> All(string name) => Now.Lists.FirstOrDefault(list => list.Key == name)?.Values.OrderBy(value => value.SortOrder) ?? Enumerable.Empty<LookupValueDto>();
+
+    private static void OnSessionChanged(object? sender, EventArgs e)
+    {
+        lock (Gate)
+        {
+            if (!_isStarted || Session.Answer is not { } answer || ReferenceEquals(answer.Me, _asked))
+            {
+                return; // nothing new, or only what an earlier day remembers
+            }
+
+            _asked = answer.Me;
+        }
+
+        _ = ConnectionService.QuietlyAsync(() => RefreshAsync());
+    }
+}
