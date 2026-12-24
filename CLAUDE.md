@@ -8,9 +8,9 @@ The **desktop client of MatBiz** (the modular ERP, repository [MatBiz](https://g
 truth: it holds the data, the rules and the documents (PDF, e-invoice); this program shows them and keeps a cache on the computer. The plan and its packages
 (`D-01` … `D-11`) are in the main repository under `docs/rebuild`.
 
-**State: connected, with a cache (packages D-01 to D-03).** The program starts, installs and updates itself, checks itself and draws its windows as pictures. It signs in at a MatBiz server in the
-browser, keeps its connections, names the company in the title bar and keeps a copy of its records in step with the server. No page shows records yet: the menu of modules and
-"Heute" are package D-04, the first lists D-05.
+**State: the first records (packages D-01 to D-05).** The program starts, installs and updates itself, checks itself and draws its windows as pictures. It signs in at a MatBiz server in the
+browser, keeps its connections, names the company in the title bar and keeps a copy of its records in step with the server. The menu, "Heute" and the search are the server's; the contacts and the
+items have lists and forms here, every other entry of the menu opens in the browser. Documents are package D-06, the stock D-07.
 
 Stack: **.NET 10**, C#, **Avalonia 11.3** with **MatDesktop** (the desktop toolkit of MatDesign), SQLite (Microsoft.Data.Sqlite), and the packages `MatBiz.Domain`
 and `MatBiz.Contracts` of the main repository. The scaffold (setup, updates, autostart, tray, self test, snapshots, CI) is the one of the owner's other desktop
@@ -28,9 +28,10 @@ The product is called **MatBiz** everywhere; "MatBiz Desktop" stands only in Abo
 - `dotnet test MatBiz.slnx`:
   - `tests/MatBiz.Tests` (no UI): `PlatformTests` (install options, autostart, setup, macOS bundle, updates from the launcher), `UpdateChannelTests` (checksum, a package that was
     replaced meanwhile, an installation that failed), `StorageTests` (settings, database, device key), `ConnectionTests` (sign-in, connections, company, late answers, the key nowhere but in its store, against `FakeMatBiz`, a server in memory), `ProblemReportTests`, `WorkflowTests` (who may write in the CI),
-    `SyncTests` (the cache and the sync) and `RecordTests` (changes), both with the invented kind of `FakeNotes`.
+    `SyncTests` (the cache and the sync) and `RecordTests` (changes), both with the invented kind of `FakeNotes`; `NavigationTests` and `ShellServiceTests` (menu, "Heute", search);
+    `ContactTests`, `ItemTests`, `LookupTests` and `AccessTests` (every service refuses without the right or the server) against the contacts and items of `FakeModules`.
   - `tests/MatBiz.UiTests`: the UI rendered headless. `WindowTests` (first start, menu and keys, the tray option off and on, resetting, the setup's options, every page light and
-    dark and in the smallest window (960 × 600; `MATBIZ_SCREENSHOTS=<folder>` keeps those pictures), About, the name rule, no colour of its own, the copy of MatDesktop unchanged), `TitleBarTests`, `UpdateTests` (the page and the check in the background), `ConnectionSignInTests` (the pages of the connections and the company in the title bar), `SyncStateTests` (the foot of the menu, the note without a connection), `LanguageTests` (no German text in the English program). Every UI test ends
+    dark and in the smallest window (960 × 600; `MATBIZ_SCREENSHOTS=<folder>` keeps those pictures), About, the name rule, no colour of its own, the copy of MatDesktop unchanged), `TitleBarTests`, `UpdateTests` (the page and the check in the background), `ConnectionSignInTests` (the pages of the connections and the company in the title bar), `SyncStateTests` (the foot of the menu, the note without a connection), `ShellTests` (menu, "Heute", search), `RecordPageTests` (lists and forms: errors, conflict, offline, unsaved input), `LanguageTests` (no German text in the English program). Every UI test ends
     with no exception a handler threw on the dispatcher (`TestApp.LateErrors`): the end of its `TestData` checks it.
   - What only macOS can do (Security.framework, `access`, the update script) is a thin call; what its answers mean is a pure function every system tests.
   - `LiveServerTests` walk through the connections against a real MatBiz server on this computer and compare `FakeMatBiz` with it; skipped unless `MATBIZ_LIVE_SERVER` (localhost only), `MATBIZ_LIVE_USER` and `MATBIZ_LIVE_PASSWORD` (a test account of a server with demo data) are set. Run them (`--filter LiveServerTests`) when the sign-in or `me` changes on either side.
@@ -63,15 +64,20 @@ src/MatBiz.Core       (no UI) models, business layer (static classes), infrastru
   Business/            SettingsService (the only way to change a setting), Database (the connection of matbiz.db and the lock around it), ServerAddress (what counts as an address; http only in the own network),
                        ConnectionService (connect, reconnect, check, open, choose the company, disconnect), Session (who is signed in where: Me, Company, Client, rights and modules),
                        SyncService (follows the session, asks for changes every ten seconds; one SyncRun per open company), CacheKinds (the kinds of records the cache holds), Cache (reads and searches it, CacheTable
-                       in memory), Records (create, save, action, delete) with WriteAttempt, SampleCompany, UpdateService (manifest
+                       in memory), Records (create, save, action, delete, and the parts of a record that have a path of their own) with WriteAttempt, WriteAccess (right and server in one question),
+                       ShellService (menu, "Heute", search), Navigation (NavModel, ClientModules), Terms (the words of the trade, from the menu), Lookups (value lists, categories, custom fields; kept in the cache),
+                       ContactService, ItemService, SampleCompany + SampleRecords + SampleAnswers (the company of the pictures and what its server answers), UpdateService (manifest
                        matbiz-update.json of the channel, download, hash, install; a build whose installation failed is not installed automatically again), InstallService + InstallerOptions (Windows setup), MacAppBundle (macOS update),
                        AutostartService (Run key / LaunchAgent), AccessPolicy (policy DisableUpdates), LauncherLink (updates come from MatLauncher when it installed MatBiz)
   Platform/            WindowActivation, FileSystemActions, StorageException, Windows/ (ShellLink, EnvironmentChange), Mac/ (ObjC, MacTrash)
 src/MatBiz            the app (Avalonia)
   Program, App         start, one instance, setup, tray, language, theme (the accent #17b0a7 stands only in the call of MatTheme.Install)
   MainWindow           title bar (over it, in the middle of the window, the company: CompanySwitch), menu (MatDesktop's MatNav with a MatNavModel) and the page; Esc goes back
-  Pages/               StartPage, ConnectionsPage, ConnectionForm, SettingsPage (tabs Allgemein, Updates, Erweitert), AboutPage; ConnectionViews (states in words, "Trennen"), PageActions (errors at the field)
-  Controls/, Dialogs/  CompanySwitch, SyncStateRows (the foot of the menu), OfflineNote (on every page that changes something), SyncViews (its words and dots), InfoBar, ActionBar, FormErrors, IconLabel, Spinner, Formats; ConfirmDialog, ProblemReportDialog. New pages take MatDesktop's MatPage, MatFormFields, MatEntryList
+  PageRegistry         the pages of the modules by the key of their menu entry; ModulePages registers all of them and the kinds of their records
+  Pages/               TodayPage, SearchPage, ContactPages, ItemPages, ConnectionsPage, ConnectionForm, SettingsPage (tabs Allgemein, Updates, Erweitert), AboutPage; ConnectionViews (states in words, "Trennen").
+                       For every module: RecordListPage (list), RecordForm (form of a record), FormPage (form of a part of it), PageActions (errors at the field, the conflict)
+  Controls/, Dialogs/  CompanySwitch, SyncStateRows (the foot of the menu), OfflineNote (on every page that changes something), SyncViews (its words and dots), InfoBar, ActionBar, FormErrors, IconLabel, Spinner, Formats (times, amounts, numbers as typed),
+                       BizCells (cells and pills), ChoiceBox (a ComboBox with keys), DateInput, Countries, CustomFieldsPanel, PartList (a table inside a form), ConflictBar, FreshAnswer; ConfirmDialog, ProblemReportDialog. New pages take MatDesktop's MatPage, MatFormFields, MatEntryList
   Setup/, Tray/        MatBizSetup (the program is its own setup), TrayIcon; TrayBehavior ("Anwendung ins Tray minimieren", off by default)
   UpdateCoordinator    checks at the start and every 6 hours; SessionCoordinator asks the server at the start and every 15 minutes; SelfTest, Snapshot, UiWatchdog
   MatDesktop/          COPY of MatDesign's toolkit
@@ -89,6 +95,26 @@ docs/images/          the snapshots
 | Program folder | `%LOCALAPPDATA%\Programs\MatBiz` (per user), `MatBiz.app` (`info.schmoldt.matbiz.desktop`, macOS 13 or later) |
 | Packages | `MatBizSetup.exe`, `MatBiz-macOS-arm64.zip/.dmg`, `MatBiz-macOS-x64.zip/.dmg`, `matbiz-update.json` |
 | Versions | `main` → `<major>.<minor>.<build>-<date>`, `dev` → `nightly-<build>-<date>`, else `local-<date>` |
+
+## So entsteht eine Seite (how a page of a module is made)
+
+`ContactPages.cs` is the pattern, `ItemPages.cs` the second one. A module needs, in this order:
+
+1. **The JSON** of its DTOs from `MatBiz.Contracts`: a source-generated context in `Infrastructure` (`ContactJson`), because the published program is trimmed. No models of the client's own.
+2. **A service** in `Business`, a static class: `Type` and the rights as constants, `RegisterKinds()`, `List(filter)`, `Find`, `New`, `InputOf(dto)` (the DTO back into the input with EVERY field: the
+   server clears what is left out), `ProblemsOf(input)` (only the obvious; rules and amounts from `MatBiz.Domain`), `SaveAsync`, `DeleteAsync`. Each one that writes starts with `WriteAccess.Demand(right, attempt)`.
+   What has a path of its own below a record (addresses, prices) is read online (`ShellService.AskAsync`) and saved at once (`Records.SavePartAsync`, `DeletePartAsync`).
+3. **The list**, a `RecordListPage<T>`: columns and choices in the constructor, `EmptyText`, `Open`, the question and the sentence of "Löschen". Redrawing, selection, buttons and the reason why they are off are done.
+4. **The form**, a `RecordForm<T>`: every input through `Input(…)` (that is how unsaved input is noticed), every field through `Fields.Add(name, …, tab)` with the name the server uses in `field`, then
+   `Load(id, content)` as the last line of the constructor. `Fill` shows a record, `SendAsync` reads the inputs `with` what the record had before. Conflict, "Änderungen verwerfen?", another company, a lost
+   connection and the message after saving are done. A record's parts are `PartList<T>`; a new one or a change of a part is a `FormPage` of its own, never an edit inside a row.
+5. **The registration**: one class with `Key` (the menu entry) and `Register()` (`PageRegistry.Register` AND `RegisterRecord`: a record page without its list counts as gone), one line for the kinds and one for the
+   pages in `ModulePages`.
+6. **Company's own fields**: `CustomFieldsPanel(type, Fields, tab)`; the tab hides itself without fields. Value lists come from `Lookups`, a word of the trade ("Kunden", "Gäste") from `Terms.Of(key)`.
+7. **The sample and the fake**: records in `SampleRecords`, answers in `SampleAnswers`, the rules of the server in `FakeModules`, lines in `TalkAsync`; the page in `Snapshot`, `WindowTests.ModulePagesOf` (light, dark,
+   small, English) and the behaviour of its own in tests of its own.
+
+A page that is opened below another one goes through `MainWindow.Show(key, page)`; the form before it stays in the history with its input. The menu, "Zurück" and Esc ask before input is lost (`IKeepsInput`).
 
 ## Rules
 
