@@ -105,6 +105,12 @@ internal abstract class FormPage : UserControl, IKeepsInput
     /// <summary>The record can be changed now: also the lists inside the form ask this.</summary>
     protected bool CanChange => IsAtHome && ReasonNotToSave is null && WriteAccess.Has(_writeRight);
 
+    /// <summary>
+    /// The question for the parts of the record (<see cref="PartList{T}"/>), asked only in the company the form belongs to: in another one the answer counts as outdated, and what is shown stays.
+    /// </summary>
+    protected Func<CancellationToken, Task<ServerAnswer<TParts>>> AtHome<TParts>(Func<CancellationToken, Task<ServerAnswer<TParts>>> ask)
+        where TParts : class => ct => IsAtHome ? ask(ct) : Task.FromResult(new ServerAnswer<TParts>(AnswerState.Outdated));
+
     /// <summary>Puts the content of the form below the bars.</summary>
     protected void Show(Control content)
     {

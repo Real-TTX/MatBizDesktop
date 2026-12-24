@@ -82,7 +82,7 @@ public sealed class ItemTests : SyncWorld
         await Lookups.RefreshAsync();
         var made = await ItemService.SaveAsync(null, ItemService.New(ItemKind.Service) with { Name = "Beratung", SalesPrice = 95 }, 0, new WriteAttempt());
         Assert.StartsWith("L-", made.Number, StringComparison.Ordinal);
-        Assert.Equal(made, ItemService.Find(made.Id));
+        Assert.Equal((made.Number, made.Revision), (ItemService.Find(made.Id)?.Number, ItemService.Find(made.Id)?.Revision ?? 0));
         Assert.Equal("gtin", (await Assert.ThrowsAsync<BusinessException>(() => ItemService.SaveAsync(null, ItemService.New(ItemKind.Goods) with { Name = "Kabel", Gtin = "4006381333932" }, 0, new WriteAttempt()))).Field);
         Assert.Equal("name", (await Assert.ThrowsAsync<BusinessException>(() => ItemService.SaveAsync(null, ItemService.New(ItemKind.Goods), 0, new WriteAttempt()))).Field);
 

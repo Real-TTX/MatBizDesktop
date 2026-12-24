@@ -45,11 +45,11 @@ internal sealed class ContactsPage : RecordListPage<ContactDto>
         _role.SelectionChanged += (_, _) => ShowTitle();
         List.Arrange = contacts => ContactService.Arrange(contacts, Filter);
         List.Table
-            .AddColumn(T("Kontakt", "Contact"), "3*", contact => MatTable.TwoLineCell(contact.Name, ContactService.LineBelow(contact) ?? ""))
-            .AddColumn(T("Nummer", "Number"), "100", contact => MatTable.TextCell(contact.Number, "Mat.TextMuted"))
-            .AddColumn(T("Ort", "City"), "1.4*", contact => MatTable.TextCell(contact.City ?? ""))
-            .AddColumn(T("E-Mail", "E-mail"), "2.4*", contact => MatTable.TextCell(contact.Email ?? "", "Mat.TextMuted"))
-            .AddColumn(T("Rolle", "Role"), "190", contact => BizCells.InCell(BizCells.Pill(contact)));
+            .AddColumn(T("Kontakt", "Contact"), "1.7*", contact => MatTable.TwoLineCell(contact.Name, ContactService.LineBelow(contact) ?? ""))
+            .AddColumn(T("Nummer", "Number"), "88", contact => MatTable.TextCell(contact.Number, "Mat.TextMuted"))
+            .AddColumn(T("Ort", "City"), "100", contact => MatTable.TextCell(contact.City ?? ""))
+            .AddColumn(T("E-Mail", "E-mail"), "1.3*", contact => MatTable.TextCell(contact.Email ?? "", "Mat.TextMuted"))
+            .AddColumn(T("Rolle", "Role"), "184", contact => BizCells.InCell(BizCells.Pill(contact)));
     }
 
     /// <summary>What the list shows now.</summary>
@@ -196,7 +196,7 @@ internal sealed class ContactForm : RecordForm<ContactDto>
             MatFormFields.SwitchRow(T("Geschäftskunde", "Business customer"), null, _isBusiness, isLast: true),
             _business);
 
-        Addresses = new PartList<AddressDto>(T("Weitere Anschriften", "Further addresses"), ct => ContactService.AddressesAsync(Record!.Id, ct), address => address.Id, () => CanChange)
+        Addresses = new PartList<AddressDto>(T("Weitere Anschriften", "Further addresses"), AtHome(ct => ContactService.AddressesAsync(Record!.Id, ct)), address => address.Id, () => CanChange)
             .Texts(T("Keine weiteren Anschriften", "No further addresses"), T("Weitere Anschriften zeigt nur der Server.", "Only the server shows further addresses."))
             .WithNew(T("Neue Anschrift", "New address"), () => Open(new AddressForm(Record!, null)))
             .WithEdit(address => Open(new AddressForm(Record!, address)))
@@ -212,7 +212,7 @@ internal sealed class ContactForm : RecordForm<ContactDto>
             Fields.Add("country", T("Land", "Country"), _country, tab: _addressTab),
             _furtherAddresses);
 
-        Persons = new PartList<ContactLinkDto>(T("Personen", "People"), ct => ContactService.PersonsAsync(Record!.Id, ct), person => person.PersonId, () => CanChange)
+        Persons = new PartList<ContactLinkDto>(T("Personen", "People"), AtHome(ct => ContactService.PersonsAsync(Record!.Id, ct)), person => person.PersonId, () => CanChange)
             .Texts(T("Noch keine Personen", "No people yet"), T("Offline stehen hier nur die Personen, die auf diesem Computer sind.", "Offline, only the people on this computer are shown here."), KnownPersons)
             .WithNew(T("Person hinzufügen", "Add person"), () => Open(new PersonForm(Record!, null, [.. Persons!.Items.Select(link => link.PersonId)])))
             .WithEdit(person => Open(new PersonForm(Record!, person, [])))
@@ -225,7 +225,7 @@ internal sealed class ContactForm : RecordForm<ContactDto>
             .AddColumn(T("Haupt", "Main"), "70", person => BizCells.Check(person.IsPrimary, T("Hauptansprechpartner", "Main contact person")));
         _personTab.Content = Rows(Persons);
 
-        Notes = new PartList<NoteDto>(T("Notizen", "Notes"), ct => ContactService.NotesAsync(Record!.Id, ct), note => note.Id, () => CanChange)
+        Notes = new PartList<NoteDto>(T("Notizen", "Notes"), AtHome(ct => ContactService.NotesAsync(Record!.Id, ct)), note => note.Id, () => CanChange)
             .Texts(T("Noch keine Notizen", "No notes yet"), T("Notizen zeigt nur der Server.", "Only the server shows notes."))
             .WithNew(T("Neue Notiz", "New note"), () => Open(new NoteForm(Record!)))
             .WithRemove(Page, T("Löschen", "Delete"), note => (T("Notiz löschen?", "Delete the note?"), note.Text.Length > 120 ? note.Text[..120] + " …" : note.Text), (note, attempt) => ContactService.RemoveNoteAsync(Record!.Id, note.Id, attempt));

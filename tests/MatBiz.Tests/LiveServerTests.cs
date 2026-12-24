@@ -264,7 +264,7 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
             using var response = await http.SendAsync(request);
             var text = await response.Content.ReadAsStringAsync();
             var answer = text.Length == 0 ? null : JsonNode.Parse(text);
-            lines.Add($"{what}: {method} {path} {(int)response.StatusCode} {response.Content.Headers.ContentType?.MediaType} {answer?["code"]}{answer?["interval"]} {Form(answer)}");
+            lines.Add($"{what}: {method} {path} {(int)response.StatusCode} {response.Content.Headers.ContentType?.MediaType} {(answer as JsonObject)?["code"]}{(answer as JsonObject)?["interval"]} {Form(answer)}");
             return answer;
         }
 

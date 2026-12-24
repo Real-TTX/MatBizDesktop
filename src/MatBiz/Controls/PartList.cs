@@ -58,7 +58,6 @@ internal sealed class PartList<T> : UserControl
     /// <summary>What it says above the table; null for nothing (tests).</summary>
     internal string? Note => _note.IsVisible ? _note.Text : null;
 
-
     /// <summary>What the table says when there are none, and what it says and shows without the server.</summary>
     public PartList<T> Texts(string empty, string offline, Func<IReadOnlyList<T>>? known = null)
     {
@@ -170,6 +169,8 @@ internal sealed class PartList<T> : UserControl
             case AnswerState.NotReached:
                 Show(Items, _offlineNote);
                 break;
+            default:
+                break; // the company changed meanwhile: what is shown stays
         }
     }
 

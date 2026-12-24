@@ -1,3 +1,4 @@
+using MatBiz.Contracts.Client;
 using MatBiz.Contracts.Fields;
 using MatBiz.Contracts.Items;
 using MatBiz.Core.Infrastructure;
@@ -90,7 +91,6 @@ public static class Lookups
             Or(await categories.ConfigureAwait(false), before.Categories),
             fields.ToDictionary(field => field.Key, field => Or(field.Value.Result, before.Fields.GetValueOrDefault(field.Key) ?? [])));
         Remember(access.KeyId, company, data);
-        SyncService.Open?.RememberLookups(data);
         Changed?.Invoke(null, EventArgs.Empty);
         return lists.Result.State == AnswerState.Here;
 
@@ -113,6 +113,9 @@ public static class Lookups
         }
     }
 
+    /// <summary>What is known of the company this client belongs to, for the cache that keeps it; null: nothing yet, or the client is no longer the one of the open connection.</summary>
+    internal static LookupData? Of(MatBizClient client) => Session.Access is { } access && ReferenceEquals(access.Client, client) ? Of(access) : null;
+
     /// <summary>Between two tests.</summary>
     internal static void Reset()
     {
@@ -124,14 +127,13 @@ public static class Lookups
         }
     }
 
-    private static LookupData Now
+    private static LookupData Now => Of(Session.Access) ?? LookupData.Empty;
+
+    private static LookupData? Of(ServerAccess? access)
     {
-        get
+        lock (Gate)
         {
-            lock (Gate)
-            {
-                return Session.Access is { Company: { } company } access ? Known.GetValueOrDefault((access.KeyId, company)) ?? LookupData.Empty : LookupData.Empty;
-            }
+            return access is { Company: { } company } ? Known.GetValueOrDefault((access.KeyId, company)) : null;
         }
     }
 

@@ -56,7 +56,6 @@ internal sealed class SyncRun
     private MeDto? _rememberedMe;
     private volatile MenuDto? _menu;
     private MenuDto? _rememberedMenu;
-    private volatile LookupData? _lookups;
     private LookupData? _rememberedLookups;
     private DateTimeOffset? _lastSync;
     private DateTimeOffset? _writtenSync;
@@ -129,8 +128,6 @@ internal sealed class SyncRun
     /// <summary>The menu the server gave the person: the cache keeps it for a start without the server (written with the next sync).</summary>
     public void RememberMenu(MenuDto menu) => _menu = menu;
 
-    /// <summary>What the forms offer (<see cref="Lookups"/>): kept the same way.</summary>
-    public void RememberLookups(LookupData lookups) => _lookups = lookups;
 
     /// <summary>Asks the server at once. <paramref name="fromTheStart"/>: the cache is filled anew; one that is just being filled goes on instead of starting again.</summary>
     public Task<SyncResult> SyncAsync(bool fromTheStart)
@@ -496,7 +493,8 @@ internal sealed class SyncRun
             _rememberedMenu = menu;
         }
 
-        if (_lookups is { } lookups && !ReferenceEquals(lookups, _rememberedLookups))
+        // asked here and not told from there: the lists may have come before this cache was open
+        if (Lookups.Of(Client) is { } lookups && !ReferenceEquals(lookups, _rememberedLookups))
         {
             store.SetLookups(lookups);
             _rememberedLookups = lookups;

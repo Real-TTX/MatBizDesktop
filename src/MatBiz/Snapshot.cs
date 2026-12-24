@@ -250,12 +250,12 @@ internal static class Snapshot
 
         // the pages of the modules
         window.Show(ContactPages.Key);
-        ((ContactsPage)window.CurrentPage!).List.ChosenKey = SampleCompany.IdOf(SampleCompany.Hafenblick);
+        ((ContactsPage)window.CurrentPage!).List.Table.SelectedItem = ContactService.Find(SampleCompany.IdOf(SampleCompany.Hafenblick));
         Shot("contacts");
         window.OpenRecord(ContactService.Type, SampleCompany.IdOf(SampleCompany.Hafenblick));
         Shot("contact-form");
         window.Show(ItemPages.Key);
-        ((ItemsPage)window.CurrentPage!).List.ChosenKey = SampleCompany.IdOf(SampleCompany.Turntable);
+        ((ItemsPage)window.CurrentPage!).List.Table.SelectedItem = ItemService.Find(SampleCompany.IdOf(SampleCompany.Turntable));
         Shot("items");
         window.OpenRecord(ItemService.Type, SampleCompany.IdOf(SampleCompany.Turntable));
         ((ItemForm)window.CurrentPage!).Tabs.SelectedIndex = 1; // the prices say more than the names

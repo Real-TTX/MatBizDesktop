@@ -20,6 +20,7 @@ public sealed class LookupTests : SyncWorld
         await Open();
         await Until(() => Lookups.Units().Count > 0);
         AssertThere();
+        Assert.True(await SyncService.SyncNowAsync()); // the cache keeps them
         await Restart(); // Session.Reset ends the following too, as the end of the program does
         AssertThere();
 

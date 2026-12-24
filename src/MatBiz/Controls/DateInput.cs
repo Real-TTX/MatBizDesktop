@@ -1,5 +1,7 @@
+using System.Globalization;
 using Avalonia.Controls;
 using MatBiz.Core.Models;
+using MatDesktop;
 
 namespace MatBiz.Controls;
 
@@ -8,7 +10,13 @@ internal static class DateInput
 {
     public static CalendarDatePicker New(DateOnly? value = null)
     {
-        var picker = new CalendarDatePicker { HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch, Watermark = "", SelectedDateFormat = CalendarDatePickerFormat.Short };
+        var pattern = CultureInfo.CurrentCulture.DateTimeFormat.ShortDatePattern;
+        var picker = new CalendarDatePicker
+        {
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
+            SelectedDateFormat = CalendarDatePickerFormat.Short,
+            Watermark = T(pattern.Replace('d', 'T').Replace('y', 'J'), pattern.ToUpperInvariant()), // TT.MM.JJJJ
+        }.Use(Avalonia.Controls.Primitives.TemplatedControl.BorderBrushProperty, "TextControlBorderBrush"); // the line of the other fields
         Set(picker, value);
         return picker;
     }

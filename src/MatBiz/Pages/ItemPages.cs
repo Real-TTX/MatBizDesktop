@@ -32,16 +32,16 @@ internal static class ItemPages
     /// <summary>What a list says when the server kept the item.</summary>
     public static string KeptText => T("Der Server hat den Artikel behalten.", "The server kept the item.");
 
-    /// <summary>The categories as a tree: what is below another one stands indented under it.</summary>
+    /// <summary>The categories in the order of their tree, each one with those above it (<c>Hi-Fi › Plattenspieler</c>).</summary>
     public static IReadOnlyList<ChoiceEntry> Categories()
     {
         var all = Lookups.Categories();
-        return [.. Below(null, 0)];
+        return [.. Below(null, "")];
 
-        IEnumerable<ChoiceEntry> Below(Guid? parent, int depth) => all
+        IEnumerable<ChoiceEntry> Below(Guid? parent, string above) => all
             .Where(category => category.ParentId == parent || (parent is null && all.All(other => other.Id != category.ParentId)))
             .OrderBy(category => category.SortOrder).ThenBy(category => category.Name, StringComparer.CurrentCulture)
-            .SelectMany(category => Below(category.Id, depth + 1).Prepend(new ChoiceEntry(category.Id.ToString("D"), new string('\u2003', depth) + category.Name)));
+            .SelectMany(category => Below(category.Id, above + category.Name + " › ").Prepend(new ChoiceEntry(category.Id.ToString("D"), above + category.Name)));
     }
 
     /// <summary>The groups a price can be for; none without the module of the contacts, whose groups they are.</summary>
@@ -187,7 +187,7 @@ internal sealed class ItemForm : RecordForm<ItemDto>
             Fields.Add("gtin", "GTIN / EAN", _gtin, tab: _generalTab),
             Fields.Add("description", T("Beschreibung", "Description"), _description, tab: _generalTab));
 
-        Prices = new PartList<ItemPriceDto>(T("Staffel- und Gruppenpreise", "Tier and group prices"), LoadPricesAsync, price => price.Id, () => CanChange)
+        Prices = new PartList<ItemPriceDto>(T("Staffel- und Gruppenpreise", "Tier and group prices"), AtHome(LoadPricesAsync), price => price.Id, () => CanChange)
             .Texts(T("Noch keine weiteren Preise", "No further prices yet"), T("Weitere Preise zeigt nur der Server.", "Only the server shows further prices."))
             .WithNew(T("Neuer Preis", "New price"), () => Ui.MainOf(this)?.Show(ItemPages.Key, new PriceForm(Record!)))
             .WithRemove(Page, T("Löschen", "Delete"), price => (T("Preis löschen?", "Delete the price?"), LineOf(price)), (price, attempt) => ItemService.RemovePriceAsync(Record!.Id, price.Id, attempt));
@@ -394,6 +394,7 @@ internal sealed class ItemForm : RecordForm<ItemDto>
         (_picture.Source as Bitmap)?.Dispose();
         _picture.Source = bytes is null ? null : Decode(bytes);
         _pictureFrame.IsVisible = _picture.Source is not null;
+        _shownPicture = _picture.Source is null ? null : _shownPicture; // the next time the item is shown it may be there
     }
 
     private static Bitmap? Decode(byte[] bytes)

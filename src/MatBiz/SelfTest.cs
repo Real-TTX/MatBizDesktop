@@ -182,6 +182,7 @@ internal static class SelfTest
 
         await Check("windows and bindings", async () =>
         {
+            ModulePages.Register(); // as the start of the program does
             var window = new MainWindow();
             window.ShowFromTray();
             await Settle(20);
@@ -213,6 +214,18 @@ internal static class SelfTest
             ((Pages.SearchPage)window.CurrentPage!).Field.Text = "nord";
             await Settle(20);
             Ensure(((Pages.SearchPage)window.CurrentPage!).Rows.Count > 0, "the search found nothing");
+            window.Show(Pages.ContactPages.Key);
+            await Settle(20);
+            Ensure(window.CurrentPage is Pages.ContactsPage { List.Matching.Count: 7 }, "the customers are not in their list");
+            window.OpenRecord(ContactService.Type, SampleCompany.IdOf(SampleCompany.Hafenblick));
+            await Settle(20);
+            Ensure(window.CurrentPage is Pages.ContactForm { NameBox.Text: "Hotel Hafenblick KG" }, "the contact is not in its form");
+            window.Show(Pages.ItemPages.Key);
+            await Settle(20);
+            Ensure(window.CurrentPage is Pages.ItemsPage { List.Matching.Count: > 0 }, "the items are not in their list");
+            window.OpenRecord(ItemService.Type, SampleCompany.IdOf(SampleCompany.Turntable));
+            await Settle(20);
+            Ensure(window.CurrentPage is Pages.ItemForm { Prices.Items.Count: 3 }, "the item does not have its prices");
             Session.CloseSample();
             if (OperatingSystem.IsWindows())
             {

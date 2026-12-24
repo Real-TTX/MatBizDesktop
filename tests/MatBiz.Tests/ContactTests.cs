@@ -119,7 +119,7 @@ public sealed class ContactTests : SyncWorld
         Assert.Equal("Miriam Petersen", ContactService.LineBelow(ContactService.Find(Hotel)!));
         Assert.Equal("Hotel Hafenblick KG", ContactService.LineBelow(ContactService.Find(SampleCompany.IdOf(SampleCompany.Petersen))!));
         Assert.Equal(["Hotel Hafenblick KG"], Cache.Search("hafenblick kiel").Select(hit => hit.Title));
-        Assert.Equal($"{Server}/Open/contacts.contact/{Hotel:D}", ContactService.WebUrlOf(Hotel));
+        Assert.Equal($"{Server}/Company/Open/{SampleCompany.Id:D}?returnUrl=%2FOpen%2Fcontacts.contact%2F{Hotel:D}", ContactService.WebUrlOf(Hotel));
         Assert.Equal("""{"kundenkarte":"HH-2204","newsletter":true,"kunde_seit":"2021-05-17","liefertag":"di"}""", JsonSerializer.Serialize(ContactService.InputOf(ContactService.Find(Hotel)!).CustomFields));
     }
 }

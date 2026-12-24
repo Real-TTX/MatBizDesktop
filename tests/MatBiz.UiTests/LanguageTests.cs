@@ -29,6 +29,9 @@ public sealed partial class LanguageTests : IDisposable
     /// <summary>German on purpose: the name of a language in itself.</summary>
     private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { "Deutsch" };
 
+    /// <summary>Places of the sample company: data of the server, no text of the program.</summary>
+    private static readonly string[] Places = ["Lübeck", "Kaistraße"];
+
     private readonly TestData _data;
 
     public LanguageTests()
@@ -58,7 +61,7 @@ public sealed partial class LanguageTests : IDisposable
         async Task Look(string where, Window? at = null)
         {
             await TestData.SettleAsync(4);
-            foreach (var text in TextsOf(at ?? window).Where(text => !Allowed.Contains(text) && GermanWord().IsMatch(text)))
+            foreach (var text in TextsOf(at ?? window).Where(text => !Allowed.Contains(text) && GermanWord().IsMatch(Places.Aggregate(text, (rest, place) => rest.Replace(place, "", StringComparison.Ordinal)))))
             {
                 found.Add($"{where}: {text}");
             }

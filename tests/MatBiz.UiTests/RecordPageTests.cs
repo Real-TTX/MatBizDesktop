@@ -82,7 +82,7 @@ public sealed class RecordPageTests : IDisposable
         WindowTests.Click(form.SaveButton);
         await TestData.UntilAsync(() => form.Page.Title == "Tonstudio Kaiser & Söhne");
         WindowTests.Click(form.BrowserButton);
-        Assert.Equal([$"{Server}/Open/contacts.contact/{made.Id:D}"], _data.Opened);
+        Assert.Equal([$"{Server}/Company/Open/{SampleCompany.Id:D}?returnUrl=%2FOpen%2Fcontacts.contact%2F{made.Id:D}"], _data.Opened);
 
         // the list has chosen it
         WindowTests.Click(form.BackButton);
@@ -287,6 +287,9 @@ public sealed class RecordPageTests : IDisposable
         await TestData.UntilAsync(() => !window.IsLoading && form.Note is not null);
         Assert.Same(form, window.CurrentPage);
         Assert.Equal(("Das gehört zu Klangwerk HiFi GmbH, wechsle zum Speichern dorthin.", "Laboe", false), (form.Note, form.CityBox.Text, form.SaveButton.IsEnabled));
+        await SettledAsync(window);
+        Assert.Equal((3, null), (form.Addresses.Items.Count, form.Addresses.Note)); // the other company is not asked for them
+        Assert.DoesNotContain(_biz.CallsOf($"GET contacts/{Hotel:D}/addresses"), call => call.Company == SampleCompany.OtherId.ToString("D"));
         TestData.Keep(window, "contact-other-company");
         await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
         await SyncService.SyncNowAsync();
