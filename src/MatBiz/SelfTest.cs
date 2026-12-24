@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Avalonia.Threading;
 using MatBiz.Contracts.Client;
+using MatBiz.Contracts.Contacts;
 using MatBiz.Contracts.Devices;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
@@ -115,21 +116,20 @@ internal static class SelfTest
             DeviceKeys.UseStoreForTests(MatTokenStore.InMemory());
             ServerHttp.UseHandlerForTests(server, (_, _) => Task.CompletedTask);
             CacheKinds.Reset();
-            ShellService.RegisterKinds();
-            CacheKinds.Register("contacts", SampleServer.RecordType, new RecordPaths("contacts/contacts"), MatBizJson.Default.MeCompanyChoiceDto, record => record.Name, _ => "");
+            ModulePages.RegisterKinds();
             SyncService.Start();
             try
             {
                 var connection = await ConnectionService.ConnectAsync(SampleCompany.ServerUrl, _ => { });
-                Ensure(await SyncService.SyncNowAsync() && Cache.Find<MeCompanyChoiceDto>(SampleCompany.Id) is { Name: SampleCompany.Name }, "the record did not arrive");
-                var made = await Records.CreateAsync<MeCompanyChoiceDto>(RecordInput.Of(new MeCompanyChoiceDto(Guid.Empty, "Neu"), MatBizJson.Default.MeCompanyChoiceDto), new WriteAttempt());
-                Ensure(Cache.Count<MeCompanyChoiceDto>() == 2 && Cache.Search("neu").Single().Id == made.Id, "the change is not in the cache");
+                Ensure(await SyncService.SyncNowAsync() && ContactService.Find(SampleCompany.Id) is { Name: SampleCompany.Name }, "the record did not arrive");
+                var made = await ContactService.SaveAsync(null, ContactService.New(ContactKind.Company) with { Name = "Neu" }, 0, new WriteAttempt());
+                Ensure(Cache.Count<ContactDto>() == 2 && Cache.Search("neu").Single().Id == made.Id, "the change is not in the cache");
 
                 // the next start, without the server: what is there comes out of the file
                 await SyncService.StopAsync();
                 server.IsReachable = false;
                 SyncService.Start();
-                Ensure(!await SyncService.SyncNowAsync() && SyncService.Status.State == SyncState.Offline && Cache.Count<MeCompanyChoiceDto>() == 2, "the cache was not read again");
+                Ensure(!await SyncService.SyncNowAsync() && SyncService.Status.State == SyncState.Offline && Cache.Count<ContactDto>() == 2, "the cache was not read again");
                 var size = await SyncService.SizeAsync();
                 Ensure(size > 0, "no cache file");
                 server.IsReachable = true;
@@ -264,7 +264,6 @@ internal static class SelfTest
     private sealed class SampleServer : HttpMessageHandler
     {
         public const string Page = SampleCompany.ServerUrl + "/Account/Devices/Link?code=WXYZ-1234";
-        public const string RecordType = "contacts.contact";
 
         public bool IsReachable { get; set; } = true;
 
@@ -282,7 +281,7 @@ internal static class SelfTest
                 ("POST", "/api/apps/v1/device/poll") => JsonSerializer.Serialize(new DeviceTokenDto("mbz_self_test", "Anna Beispiel"), MatBizJson.Default.DeviceTokenDto),
                 ("GET", "/api/apps/v1/me") => JsonSerializer.Serialize(SampleCompany.Me(company), MatBizJson.Default.MeDto),
                 ("GET", "/api/apps/v1/changes") => JsonSerializer.Serialize(Changes(request.RequestUri.Query.Length == 0), MatBizJson.Default.ChangesDto),
-                ("POST", "/api/apps/v1/contacts/contacts") => WithRevision(JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!).ToJsonString(),
+                ("POST", "/api/apps/v1/contacts") => WithRevision(JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!).ToJsonString(),
                 _ => null,
             };
             var isSignedOff = request.Method == HttpMethod.Delete && request.Headers.Authorization?.Parameter == "mbz_self_test";
@@ -293,7 +292,7 @@ internal static class SelfTest
 
         /// <summary>One record at the first question, nothing after it.</summary>
         private static ChangesDto Changes(bool isFirst) => new("cursor", HasMore: false, Full: isFirst, isFirst
-            ? [new ChangeEntryDto("contacts", RecordType, SampleCompany.Id, 1, false, DateTimeOffset.UnixEpoch, JsonElement.Parse(WithRevision(JsonNode.Parse($$"""{"id":"{{SampleCompany.Id}}","name":"{{SampleCompany.Name}}"}""")!).ToJsonString()))]
+            ? [new ChangeEntryDto("contacts", ContactService.Type, SampleCompany.Id, 1, false, DateTimeOffset.UnixEpoch, JsonElement.Parse(WithRevision(JsonNode.Parse($$"""{"id":"{{SampleCompany.Id}}","name":"{{SampleCompany.Name}}"}""")!).ToJsonString()))]
             : []);
 
         private static JsonNode WithRevision(JsonNode record)

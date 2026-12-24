@@ -113,6 +113,7 @@ public partial class App : Application
         ApplyTheme(SettingsService.Get().Theme);
         SettingsService.Changed += (_, settings) => Ui.Post(() => ApplyTheme(settings.Theme));
 
+        ModulePages.Register();
         _mainWindow = new MainWindow();
         _mainWindow.ExitRequested += (_, _) => Dispatcher.UIThread.Post(ExitApplication);
         _trayIcon = new TrayIcon(this);

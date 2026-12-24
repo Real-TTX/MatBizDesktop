@@ -1,0 +1,160 @@
+using Avalonia.Controls;
+using MatBiz.Core.Business;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
+using MatBiz.Dialogs;
+using MatDesktop;
+
+namespace MatBiz.Pages;
+
+/// <summary>
+/// The form of a record of the cache (<see cref="FormPage"/> is its frame): it fills itself, stays open after saving with the answer of the server, shows what changed there while nothing is typed,
+/// and after a conflict the newer state when the person asks for it. A form calls <see cref="Load"/> at the end of its constructor.
+/// </summary>
+/// <typeparam name="T">The DTO of the record.</typeparam>
+internal abstract class RecordForm<T> : FormPage
+    where T : class
+{
+    private readonly Panel _body = new();
+    private MatEmptyState? _missing;
+    private Guid? _id;
+
+    protected RecordForm(string writeRight, string deleteRight)
+        : base(writeRight, deleteRight)
+    {
+    }
+
+    /// <summary>A record was saved: a list chooses it when the person comes back.</summary>
+    public Action<Guid>? Saved { get; set; }
+
+    /// <summary>The record as the server had it when the form was filled; null: a new one, or one that is not here.</summary>
+    protected T? Record { get; private set; }
+
+    protected override bool IsThere => Record is not null;
+
+    /// <summary>The record is a new one that nobody saved yet.</summary>
+    protected bool IsNew => _id is null;
+
+    /// <summary>What the form says when the record is not in the cache ("Dieser Kontakt ist nicht hier").</summary>
+    protected abstract string MissingText { get; }
+
+    protected abstract (Guid Id, long Revision) StateOf(T record);
+
+    protected abstract T? Find(Guid id);
+
+    /// <summary>Title and inputs from the record; null: from an empty one.</summary>
+    protected abstract void Fill(T? record);
+
+    /// <summary>Reads the inputs and sends them. <paramref name="id"/> null makes a new record.</summary>
+    protected abstract Task<T> SendAsync(Guid? id, long revision);
+
+    protected abstract (string Title, string Message) QuestionBeforeDeleting(T record);
+
+    /// <summary>Deletes it. Null: it is gone; a record: the server kept it, and <paramref name="said"/> tells the person why.</summary>
+    protected abstract Task<T?> DeleteAsync(T record, WriteAttempt attempt, Action<string> said);
+
+    /// <summary>Shows the record of <paramref name="id"/>, or an empty form.</summary>
+    protected void Load(Guid? id, Control content)
+    {
+        _id = id;
+        _body.Children.Add(content);
+        Show(_body);
+        Take(id is { } known ? Find(known) : null);
+    }
+
+    protected sealed override async Task SaveAsync()
+    {
+        var state = Record is { } record ? StateOf(record) : default;
+        Record = await SendAsync(_id, state.Revision);
+        _id = StateOf(Record).Id;
+    }
+
+    protected sealed override void OnSaved(bool isUntouched)
+    {
+        if (isUntouched)
+        {
+            Take(Record);
+        }
+
+        Page.Message.Show(CoreLanguage.T("Gespeichert.", "Saved."), MatInfoSeverity.Success);
+        Saved?.Invoke(_id!.Value);
+    }
+
+    protected sealed override Task ReloadAsync(ConflictException conflict)
+    {
+        if ((conflict.Current as T ?? (_id is { } id ? Find(id) : null)) is { } now)
+        {
+            Fields.Clear();
+            Take(now);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    protected sealed override void OnRecordsChanged()
+    {
+        if (_id is not { } id || HasUnsavedInput)
+        {
+            return;
+        }
+
+        var now = Find(id);
+        if (now is null != Record is null || (now is not null && StateOf(now).Revision > StateOf(Record!).Revision))
+        {
+            Take(now);
+        }
+    }
+
+    protected override void OnLookupsChanged() => Take(Record);
+
+    protected sealed override async Task<bool> DeleteAsync()
+    {
+        if (Record is not { } record)
+        {
+            return false;
+        }
+
+        var (title, message) = QuestionBeforeDeleting(record);
+        if (!await ConfirmDialog.AskAsync(Ui.WindowOf(this), title, message, CoreLanguage.T("Löschen", "Delete"), isDestructive: true))
+        {
+            return false;
+        }
+
+        T? kept = null;
+        var why = "";
+        if (!await PageActions.RunAsync(Page, async () => kept = await DeleteAsync(record, new WriteAttempt(), said => why = said), button: DeleteButton, conflict: Conflict, reload: ReloadAsync))
+        {
+            return false;
+        }
+
+        if (kept is null)
+        {
+            return true;
+        }
+
+        Take(kept);
+        Page.Message.Show(why, MatInfoSeverity.Info);
+        return false;
+    }
+
+    private void Take(T? record)
+    {
+        Record = record;
+        var isMissing = record is null && _id is not null;
+        if (isMissing && _missing is null)
+        {
+            _missing = new MatEmptyState("search", MissingText, CoreLanguage.T("Gelöscht, oder noch nicht auf diesem Computer.", "Deleted, or not on this computer yet."));
+            _body.Children.Add(_missing);
+        }
+
+        _body.Children[0].IsVisible = SaveButton.IsVisible = !isMissing;
+        if (_missing is not null)
+        {
+            _missing.IsVisible = isMissing;
+        }
+
+        Fill(record);
+        MarkClean();
+        Refresh();
+    }
+}

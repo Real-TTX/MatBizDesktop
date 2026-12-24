@@ -48,7 +48,7 @@ internal static class Snapshot
         .. new[]
         {
             "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
-            "main-start", "connection-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
+            "main-start", "connection-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
         }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
     ];
 
@@ -247,6 +247,19 @@ internal static class Snapshot
         search.Field.Text = "xylophon";
         Shot("search-nothing");
         search.Field.Text = "";
+
+        // the pages of the modules
+        window.Show(ContactPages.Key);
+        ((ContactsPage)window.CurrentPage!).List.ChosenKey = SampleCompany.IdOf(SampleCompany.Hafenblick);
+        Shot("contacts");
+        window.OpenRecord(ContactService.Type, SampleCompany.IdOf(SampleCompany.Hafenblick));
+        Shot("contact-form");
+        window.Show(ItemPages.Key);
+        ((ItemsPage)window.CurrentPage!).List.ChosenKey = SampleCompany.IdOf(SampleCompany.Turntable);
+        Shot("items");
+        window.OpenRecord(ItemService.Type, SampleCompany.IdOf(SampleCompany.Turntable));
+        ((ItemForm)window.CurrentPage!).Tabs.SelectedIndex = 1; // the prices say more than the names
+        Shot("item-form");
         window.ShowToday();
 
         // a small company, and a server without "Heute"
@@ -313,8 +326,13 @@ internal static class Snapshot
         AutostartService.UseInMemoryEntry(false);
         DeviceKeys.UseStoreForTests(MatDesktop.MatTokenStore.InMemory());
         AccessPolicy.UsePolicyReaderForTests(_ => false);
+        CacheKinds.Reset();
+        ModulePages.RegisterKinds();
+        ModulePages.Register();
         return new Restore(() =>
         {
+            PageRegistry.Reset();
+            CacheKinds.Reset();
             AccessPolicy.UsePolicyReaderForTests(null);
             DeviceKeys.UseStoreForTests(null);
             AutostartService.UseInMemoryEntry(null);

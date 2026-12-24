@@ -1,0 +1,296 @@
+using Avalonia.Controls;
+using MatBiz.Controls;
+using MatBiz.Core.Business;
+using MatBiz.Core.Models;
+using MatBiz.Dialogs;
+using MatDesktop;
+
+namespace MatBiz.Pages;
+
+/// <summary>A page that holds what a person typed and nobody saved: the window asks before it leaves it, and never closes it by itself.</summary>
+internal interface IKeepsInput
+{
+    /// <summary>Something is typed that is saved nowhere.</summary>
+    bool HasUnsavedInput { get; }
+}
+
+/// <summary>
+/// The frame of every form that saves something at the server: "Speichern", "Zurück", "Im Browser öffnen" and, away from them, "Löschen"; the error at its field, the bar for a record somebody else
+/// changed, the sentence that says why nothing can be saved. It belongs to the company that was open when it was made. What a person typed stays until they save it or say that it may go, also when
+/// the company changes or the connection is lost meanwhile.
+/// <para>A form registers its fields with <see cref="Fields"/> and its inputs with <see cref="Input{T}"/>, calls <see cref="Show"/> once in its constructor and <see cref="MarkClean"/> whenever it
+/// was filled. The form of a record of the cache is a <see cref="RecordForm{T}"/>; this one alone is the frame for a part of a record (an address, a price).</para>
+/// </summary>
+internal abstract class FormPage : UserControl, IKeepsInput
+{
+    private readonly string _writeRight;
+    private readonly string? _deleteRight;
+    private readonly (Guid? Connection, Guid? Company) _home = Here;
+    private readonly string _company = Session.Company?.Name ?? "";
+    private readonly List<Func<string?>> _inputs = [];
+    private readonly OfflineNote _note;
+    private string _clean = "";
+    private bool _isBusy;
+    private bool _isQueued;
+
+    /// <param name="writeRight">The right "Speichern" needs.</param>
+    /// <param name="deleteRight">The right "Löschen" needs; null: the form deletes nothing.</param>
+    protected FormPage(string writeRight, string? deleteRight = null)
+    {
+        (_writeRight, _deleteRight) = (writeRight, deleteRight);
+        _note = new OfflineNote(writeRight, () => IsForeign ? ForeignText : ReasonNotToSave);
+        SaveButton.Click += async (_, _) => await RunSaveAsync();
+        BackButton.Click += (_, _) => Ui.MainOf(this)?.GoBack();
+        DeleteButton.Click += async (_, _) => await RunDeleteAsync();
+        BrowserButton.Click += (_, _) =>
+        {
+            if (WebUrl is { } address)
+            {
+                Ui.OpenExternal(address);
+            }
+        };
+        Page.SetFooter(MatPage.FormActions(SaveButton, BackButton, deleteRight is null ? null : DeleteButton, BrowserButton));
+        Ui.WhileShown(this, Subscribe, Unsubscribe, Refresh);
+    }
+
+    public bool HasUnsavedInput => Signature() != _clean;
+
+    /// <summary>Something of the page is still on its way (the pictures and the tests wait for it).</summary>
+    internal virtual bool IsLoading => _isBusy;
+
+    internal MatPage Page { get; } = new("");
+
+    internal MatFormFields Fields { get; } = new();
+
+    internal ConflictBar Conflict { get; } = new();
+
+    internal Button SaveButton { get; } = Ui.Button("save", T("Speichern", "Save"), "MatButton.Primary");
+
+    internal Button BackButton { get; } = Ui.Button("back", T("Zurück", "Back"));
+
+    internal Button BrowserButton { get; } = Ui.Button("external", T("Im Browser öffnen", "Open in the browser"));
+
+    internal Button DeleteButton { get; } = Ui.Button("trash", T("Löschen", "Delete"), "MatButton.Danger");
+
+    /// <summary>Why nothing can be saved; null: it can (tests).</summary>
+    internal string? Note => _note.Text;
+
+    /// <summary>The one thing this form does, however often it is sent.</summary>
+    protected WriteAttempt Attempt { get; } = new();
+
+    /// <summary>The record is there: only then it has a page in the browser and can be deleted.</summary>
+    protected abstract bool IsThere { get; }
+
+    /// <summary>The page of the server that shows the same; null: it has none.</summary>
+    protected virtual string? WebUrl => null;
+
+    /// <summary>A reason of the record itself not to save it (it is locked); null: there is none.</summary>
+    protected virtual string? ReasonNotToSave => null;
+
+    /// <summary>The open company is the one this form was made in.</summary>
+    protected bool IsAtHome => !IsForeign;
+
+    private static (Guid? Connection, Guid? Company) Here => (Session.ConnectionId, Session.Company?.Id);
+
+    private bool IsForeign => Here != _home;
+
+    private string ForeignText => Session.Company is null
+        ? T("Ohne Verbindung zum Server lässt sich nichts speichern, deine Eingaben bleiben hier stehen.", "Nothing can be saved without a connection to the server, your input stays here.")
+        : F("Das gehört zu {0}, wechsle zum Speichern dorthin.", "This belongs to {0}, switch there to save it.", _company);
+
+    /// <summary>Asks whether what was typed may go.</summary>
+    internal static Task<bool> AskToDiscardAsync(Window? owner) => ConfirmDialog.AskAsync(owner, T("Änderungen verwerfen?", "Discard changes?"),
+        T("Was du eingegeben hast, ist noch nicht gespeichert.", "What you entered has not been saved yet."), T("Verwerfen", "Discard"), isDestructive: true);
+
+    /// <summary>The record can be changed now: also the lists inside the form ask this.</summary>
+    protected bool CanChange => IsAtHome && ReasonNotToSave is null && WriteAccess.Has(_writeRight);
+
+    /// <summary>Puts the content of the form below the bars.</summary>
+    protected void Show(Control content)
+    {
+        SaveButton.IsDefault = true;
+        Page.Body = new DockPanel { Children = { Ui.Docked(Conflict, Dock.Top), Ui.Docked(_note, Dock.Top), content } };
+        Content = Page;
+    }
+
+    /// <summary>The fields below each other: the content of a form without tabs, or of one tab.</summary>
+    protected static ScrollViewer Rows(params Control[] rows)
+    {
+        var stack = new StackPanel { Spacing = 4 };
+        stack.Children.AddRange(rows);
+        return MatPage.FormBody(stack);
+    }
+
+    /// <summary>Sends what is typed; the answer is kept for <see cref="OnSaved"/>. Whatever it throws is shown at its place.</summary>
+    protected abstract Task SaveAsync();
+
+    /// <summary>The server has it. <paramref name="isUntouched"/>: nothing was typed while it was on its way, so the form can be filled with the answer.</summary>
+    protected abstract void OnSaved(bool isUntouched);
+
+    /// <summary>"Neu laden": the form shows the record as it is now, the input goes.</summary>
+    protected virtual Task ReloadAsync(ConflictException conflict) => Task.CompletedTask;
+
+    /// <summary>Asks and deletes; true when the record is gone and the form can go too.</summary>
+    protected virtual Task<bool> DeleteAsync() => Task.FromResult(false);
+
+    /// <summary>Records changed. A form that holds no input shows them; one that does keeps what stands there, the server says at saving that it is an old state.</summary>
+    protected virtual void OnRecordsChanged()
+    {
+    }
+
+    /// <summary>Other value lists or fields came.</summary>
+    protected virtual void OnLookupsChanged()
+    {
+    }
+
+    /// <summary>An input whose content counts as typed: a text, a choice, a switch, a date.</summary>
+    protected T Input<T>(T control)
+        where T : Control
+    {
+        Func<string?> shown = (Control)control switch
+        {
+            TextBox box => () => box.Text,
+            ComboBox choice => () => ChoiceBox.KeyOf(choice),
+            Avalonia.Controls.Primitives.ToggleButton toggle => () => toggle.IsChecked == true ? "1" : "0",
+            CalendarDatePicker date => () => DateInput.ShownIn(date),
+            CustomFieldsPanel fields => () => fields.Signature,
+            _ => throw new ArgumentException($"A {control.GetType().Name} is no input this form can compare.", nameof(control)),
+        };
+        _inputs.Add(shown);
+        return control;
+    }
+
+    /// <summary>What stands in the inputs now is what is stored.</summary>
+    protected void MarkClean() => _clean = Signature();
+
+    /// <summary>The number in a text box; null for an empty one.</summary>
+    /// <exception cref="BusinessException">It is none.</exception>
+    protected static decimal? NumberIn(TextBox box, string field) => string.IsNullOrWhiteSpace(box.Text) ? null
+        : Formats.ReadNumber(box.Text) ?? throw new BusinessException(T("Das ist keine Zahl.", "This is not a number."), field);
+
+    /// <summary>The text of a box; null for an empty one.</summary>
+    protected static string? TextIn(TextBox box) => string.IsNullOrWhiteSpace(box.Text) ? null : box.Text.Trim();
+
+    /// <summary>Switches the buttons to what is possible now.</summary>
+    protected virtual void Refresh()
+    {
+        SaveButton.IsEnabled = !_isBusy && CanChange;
+        BrowserButton.IsVisible = IsThere && WebUrl is not null;
+        BrowserButton.IsEnabled = IsAtHome;
+        DeleteButton.IsVisible = IsThere;
+        DeleteButton.IsEnabled = !_isBusy && _deleteRight is { } right && IsAtHome && WriteAccess.Has(right);
+        ToolTip.SetShowOnDisabled(DeleteButton, true);
+        ToolTip.SetTip(DeleteButton, _deleteRight is { } needed && IsAtHome && !Session.Can(needed) ? WriteAccess.NoRight : null);
+        _note.Refresh();
+    }
+
+    private string Signature() => string.Join('\u001f', _inputs.Select(input => input() ?? ""));
+
+    private async Task RunSaveAsync()
+    {
+        if (_isBusy)
+        {
+            return;
+        }
+
+        _isBusy = true;
+        var sent = Signature();
+        var isSaved = false;
+        try
+        {
+            isSaved = await PageActions.RunAsync(Page, SaveAsync, fields: Fields, button: SaveButton, conflict: Conflict, reload: ReloadAsync);
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+
+        if (isSaved)
+        {
+            var isUntouched = Signature() == sent;
+            _clean = sent;
+            OnSaved(isUntouched);
+        }
+
+        FollowRecords(); // what came while it was on its way
+        Refresh();
+    }
+
+    private async Task RunDeleteAsync()
+    {
+        if (_isBusy)
+        {
+            return;
+        }
+
+        _isBusy = true;
+        var isGone = false;
+        try
+        {
+            isGone = await DeleteAsync();
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+
+        Refresh();
+        if (isGone)
+        {
+            MarkClean(); // there is nothing left to save it to
+            Ui.MainOf(this)?.GoBack();
+        }
+    }
+
+    private void Subscribe()
+    {
+        Session.Changed += OnStateChanged;
+        SyncService.StatusChanged += OnStateChanged;
+        Cache.Changed += OnCacheChanged;
+        Lookups.Changed += OnListsChanged;
+        FollowRecords(); // what changed while another page was open
+    }
+
+    private void Unsubscribe()
+    {
+        Session.Changed -= OnStateChanged;
+        SyncService.StatusChanged -= OnStateChanged;
+        Cache.Changed -= OnCacheChanged;
+        Lookups.Changed -= OnListsChanged;
+    }
+
+    private void OnStateChanged(object? sender, EventArgs e) => Ui.Post(Refresh);
+
+    /// <summary>Hundreds of changes while the cache is being filled become one look at it.</summary>
+    private void OnCacheChanged(object? sender, CacheChangedEventArgs e)
+    {
+        if (_isQueued)
+        {
+            return;
+        }
+
+        _isQueued = true;
+        Ui.Post(() =>
+        {
+            _isQueued = false;
+            FollowRecords();
+        });
+    }
+
+    private void FollowRecords()
+    {
+        if (IsAtHome && !_isBusy)
+        {
+            OnRecordsChanged();
+            Refresh();
+        }
+    }
+
+    private void OnListsChanged(object? sender, EventArgs e) => Ui.Post(() =>
+    {
+        if (IsAtHome && !_isBusy && !HasUnsavedInput)
+        {
+            OnLookupsChanged();
+        }
+    });
+}

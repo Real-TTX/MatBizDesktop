@@ -33,6 +33,7 @@ public partial class MainWindow : MatWindow
     private readonly List<Place> _history = [];
     private Place _place;
     private NavEntry? _left; // its page was open when the company changed; the menu of the new one has not said yet whether it is there
+    private bool _isAsked; // whether what was typed may go
     private bool _isEnterHeld;
     private object? _client; // the connection and company the pages belong to
     private string _drawnMenu = "";
@@ -130,7 +131,7 @@ public partial class MainWindow : MatWindow
     public string CurrentKey => _place.Key;
 
     /// <summary>The menu or the open page waits for the server (the pictures and the tests wait for them).</summary>
-    internal bool IsLoading => _menu.IsAsking || _place.Page is TodayPage { IsLoading: true } or SearchPage { IsLoading: true };
+    internal bool IsLoading => _menu.IsAsking || _place.Page is TodayPage { IsLoading: true } or SearchPage { IsLoading: true } or FormPage { IsLoading: true };
 
     /// <summary>The company in the middle of the title bar.</summary>
     public Controls.CompanySwitch CompanySwitch => Company;
@@ -188,13 +189,13 @@ public partial class MainWindow : MatWindow
         }
     }
 
-    /// <summary>Opens a page below an entry of the menu: the form or the view of one record. "Zurück" leads to the page before it.</summary>
+    /// <summary>Opens a page below an entry of the menu: the form or the view of one record. "Zurück" leads to the page before it, also to a form with input that nobody saved yet.</summary>
     public void Show(string key, Control page)
     {
         ArgumentNullException.ThrowIfNull(page);
         if (Model.Find(key) is { } entry)
         {
-            Go(new Place(key, page, entry));
+            GoTo(new Place(key, page, entry), isRemembered: true);
         }
     }
 
@@ -249,8 +250,10 @@ public partial class MainWindow : MatWindow
     /// <summary>The search with the keyboard in its field; nothing without a company, there is nothing to find then.</summary>
     public void ShowSearch() => Show(NavKeys.Search);
 
-    /// <summary>Back to the page before this one ("Heute" when there is none).</summary>
-    public void GoBack()
+    /// <summary>Back to the page before this one ("Heute" when there is none). A form with input that nobody saved asks first.</summary>
+    public void GoBack() => Leave(_ => ShowPlaceBefore());
+
+    private void ShowPlaceBefore()
     {
         _left = null;
         while (_history.Count > 0)
@@ -277,10 +280,6 @@ public partial class MainWindow : MatWindow
         }
 
         Go(new Place(entry.Key, PageOf(entry), entry));
-        if (_place.Page is SearchPage search)
-        {
-            Dispatcher.UIThread.Post(search.FocusField, DispatcherPriority.Loaded); // once it is laid out
-        }
     }
 
     /// <summary>The page of an entry; it is made when it is opened for the first time and kept from then on.</summary>
@@ -307,10 +306,60 @@ public partial class MainWindow : MatWindow
         }
     }
 
+    /// <summary>The page the person chose in the menu or by a key. A form whose input they let go is no place to come back to.</summary>
     private void Go(Place place)
     {
+        if (_place.Page != place.Page)
+        {
+            Leave(isDiscarded => GoTo(place, isRemembered: !isDiscarded));
+        }
+        else
+        {
+            GoTo(place, isRemembered: true);
+        }
+    }
+
+    /// <summary>Leaves the open page: at once, or when the person says that what they typed may go.</summary>
+    private async void Leave(Action<bool> go)
+    {
+        if (!HasInput(_place))
+        {
+            go(false);
+            return;
+        }
+
+        if (_isAsked)
+        {
+            return;
+        }
+
+        _isAsked = true;
+        var asked = _place;
+        try
+        {
+            if (!await FormPage.AskToDiscardAsync(this))
+            {
+                Sidebar.Select(Sidebar.Find(_place.Key)); // the menu goes back to the page that stays
+                return;
+            }
+        }
+        finally
+        {
+            _isAsked = false;
+        }
+
+        if (_place == asked)
+        {
+            go(true);
+        }
+    }
+
+    private static bool HasInput(Place place) => place.Page is IKeepsInput { HasUnsavedInput: true };
+
+    private void GoTo(Place place, bool isRemembered)
+    {
         _left = null; // the person chose where to go
-        if (_place.Page != place.Page && _place.Page is not ConnectionForm) // a sign-in that was left is no place to come back to
+        if (_place.Page != place.Page && isRemembered && _place.Page is not ConnectionForm) // a sign-in that was left is no place to come back to
         {
             _history.Add(_place);
             if (_history.Count > LongestHistory)
@@ -320,6 +369,10 @@ public partial class MainWindow : MatWindow
         }
 
         Display(place);
+        if (place.Page is SearchPage search)
+        {
+            Dispatcher.UIThread.Post(search.FocusField, DispatcherPriority.Loaded); // once it is laid out
+        }
     }
 
     private void Display(Place place)
@@ -361,11 +414,11 @@ public partial class MainWindow : MatWindow
     {
         if (!ReferenceEquals(_client, Session.Client))
         {
-            // the pages of the company before hold its records: every one is made anew
+            // the pages of the company before hold its records: every one is made anew. Only a form with input that nobody saved stays; it knows where it belongs
             _client = Session.Client;
             _pages.Clear();
-            _history.RemoveAll(place => place.Entry is not null && place.Page is not SearchPage);
-            if (_place is { Entry: { } open, Page: not SearchPage })
+            _history.RemoveAll(place => place.Entry is not null && place.Page is not SearchPage && !HasInput(place));
+            if (_place is { Entry: { } open, Page: not SearchPage } && !HasInput(_place))
             {
                 _left = open;
             }
@@ -430,7 +483,7 @@ public partial class MainWindow : MatWindow
         return entry with { Badge = () => count, BadgeTone = registered.Tone, BadgeName = count is { } number ? registered.BadgeName?.Invoke(number) : null };
     }
 
-    private bool IsThere(Place place) => place.Entry is null || Model.Find(place.Key) is { OpensInBrowser: false };
+    private bool IsThere(Place place) => place.Entry is null || HasInput(place) || Model.Find(place.Key) is { OpensInBrowser: false };
 
     /// <summary>
     /// The open page follows the menu. Another company: its own page of the same entry. An entry that is gone (its module is off, the person may not use it any more, the company is gone): "Heute", with
@@ -473,7 +526,12 @@ public partial class MainWindow : MatWindow
     {
         if (!TrayBehavior.MinimizeToTray)
         {
-            ExitRequested?.Invoke(this, EventArgs.Empty);
+            if (!HasInput(_place) && _history.FindLast(HasInput) is { } waiting)
+            {
+                Display(waiting); // the person sees what the question is about
+            }
+
+            Leave(_ => ExitRequested?.Invoke(this, EventArgs.Empty));
             return;
         }
 
