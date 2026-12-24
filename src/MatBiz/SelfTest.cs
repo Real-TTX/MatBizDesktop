@@ -182,7 +182,8 @@ internal static class SelfTest
 
         await Check("windows and bindings", async () =>
         {
-            ModulePages.Register(); // as the start of the program does
+            ModulePages.RegisterKinds(); // as the start of the program does
+            ModulePages.Register();
             var window = new MainWindow();
             window.ShowFromTray();
             await Settle(20);
