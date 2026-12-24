@@ -32,6 +32,8 @@ public partial class MainWindow : MatWindow
     private readonly Dictionary<string, Control> _pages = new(StringComparer.Ordinal); // of the modules, for the company that is open
     private readonly List<Place> _history = [];
     private Place _place;
+    private NavEntry? _left; // its page was open when the company changed; the menu of the new one has not said yet whether it is there
+    private bool _isEnterHeld;
     private object? _client; // the connection and company the pages belong to
     private string _drawnMenu = "";
 
@@ -66,7 +68,7 @@ public partial class MainWindow : MatWindow
             SettingsService.Remember(current => current with { IsSidebarCollapsed = folded });
         };
         _client = Session.Client;
-        BuildMenu(isKnown: false);
+        BuildMenu();
         Display(_place);
         _menu = new Controls.FreshAnswer(Sidebar, LoadMenuAsync);
 
@@ -85,6 +87,8 @@ public partial class MainWindow : MatWindow
         };
 
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
+        AddHandler(KeyUpEvent, (_, e) => _isEnterHeld &= e.Key != Key.Enter, RoutingStrategies.Tunnel, handledEventsToo: true);
+        Deactivated += (_, _) => _isEnterHeld = false; // it is released in another window
         // Esc last: an open list or menu closes first
         AddHandler(KeyDownEvent, OnKeyDownLast, RoutingStrategies.Bubble);
         UpdateCoordinator.Checked += OnUpdateChecked;
@@ -248,6 +252,7 @@ public partial class MainWindow : MatWindow
     /// <summary>Back to the page before this one ("Heute" when there is none).</summary>
     public void GoBack()
     {
+        _left = null;
         while (_history.Count > 0)
         {
             var place = _history[^1];
@@ -266,7 +271,7 @@ public partial class MainWindow : MatWindow
     {
         if (entry.OpensInBrowser)
         {
-            Sidebar.CurrentKey = _place.Key; // the page that is open stays the current one
+            Sidebar.Select(Sidebar.Find(_place.Key)); // the page that is open stays the current one, and the menu stays where it is
             Browse(ShellService.WebUrlOf(entry));
             return;
         }
@@ -304,6 +309,7 @@ public partial class MainWindow : MatWindow
 
     private void Go(Place place)
     {
+        _left = null; // the person chose where to go
         if (_place.Page != place.Page && _place.Page is not ConnectionForm) // a sign-in that was left is no place to come back to
         {
             _history.Add(_place);
@@ -342,7 +348,8 @@ public partial class MainWindow : MatWindow
         ct.ThrowIfCancellationRequested();
         if (answer.State is AnswerState.Here or AnswerState.Missing)
         {
-            BuildMenu(isKnown: true);
+            BuildMenu();
+            Follow(isKnown: true);
         }
     }
 
@@ -354,16 +361,14 @@ public partial class MainWindow : MatWindow
             _client = Session.Client;
             _pages.Clear();
             _history.RemoveAll(place => place.Entry is not null && place.Page is not SearchPage);
-            BuildMenu(isKnown: false);
-            if (_place is { Entry: not null, Page: not SearchPage })
+            if (_place is { Entry: { } open, Page: not SearchPage })
             {
-                Display(Model.Find(_place.Key) is { OpensInBrowser: false } entry ? new Place(entry.Key, PageOf(entry), entry) : new Place(NavKeys.Today, _today, null));
+                _left = open;
             }
         }
-        else
-        {
-            BuildMenu(isKnown: false);
-        }
+
+        BuildMenu();
+        Follow(isKnown: _left is not null && ShellService.LastMenu() is not null);
     });
 
     /// <summary>The counts of the client's own pages come from the cache.</summary>
@@ -371,9 +376,8 @@ public partial class MainWindow : MatWindow
 
     /// <summary>
     /// The menu of now: the server's, or the one of the modules. It is drawn again only when an entry is another one, else the counts change in their places.
-    /// <paramref name="isKnown"/>: the server has just answered; before that an entry may only be missing because it is not known yet.
     /// </summary>
-    private void BuildMenu(bool isKnown)
+    private void BuildMenu()
     {
         Model = NavModel.Build(Session.Me, ShellService.LastMenu(), PageRegistry.Has);
         var model = Controls.NavViews.Of(Counted(Model));
@@ -396,8 +400,6 @@ public partial class MainWindow : MatWindow
         {
             ShowCounts();
         }
-
-        LeaveWhenGone(isKnown);
     }
 
     private void ShowCounts()
@@ -426,22 +428,37 @@ public partial class MainWindow : MatWindow
 
     private bool IsThere(Place place) => place.Entry is null || Model.Find(place.Key) is { OpensInBrowser: false };
 
-    /// <summary>The page belongs to a module that is off for this company or that the person may not use any more, or to a company that is gone: "Heute", with a sentence that says why.</summary>
-    private void LeaveWhenGone(bool isKnown)
+    /// <summary>
+    /// The open page follows the menu. Another company: its own page of the same entry. An entry that is gone (its module is off, the person may not use it any more, the company is gone): "Heute", with
+    /// a sentence. <paramref name="isKnown"/>: the menu is an answer of the server; before that an entry may only be missing because it is not known yet, and "Heute" waits for it.
+    /// </summary>
+    private void Follow(bool isKnown)
     {
-        if (_place.Entry is not { } entry || IsThere(_place) || (!isKnown && Session.HasModule(entry.ModuleId)))
+        if ((_left ?? _place.Entry) is not { } entry || (_left is null && IsThere(_place)))
         {
             return;
         }
 
-        _pages.Remove(entry.Key);
-        _history.RemoveAll(place => !IsThere(place));
-        Display(new Place(NavKeys.Today, _today, null));
-        if (Session.Company is { } company)
+        if (_left is not null && Model.Find(entry.Key) is { OpensInBrowser: false } there)
         {
-            _today.Tell(Session.HasModule(entry.ModuleId)
-                ? F("Für „{0}“ fehlt dir in {1} das Recht.", "You are not allowed to use “{0}” in {1}.", entry.Label, company.Name)
-                : F("„{0}“ ist in {1} nicht eingeschaltet.", "“{0}” is not switched on in {1}.", entry.Label, company.Name));
+            _left = null;
+            Display(new Place(there.Key, PageOf(there), there));
+        }
+        else if (isKnown || !Session.HasModule(entry.ModuleId))
+        {
+            _left = null;
+            _pages.Remove(entry.Key);
+            _history.RemoveAll(place => !IsThere(place));
+            Display(new Place(NavKeys.Today, _today, null));
+            if (Session.Company is { } company)
+            {
+                // whether the module is off or a right is missing, only the server knows
+                _today.Tell(F("„{0}“ steht dir in {1} nicht zur Verfügung.", "“{0}” is not available to you in {1}.", entry.Label, company.Name));
+            }
+        }
+        else if (_left is not null)
+        {
+            Display(new Place(NavKeys.Today, _today, null));
         }
     }
 
@@ -475,6 +492,12 @@ public partial class MainWindow : MatWindow
 
     private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
     {
+        if (IsHeldEnter(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
         switch (Shortcuts.Of(e.Key, e.PhysicalKey, e.KeyModifiers, OperatingSystem.IsMacOS()))
         {
             case ShellCommand.Today:
@@ -497,6 +520,22 @@ public partial class MainWindow : MatWindow
         }
 
         e.Handled = true;
+    }
+
+    /// <summary>
+    /// Enter that is held down is one press: the keyboard repeats it, and a button clicks every time, also the one that has the focus by then (the next point of "Heute"). A text of several lines
+    /// takes them all.
+    /// </summary>
+    private bool IsHeldEnter(KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.None)
+        {
+            return false;
+        }
+
+        var isHeld = _isEnterHeld && e.Source is not TextBox { AcceptsReturn: true };
+        _isEnterHeld = true;
+        return isHeld;
     }
 
     private void OnKeyDownLast(object? sender, KeyEventArgs e)

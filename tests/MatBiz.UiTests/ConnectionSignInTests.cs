@@ -225,8 +225,10 @@ public sealed class ConnectionSignInTests : IDisposable
         await TestData.SettleAsync();
         var form = (ConnectionForm)window.CurrentPage!;
         _biz.RemoveDevice();
+        form.CheckButton.Focus(NavigationMethod.Tab);
         WindowTests.Click(form.CheckButton);
         await TestData.UntilAsync(() => form.Message.HasMessage && form.CheckButton.IsEnabled);
+        Assert.True(form.CheckButton.IsFocused); // it was off while it asked: the keyboard is back
         Assert.Equal(("Dieser Computer ist am Server nicht mehr angemeldet.", MatInfoSeverity.Warning), (form.Message.Text, form.Message.Severity));
         Assert.Contains("Nicht angemeldet", TextsOf(window));
         Assert.Equal(("Klangwerk HiFi GmbH", "Mat.Danger", false), (window.CompanySwitch.Text, window.CompanySwitch.DotColour, window.CompanySwitch.HasArrow));

@@ -6,7 +6,7 @@ namespace MatBiz.Pages;
 
 /// <summary>
 /// Runs what a person started on a page and says there how it ended: a <see cref="BusinessException"/> at its field or in the message line of the page, never in a crash or a notification. The
-/// button that started it waits meanwhile.
+/// button that started it waits meanwhile and has the keyboard again afterwards.
 /// </summary>
 internal static class PageActions
 {
@@ -14,6 +14,7 @@ internal static class PageActions
     {
         fields?.Clear();
         page.Message.Hide();
+        var focus = button?.FocusWithin();
         if (button is not null)
         {
             button.IsEnabled = false;
@@ -43,6 +44,7 @@ internal static class PageActions
             if (button is not null)
             {
                 button.IsEnabled = true;
+                Ui.GiveFocusBack(button, focus);
             }
         }
     }

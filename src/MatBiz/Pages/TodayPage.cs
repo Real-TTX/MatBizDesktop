@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -30,6 +31,7 @@ public sealed class TodayPage : UserControl
     private readonly HomeTiles _tiles;
     private readonly FreshAnswer _answer;
     private readonly List<Button> _doneButtons = [];
+    private readonly HashSet<Guid> _closing = []; // on their way to the server
     private readonly Dictionary<Guid, long> _closed = []; // closed here, by the revision they have since: an answer that was on its way still names them
     private readonly ContentControl _cards = new() { Margin = new Thickness(4, 4, 16, 8), VerticalAlignment = VerticalAlignment.Top, HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly Control _sheet;
@@ -39,6 +41,7 @@ public sealed class TodayPage : UserControl
     private HomePeriod? _wanted;
     private bool _isShowingPeriod;
     private string? _said; // the sentence about the connection, while the page shows one
+    private DateTimeOffset? _pressed; // the last press on an "Erledigt", or the moment its point left the list
 
     public TodayPage()
     {
@@ -91,8 +94,16 @@ public sealed class TodayPage : UserControl
         _ => T("Monat", "Month"),
     };
 
-    /// <summary>Says why the person is here again, until they go on.</summary>
-    internal void Tell(string message) => _page.Message.Show(message);
+    /// <summary>Says why the person is here again, until they go on or open another company.</summary>
+    internal void Tell(string message)
+    {
+        if (!ReferenceEquals(_company, Session.Client))
+        {
+            Show(); // it takes away what was said about the company before
+        }
+
+        _page.Message.Show(message);
+    }
 
     private void Subscribe()
     {
@@ -114,12 +125,17 @@ public sealed class TodayPage : UserControl
     /// <summary>It comes with every sync: only the buttons change, and the page while it speaks of the connection or waits for a server that turns out to be away.</summary>
     private void OnStatusChanged(object? sender, EventArgs e) => Ui.Post(() =>
     {
-        _doneButtons.ForEach(button => button.IsEnabled = SyncService.CanWrite);
+        ShowWhatCanBeClosed();
         if (_said is not null ? ConnectionService.Current is { } connection && SyncViews.Sentence(connection, SyncService.Status) != _said : _page.Body is null && IsAway)
         {
             Show();
         }
     });
+
+    /// <summary>"Erledigt" is off without the server, and for a point whose call is on its way.</summary>
+    private void ShowWhatCanBeClosed() => _doneButtons.ForEach(button => button.IsEnabled = CanBeClosed((Guid)button.Tag!));
+
+    private bool CanBeClosed(Guid todo) => SyncService.CanWrite && !_closing.Contains(todo);
 
     private static bool IsAway => SyncService.Status.State == SyncState.Offline;
 
@@ -167,6 +183,7 @@ public sealed class TodayPage : UserControl
         {
             (_company, _home, _hasAnswer, _wanted) = (Session.Client, null, false, null);
             _closed.Clear();
+            _page.Message.Hide(); // it spoke of the company before
         }
 
         ActionButton = null;
@@ -275,8 +292,8 @@ public sealed class TodayPage : UserControl
     {
         var rows = new StackPanel();
         rows.Children.AddRange(todos.Take(MostTodos).Select(TodoRow));
-        var open = (tile?.Todos?.Open ?? 0) - (home.Todos.Count - todos.Count);
-        return HomeTiles.Card(tile?.Title ?? T("Zu erledigen", "To do"), Math.Max(todos.Count, open), tile?.MoreText ?? T("Alle Aufgaben", "All tasks"), () => Ui.MainOf(this)?.OpenHref(tile?.Href ?? "/Todos"), rows);
+        int? open = tile?.Todos is { } all ? Math.Max(todos.Count, all.Open - (home.Todos.Count - todos.Count)) : null; // only the tile says how many there are
+        return HomeTiles.Card(tile?.Title ?? T("Zu erledigen", "To do"), open, tile?.MoreText ?? T("Alle Aufgaben", "All tasks"), () => Ui.MainOf(this)?.OpenHref(tile?.Href ?? "/Todos"), rows);
     }
 
     /// <summary>The server sends five; a longer answer does not make the page endless.</summary>
@@ -303,7 +320,7 @@ public sealed class TodayPage : UserControl
             row.Children.Add(Ui.Cell(action, 0, 2));
         }
 
-        var done = new Button { Content = new MatIcon { Icon = "check", Size = 18 }, Tag = todo.Id, IsEnabled = SyncService.CanWrite, Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }.Themed("MatButton.Icon");
+        var done = new Button { Content = new MatIcon { Icon = "check", Size = 18 }, Tag = todo.Id, IsEnabled = CanBeClosed(todo.Id), Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }.Themed("MatButton.Icon");
         ToolTip.SetTip(done, T("Erledigt", "Done"));
         AutomationProperties.SetName(done, F("Erledigt: {0}", "Done: {0}", todo.Title));
         var attempt = new WriteAttempt(); // one for the point: a second press after a lost answer is the same call
@@ -315,24 +332,67 @@ public sealed class TodayPage : UserControl
 
     private async Task CloseAsync(TodoDto todo, WriteAttempt attempt, Button button)
     {
-        var client = Session.Client;
-        var method = button.FocusWithin();
-        TodoDto? closed = null;
-        await PageActions.RunAsync(_page, async () => closed = await ShellService.CloseTodoAsync(todo.Id, attempt), button: button);
-        button.IsEnabled = SyncService.CanWrite;
-        if (closed is null || !ReferenceEquals(client, Session.Client))
+        if (IsSecondPress() || !_closing.Add(todo.Id))
         {
             return;
         }
 
+        var client = Session.Client;
+        var method = button.FocusWithin();
+        TodoDto? closed = null;
+        ShowWhatCanBeClosed();
+        try
+        {
+            await PageActions.RunAsync(_page, async () =>
+            {
+                try
+                {
+                    closed = await ShellService.CloseTodoAsync(todo.Id, attempt);
+                }
+                catch (BusinessException) when (!ReferenceEquals(client, Session.Client))
+                {
+                    // it speaks of a company that is not open any more
+                }
+            });
+        }
+        finally
+        {
+            _closing.Remove(todo.Id);
+            ShowWhatCanBeClosed();
+        }
+
+        if (!ReferenceEquals(client, Session.Client))
+        {
+            return;
+        }
+
+        if (closed is null)
+        {
+            Ui.GiveFocusBack(_doneButtons.Find(shown => todo.Id.Equals(shown.Tag)), method); // the one of this point, also when the list was drawn anew meanwhile
+            return;
+        }
+
         _closed[todo.Id] = Math.Max(closed.Revision, todo.Revision);
+        _pressed = AppClock.UtcNow;
         Show();
         _answer.Ask(); // the next point moves up
         if (method is { } how)
         {
             // the button that had the focus is gone with its row: the keyboard goes on with the first point
-            Dispatcher.UIThread.Post(() => _doneButtons.FirstOrDefault()?.Focus(how), DispatcherPriority.Loaded);
+            Dispatcher.UIThread.Post(() => Ui.GiveFocusBack(_doneButtons.FirstOrDefault(), how), DispatcherPriority.Loaded);
         }
+    }
+
+    /// <summary>
+    /// The second press of a double click, or one more for a point that has just left the list: the next point stands in its place by then, and nobody chose that one. What comes within the time of a
+    /// double click does nothing.
+    /// </summary>
+    private bool IsSecondPress()
+    {
+        var limit = TopLevel.GetTopLevel(this)?.PlatformSettings?.GetDoubleTapTime(PointerType.Mouse) ?? TimeSpan.FromMilliseconds(500);
+        var isSecond = _pressed is { } at && (AppClock.UtcNow - at).Duration() < limit;
+        _pressed = AppClock.UtcNow;
+        return isSecond;
     }
 
     /// <summary>The ways to the pages while the server has nothing to say: the ones of this program, and while it has none those in the browser.</summary>

@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.VisualTree;
 using MatBiz.Contracts.Client;
 using MatBiz.Controls;
@@ -111,6 +112,36 @@ public sealed class SyncStateTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task The_narrow_menu_says_how_long_ago_it_was()
+    {
+        var now = new DateTimeOffset(new DateTime(2026, 12, 14, 9, 47, 0, DateTimeKind.Local));
+        AppClock.Pin(now);
+        SyncService.Start();
+        await SignInAsync();
+        var window = await TestData.WindowAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        await TestData.UntilAsync(() => window.SyncState.Text.EndsWith("\nAbgeglichen gerade eben", StringComparison.Ordinal));
+        foreach (var (width, seconds, text) in new[] { (860, 12, "Vor 12 Sekunden"), (860, 2700, "Vor 45 Minuten"), (860, 1, "Gerade eben"), (1320, 12, "Abgeglichen vor 12 Sekunden") })
+        {
+            AppClock.Pin(now.AddSeconds(seconds));
+            window.Width = width;
+            await TestData.SettleAsync();
+            window.SyncState.Refresh();
+            await TestData.SettleAsync();
+            var shown = window.SyncState.GetVisualDescendants().OfType<TextBlock>().Last(block => block.IsEffectivelyVisible);
+            Assert.Equal(text, shown.Text);
+            Assert.False(shown.TextLayout.TextLines[0].HasCollapsed, $"{text} is cut off at {shown.Bounds.Width}");
+
+            // all of it stands in the tooltip and is read out
+            Assert.StartsWith("Verbunden mit biz.example.com\nAbgeglichen ", window.SyncState.Text, StringComparison.Ordinal);
+            Assert.Contains(window.SyncState.GetVisualDescendants().OfType<Control>(), control => ToolTip.GetTip(control) as string == window.SyncState.Text);
+            TestData.Keep(window, $"sync-{width}-{seconds}");
+        }
+
+        Close(window);
+    }
+
+    [AvaloniaFact]
     public async Task The_settings_rebuild_the_cache()
     {
         FakeNotes.Register();
@@ -126,11 +157,13 @@ public sealed class SyncStateTests : IDisposable
         Assert.True(await SyncService.SyncNowAsync());
         await TestData.UntilAsync(() => page.RebuildCacheButton.IsEffectivelyEnabled && page.CacheRow.Description?.EndsWith("KB", StringComparison.Ordinal) == true);
         var held = _biz.HoldCall("GET changes");
+        page.RebuildCacheButton.Focus(NavigationMethod.Tab);
         WindowTests.Click(page.RebuildCacheButton);
         await TestData.UntilAsync(() => page.CacheSpinner.IsVisible && !page.RebuildCacheButton.IsEnabled);
         Assert.Equal([note], Cache.All<NoteDto>()); // readable until the answer is here
         held.SetResult();
         await TestData.UntilAsync(() => page.PageMessage.Text == "Der Cache ist neu aufgebaut." && page.RebuildCacheButton.IsEnabled);
+        Assert.True(page.RebuildCacheButton.IsFocused); // the keyboard goes on where it was
         Assert.Equal("", _biz.CallsOf("GET changes")[^1].Query);
         Assert.False(page.CacheSpinner.IsVisible);
 

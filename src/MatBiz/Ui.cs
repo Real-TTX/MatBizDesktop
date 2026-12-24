@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -47,7 +48,19 @@ internal static class Ui
     public static MainWindow? MainOf(Control control) => TopLevel.GetTopLevel(control) as MainWindow;
 
     /// <summary>Ctrl on Windows, Cmd on macOS: the modifier of the app's own shortcuts.</summary>
-    public static KeyModifiersName CommandKey => OperatingSystem.IsMacOS() ? new("⌘", Avalonia.Input.KeyModifiers.Meta) : new(T("Strg", "Ctrl"), Avalonia.Input.KeyModifiers.Control);
+    public static KeyModifiersName CommandKey => OperatingSystem.IsMacOS() ? new("⌘", KeyModifiers.Meta) : new(T("Strg", "Ctrl"), KeyModifiers.Control);
+
+    /// <summary>
+    /// Gives the keyboard back to a button that was switched off while it worked: such a one loses it, and Tab would start at the top of the window. Nothing happens when the person is somewhere
+    /// else by now. <paramref name="how"/> is what <c>FocusWithin</c> said before; null: the button did not have it.
+    /// </summary>
+    public static void GiveFocusBack(Button? button, NavigationMethod? how)
+    {
+        if (how is { } method && button is not null && TopLevel.GetTopLevel(button) is { } window && window.FocusManager?.GetFocusedElement() is null or TopLevel)
+        {
+            button.Focus(method);
+        }
+    }
 
     /// <summary>Tests see what would be opened instead of starting the browser.</summary>
     internal static Action<string>? OpenExternalForTests { get; set; }
@@ -187,4 +200,4 @@ internal static class Ui
 }
 
 /// <summary>The name and the modifier of the command key of the platform.</summary>
-internal sealed record KeyModifiersName(string Name, Avalonia.Input.KeyModifiers Modifier);
+internal sealed record KeyModifiersName(string Name, KeyModifiers Modifier);

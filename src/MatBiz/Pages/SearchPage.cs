@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using MatBiz.Contracts.Records;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
@@ -15,8 +16,8 @@ using MatDesktop;
 namespace MatBiz.Pages;
 
 /// <summary>
-/// "Suche": one field, and below it the records with these words by kind. Enter opens the first, the arrow keys go to the others. It finds records, no commands. Without the server it looks into
-/// the cache.
+/// "Suche": one field, and below it the records with these words by kind. Enter opens the first, the arrow keys go to the others. It finds records, no commands. Without an answer of the server it
+/// shows what this computer knows and says so; Enter and the server that is back ask again.
 /// </summary>
 public sealed class SearchPage : UserControl
 {
@@ -29,6 +30,8 @@ public sealed class SearchPage : UserControl
     private CancellationTokenSource? _asked;
     private Task _search = Task.CompletedTask;
     private SearchResultDto _result = SearchResultDto.Empty;
+    private AnswerState _state; // whose result it is: Here – the server's, else what this computer knows
+    private bool _wasThere;
     private object? _client;
 
     public SearchPage()
@@ -41,7 +44,7 @@ public sealed class SearchPage : UserControl
 
         // the field is as wide as its page up to a maximum, and stands at the left
         _page.SetToolbar(new Grid { ColumnDefinitions = { new ColumnDefinition { MaxWidth = _field.MaxWidth }, new ColumnDefinition(GridLength.Auto) }, Children = { _field } });
-        Ui.WhileShown(this, () => Session.Changed += OnSessionChanged, Leave, OnShown);
+        Ui.WhileShown(this, Subscribe, Leave, OnShown);
         Show();
     }
 
@@ -64,17 +67,40 @@ public sealed class SearchPage : UserControl
 
     private string Words => (_field.Text ?? "").Trim();
 
+    private void Subscribe()
+    {
+        Session.Changed += OnSessionChanged;
+        SyncService.StatusChanged += OnStatusChanged;
+        _wasThere = SyncService.CanWrite;
+    }
+
     private void OnShown()
     {
         if (!ReferenceEquals(_client, Session.Client) || Words != _result.Text)
         {
             OnSessionChanged();
         }
+        else if (_state == AnswerState.NotReached)
+        {
+            Ask(isTyping: false);
+        }
     }
+
+    /// <summary>It comes with every sync: only the server that is back is news. It is asked what it had no answer to.</summary>
+    private void OnStatusChanged(object? sender, EventArgs e) => Ui.Post(() =>
+    {
+        var isBack = SyncService.CanWrite && !_wasThere;
+        _wasThere = SyncService.CanWrite;
+        if (isBack && _state == AnswerState.NotReached && Ui.MainOf(this) is not null)
+        {
+            Ask(isTyping: false);
+        }
+    });
 
     private void Leave()
     {
         Session.Changed -= OnSessionChanged;
+        SyncService.StatusChanged -= OnStatusChanged;
         _asked?.Cancel();
     }
 
@@ -89,7 +115,7 @@ public sealed class SearchPage : UserControl
         }
 
         _client = Session.Client;
-        _result = SearchResultDto.Empty;
+        (_result, _state) = (SearchResultDto.Empty, AnswerState.Here);
         Show();
         Ask(isTyping: false);
     }
@@ -107,7 +133,7 @@ public sealed class SearchPage : UserControl
         {
             if (words.Length < ShellService.ShortestSearch)
             {
-                _result = new SearchResultDto(words, []);
+                (_result, _state) = (new SearchResultDto(words, []), AnswerState.Here);
                 Show();
                 return;
             }
@@ -121,7 +147,7 @@ public sealed class SearchPage : UserControl
             ct.ThrowIfCancellationRequested();
             if (answer.Value is { } result)
             {
-                _result = result with { Text = words, Groups = [.. (result.Groups ?? []).Where(group => group.Items is { Count: > 0 })] };
+                (_result, _state) = (result with { Text = words, Groups = [.. (result.Groups ?? []).Where(group => group.Items is { Count: > 0 })] }, answer.State);
                 Show();
             }
         }
@@ -153,14 +179,19 @@ public sealed class SearchPage : UserControl
         }
     }
 
-    /// <summary>Enter: the first record with the words that stand there now, not with those of a moment ago.</summary>
+    /// <summary>Enter: the first record with the words that stand there now, not with those of a moment ago. A server that did not answer is asked once more before.</summary>
     private async Task OpenFirstAsync()
     {
         var words = Words;
-        if (_result.Text != words)
+        if (_result.Text != words || _state == AnswerState.NotReached)
         {
             Ask(isTyping: false);
-            await _search;
+            var search = _search;
+            await search;
+            if (search != _search)
+            {
+                return; // somebody asked anew meanwhile: that Enter opens, not this one
+            }
         }
 
         if (_result.Text == words && Words == words && _result.Groups.FirstOrDefault()?.Items[0] is { } first && Ui.MainOf(this) is { } window)
@@ -173,6 +204,8 @@ public sealed class SearchPage : UserControl
 
     private void Show()
     {
+        var focused = _rows.Find(row => row.IsFocused);
+        var (method, record) = (focused?.FocusWithin(), focused?.Tag);
         _rows.Clear();
         if (_result.Text.Length < ShellService.ShortestSearch)
         {
@@ -180,24 +213,60 @@ public sealed class SearchPage : UserControl
             return;
         }
 
+        var said = Sentence() is { } sentence ? Ui.Text(sentence, "MatText.Muted") : null;
+        if (said is not null)
+        {
+            (said.VerticalAlignment, said.TextWrapping) = (VerticalAlignment.Top, TextWrapping.Wrap);
+            AutomationProperties.SetLiveSetting(said, AutomationLiveSetting.Polite);
+        }
+
         if (_result.Groups.Count == 0)
         {
-            var nothing = Ui.Text(F("Zu „{0}“ gibt es keine Treffer.", "Nothing was found for “{0}”.", _result.Text), "MatText.Muted");
-            nothing.VerticalAlignment = VerticalAlignment.Top;
-            AutomationProperties.SetLiveSetting(nothing, AutomationLiveSetting.Polite);
-            _page.Body = nothing;
+            _page.Body = said;
+            if (method is { } back)
+            {
+                _field.Focus(back);
+            }
+
             return;
         }
 
         var groups = new StackPanel { Spacing = MatTokens.Size.Space4, Margin = new Thickness(4, 4, 16, 8) };
+        if (said is not null)
+        {
+            groups.Children.Add(said);
+        }
+
         foreach (var group in _result.Groups)
         {
             var rows = new StackPanel();
             rows.Children.AddRange(group.Items.Select(item => Row(group, item)));
-            groups.Children.Add(HomeTiles.Card(group.Title, group.Items.Count, null, null, rows));
+            groups.Children.Add(HomeTiles.Card(group.Title, group.Items.Count, null, null, rows, isMore: group.Items.Count >= ShellService.MostOfAKind));
         }
 
         _page.Body = new ScrollViewer { Content = groups, Margin = new Thickness(-4, -4, -16, 0), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        if (method is { } how)
+        {
+            // the server that is back brought other rows: the keyboard stays at its record, or goes to the field
+            Dispatcher.UIThread.Post(() => (_rows.Find(row => Equals(row.Tag, record)) ?? (InputElement)_field).Focus(how), DispatcherPriority.Loaded);
+        }
+    }
+
+    /// <summary>What is said about the result: that nothing was found only when somebody looked, and that the records are the ones of this computer. Null: the records speak for themselves.</summary>
+    private string? Sentence()
+    {
+        var isEmpty = _result.Groups.Count == 0;
+        return _state switch
+        {
+            AnswerState.Here => isEmpty ? F("Zu „{0}“ gibt es keine Treffer.", "Nothing was found for “{0}”.", _result.Text) : null,
+            AnswerState.Missing => isEmpty
+                ? T("Dieser Server hat keine Suche.", "This server has no search.")
+                : T("Dieser Server hat keine Suche, das sind die Treffer auf diesem Computer.", "This server has no search, these are the matches on this computer."),
+            _ when !isEmpty => T("Der Server antwortet nicht, das sind die Treffer auf diesem Computer.", "The server does not answer, these are the matches on this computer."),
+            _ when SyncService.Status.State == SyncState.Offline && Cache.CanSearch =>
+                F("Der Server antwortet nicht, und auf diesem Computer gibt es zu „{0}“ keine Treffer.", "The server does not answer, and nothing was found for “{0}” on this computer.", _result.Text),
+            _ => T("Der Server antwortet nicht, mit Enter fragst du ihn noch einmal.", "The server does not answer, press Enter to ask it again."),
+        };
     }
 
     private Control Row(SearchGroupDto group, RecordSummaryDto item)
@@ -225,6 +294,7 @@ public sealed class SearchPage : UserControl
             AutomationProperties.SetHelpText(button, NavViews.InBrowser);
         }
 
+        button.Tag = item.Record;
         button.KeyDown += OnRowKeyDown;
         _rows.Add(button);
         return row;

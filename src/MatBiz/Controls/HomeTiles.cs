@@ -36,8 +36,11 @@ internal sealed class HomeTiles(Action<string> open)
         _ => null,
     };
 
-    /// <summary>A card of the first page: its heading with a count, the link to all of it, and the content, whose rows reach from edge to edge.</summary>
-    public static Border Card(string title, int? count, string? moreText, Action? openAll, Control content)
+    /// <summary>
+    /// A card of the first page: its heading with a count (null: nobody knows it; <paramref name="isMore"/>: there may be more, "50+"), the link to all of it, and the content, whose rows reach from
+    /// edge to edge.
+    /// </summary>
+    public static Border Card(string title, int? count, string? moreText, Action? openAll, Control content, bool isMore = false)
     {
         var heading = Ui.Text(title, "MatText.SectionTitle");
         heading.TextWrapping = TextWrapping.NoWrap;
@@ -46,7 +49,7 @@ internal sealed class HomeTiles(Action<string> open)
         var head = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"), Margin = new Thickness(18, 14, 18, 10), Children = { Ui.Cell(heading, 0, 0) } };
         if (count > 0)
         {
-            var badge = new Border { Child = new TextBlock { Text = MatText.Number(count.Value), HorizontalAlignment = HorizontalAlignment.Center }, Margin = new Thickness(8, 0, 0, 0) }.Themed("MatBadge.Count");
+            var badge = new Border { Child = new TextBlock { Text = MatText.Number(count.Value) + (isMore ? "+" : ""), HorizontalAlignment = HorizontalAlignment.Center }, Margin = new Thickness(8, 0, 0, 0) }.Themed("MatBadge.Count");
             head.Children.Add(Ui.Cell(badge, 0, 1));
         }
 

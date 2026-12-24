@@ -24,6 +24,7 @@ public sealed class ShellTests : IDisposable
     private const string Server = "https://biz.example.com";
     private const string Customers = "contacts.Menu.Customers";
     private const string Stock = "stock.Menu.Stock";
+    private const string Orders = "sales.Menu.Orders";
 
     private readonly TestData _data = new();
     private readonly FakeMatBiz _biz = new() { MoreModules = [] };
@@ -73,7 +74,7 @@ public sealed class ShellTests : IDisposable
         await TestData.UntilAsync(() => window.CurrentPage is TodayPage && !window.IsLoading);
         Assert.Equal(["Heute", "Aufgaben", "Suche", "Kunden", "Angebote", "Aufträge", "Artikel", "Verbindungen", "Einstellungen"], Labels(window));
         Assert.Equal("Heute", window.Menu.Current?.Label);
-        Assert.Equal("„Lager“ ist in Alpenklang Handels GmbH nicht eingeschaltet.", Today(window).Message.Text);
+        Assert.Equal("„Lager“ steht dir in Alpenklang Handels GmbH nicht zur Verfügung.", Today(window).Message.Text);
         TestData.Keep(window, "shell-page-gone");
         window.GoBack();
         await TestData.SettleAsync();
@@ -95,8 +96,85 @@ public sealed class ShellTests : IDisposable
         _biz.Modules = ["items"];
         await Session.RefreshAsync();
         await TestData.UntilAsync(() => window.CurrentPage is TodayPage);
-        Assert.Equal("„Kunden“ ist in Klangwerk HiFi GmbH nicht eingeschaltet.", Today(window).Message.Text);
+        Assert.Equal("„Kunden“ steht dir in Klangwerk HiFi GmbH nicht zur Verfügung.", Today(window).Message.Text);
         await TestData.UntilAsync(() => Labels(window) is ["Heute", "Aufgaben", "Suche", "Artikel", "Verbindungen", "Einstellungen"]);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task A_page_whose_right_is_missing_in_the_other_company_says_so_and_one_only_its_menu_names_comes_back()
+    {
+        PageRegistry.Register(Orders, () => new TextBlock { Text = "Aufträge", Tag = Session.Company!.Name });
+        var window = await OpenAsync();
+        await ClickAsync(window, Orders);
+
+        // the module is on, whether the page is there only the menu of the other company says: "Heute" waits for it without a word, then the page is back
+        _biz.Rights = ["sales.quotes.read"];
+        var menu = _biz.HoldCall("GET menu");
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        await TestData.UntilAsync(() => window.CurrentPage is TodayPage);
+        await TestData.SettleAsync();
+        Assert.False(Today(window).Message.HasMessage);
+        menu.SetResult();
+        await TestData.UntilAsync(() => window.CurrentPage is TextBlock { Tag: "Alpenklang Handels GmbH" });
+        Assert.Equal((Orders, Orders), (window.CurrentKey, window.Menu.Current?.Key));
+
+        // the menu does not have it: a sentence says why the person is on "Heute"
+        _biz.Shell.Missing.Add("menu");
+        menu = _biz.HoldCall("GET menu");
+        ShellService.Reset(); // the first company's menu is not known any more, as on the first visit
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
+        await TestData.UntilAsync(() => _biz.CallsOf("GET menu")[^1].Company == SampleCompany.Id.ToString("D"));
+        menu.SetResult();
+        await TestData.UntilAsync(() => window.CurrentPage is TodayPage { Message.HasMessage: true });
+        Assert.Equal("„Aufträge“ steht dir in Klangwerk HiFi GmbH nicht zur Verfügung.", Today(window).Message.Text);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Who_goes_on_meanwhile_is_not_called_back_to_the_page_of_the_company_before()
+    {
+        PageRegistry.Register(Orders, () => new TextBlock { Text = "Aufträge" });
+        var window = await OpenAsync();
+        await ClickAsync(window, Orders);
+        _biz.Rights = ["sales.quotes.read"];
+        var menu = _biz.HoldCall("GET menu");
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        await TestData.UntilAsync(() => window.CurrentPage is TodayPage);
+        window.ShowSettings();
+        menu.SetResult();
+        await TestData.UntilAsync(() => !window.IsLoading && window.Model.Find(Orders) is not null);
+        Assert.IsType<SettingsPage>(window.CurrentPage);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_menu_stays_where_it_is_when_an_entry_opens_the_browser()
+    {
+        var window = await OpenAsync();
+        window.Height = 600;
+        await TestData.SettleAsync();
+        var entry = window.Menu.Find("reports.Menu.Reports") ?? window.Menu.Entries.Last(item => window.Model.Find(item.Key!)?.OpensInBrowser == true);
+        var groups = entry.GetVisualAncestors().OfType<ScrollViewer>().First();
+        Assert.True(groups.Extent.Height > groups.Viewport.Height, "the menu has to be longer than its room");
+        groups.Offset = new Vector(0, groups.Extent.Height - groups.Viewport.Height);
+        await TestData.SettleAsync();
+        var offset = groups.Offset.Y;
+        Assert.True(offset > 0);
+        await ClickAsync(window, entry.Key!);
+        await TestData.SettleAsync();
+        Assert.Single(_data.Opened);
+        Assert.Equal((offset, NavKeys.Today), (groups.Offset.Y, window.Menu.Current?.Key));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task With_one_company_the_browser_opens_the_page_itself()
+    {
+        _biz.Companies = [.. _biz.Companies.Where(company => company.Id == SampleCompany.Id)];
+        var window = await OpenAsync();
+        await ClickAsync(window, Stock);
+        Assert.Equal([$"{Server}/stock"], _data.Opened);
         WindowTests.Close(window);
     }
 
@@ -182,7 +260,7 @@ public sealed class ShellTests : IDisposable
         await ClickAsync(window, Customers);
         await ClickAsync(window, "invoicing.Menu.Invoices");
         await ClickAsync(window, "todos");
-        Assert.Equal([$"{Server}/invoicing/Invoices", $"{Server}/Todos"], _data.Opened);
+        Assert.Equal([InBrowser("/invoicing/Invoices"), InBrowser("/Todos")], _data.Opened);
         Assert.Equal(("Kunden", Customers), ((window.CurrentPage as TextBlock)?.Text, window.Menu.Current?.Key));
 
         // an address of the server: the page of this program when it has one
@@ -197,7 +275,7 @@ public sealed class ShellTests : IDisposable
         window.OpenHref($"/Open/invoicing.invoice/{id}");
         window.OpenHref("https://evil.example.com/");
         window.OpenHref("//evil.example.com/");
-        Assert.Equal([$"{Server}/Open/invoicing.invoice/{id}"], _data.Opened);
+        Assert.Equal([InBrowser($"/Open/invoicing.invoice/{id}")], _data.Opened);
 
         // back through the pages of this program, then "Heute"
         Press(window, Key.Escape);
@@ -237,7 +315,7 @@ public sealed class ShellTests : IDisposable
         var window = await OpenAsync();
         Assert.Equal(["Heute", "Suche", "Kunden", "Angebote", "Aufträge", "Rechnungen", "Artikel", "Lager", "Einkauf", "Vertriebskanäle", "Zahlungen", "Steuer", "Auswertungen", "Verbindungen", "Einstellungen"], Labels(window));
         await ClickAsync(window, "payments.Menu.Payments");
-        Assert.Equal([$"{Server}/payments/Payments"], _data.Opened);
+        Assert.Equal([InBrowser("/payments/Payments")], _data.Opened);
 
         // the module is on, but the person may not use it any more
         PageRegistry.Register(Stock, () => new TextBlock { Text = "Lager" });
@@ -248,7 +326,7 @@ public sealed class ShellTests : IDisposable
         _biz.Rights = ["items.read"];
         await Session.RefreshAsync();
         await TestData.UntilAsync(() => window.CurrentPage is TodayPage);
-        Assert.Equal("Für „Lager“ fehlt dir in Klangwerk HiFi GmbH das Recht.", Today(window).Message.Text);
+        Assert.Equal("„Lager“ steht dir in Klangwerk HiFi GmbH nicht zur Verfügung.", Today(window).Message.Text);
         Assert.DoesNotContain("Lager", Labels(window));
         WindowTests.Close(window);
     }
@@ -264,9 +342,10 @@ public sealed class ShellTests : IDisposable
         var texts = TextsOf(page);
         Assert.Superset(new HashSet<string>
         {
-            "Umsatz Dezember", "48.920,00 €", "+12,4 %", "zum Vormonat", "Offene Forderungen", "3 überfällig", "Umsatz netto", "41.109,24 €", "Zu erledigen", "RE-2026-0412 ist 9 Tage überfällig",
+            "Umsatz Dezember", "+12,4 %", "zum Vormonat", "Offene Forderungen", "3 überfällig", "Umsatz netto", "41.109,24 €", "Zu erledigen", "RE-2026-0412 ist 9 Tage überfällig",
             "Studio Nordlicht · 1.904,00 € · 1. Mahnung vorbereitet", "Mahnen", "Letzte Belege", "Hotel Hafenblick KG", "Versendet", "Unter Meldebestand", "2 / 10",
         }, new HashSet<string>(texts));
+        Assert.Equal(2, texts.Count(text => text == "41.109,24 €")); // December in the figure and in the chart: the same money
         Assert.Equal(5, page.Rows);
         Assert.True(page.PeriodSwitch.IsEffectivelyVisible);
         Assert.Equal(["Woche", "Monat", "Quartal", "Jahr"], page.PeriodSwitch.Items.OfType<ListBoxItem>().Select(item => (string)item.Content!));
@@ -284,7 +363,7 @@ public sealed class ShellTests : IDisposable
         WindowTests.Click(ButtonOf(page, "Mahnen: RE-2026-0412 ist 9 Tage überfällig"));
         WindowTests.Click(ButtonOf(page, "RE-2026-0431, Hotel Hafenblick KG, 3.867,50 €, Versendet"));
         WindowTests.Click(ButtonOf(page, "Zu erledigen: Alle Aufgaben"));
-        Assert.Equal([$"{Server}/invoicing/Invoices", $"{Server}/payments/Dunning", $"{Server}/Open/invoicing.invoice/0198c1a0-0000-7000-8000-000000000431", $"{Server}/Todos"], _data.Opened);
+        Assert.Equal([InBrowser("/invoicing/Invoices"), InBrowser("/payments/Dunning"), InBrowser("/Open/invoicing.invoice/0198c1a0-0000-7000-8000-000000000431"), InBrowser("/Todos")], _data.Opened);
         WindowTests.Close(window);
     }
 
@@ -302,7 +381,7 @@ public sealed class ShellTests : IDisposable
         // no page in this program yet: every way leads to the browser and says so; with a page only the own ones stand there
         Assert.Equal(11, page.GetVisualDescendants().OfType<Button>().Count(button => button.Tag is string));
         WindowTests.Click(ButtonOf(page, "Rechnungen"));
-        Assert.Equal([$"{Server}/invoicing/Invoices"], _data.Opened);
+        Assert.Equal([InBrowser("/invoicing/Invoices")], _data.Opened);
         WindowTests.Close(window);
 
         PageRegistry.Register(Customers, () => new TextBlock { Text = "Kunden" });
@@ -352,10 +431,175 @@ public sealed class ShellTests : IDisposable
 
         // a no of the server is told on the page, and the point stays
         (_biz.Trouble, _biz.TroubleOnly) = (HttpStatusCode.UnprocessableEntity, "POST todos");
-        WindowTests.Click(page.DoneButtons[0]);
+        LetTimePass();
+        page.DoneButtons[2].Focus(NavigationMethod.Tab);
+        WindowTests.Click(page.DoneButtons[2]);
         await TestData.UntilAsync(() => page.Message.HasMessage);
         Assert.Equal((MatInfoSeverity.Error, 4), (page.Message.Severity, page.Rows));
+        Assert.True(page.DoneButtons[2].IsFocused); // it was off while it asked: the keyboard is back at the same point
+
+        // the list is drawn anew while the server thinks: the focus goes to the button of the point; and it stays where the person went meanwhile
+        LetTimePass();
+        var refused = _biz.HoldCall($"POST todos/{page.DoneButtons[2].Tag}/close");
+        var pressed = page.DoneButtons[2];
+        WindowTests.Click(pressed);
+        page.PeriodSwitch.SelectedIndex = 3;
+        await TestData.UntilAsync(() => TextsOf(page).Contains("Umsatz 2026") && page.DoneButtons[2] != pressed);
+        refused.SetResult();
+        await TestData.UntilAsync(() => page.Message.HasMessage && page.DoneButtons[2].IsFocused);
+        LetTimePass();
+        refused = _biz.HoldCall($"POST todos/{page.DoneButtons[2].Tag}/close");
+        WindowTests.Click(page.DoneButtons[2]);
+        window.Menu.Entries[0].Focus(NavigationMethod.Tab);
+        refused.SetResult();
+        await TestData.UntilAsync(() => page.Message.HasMessage);
+        Assert.True(window.Menu.Entries[0].IsFocused);
         WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task A_second_press_never_closes_the_next_point()
+    {
+        SyncService.Start();
+        var window = await OpenAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        var page = Today(window);
+        await TestData.UntilAsync(() => page.Rows == 5 && page.DoneButtons[0].IsEnabled && !window.IsLoading);
+
+        // a double click: the server is fast, and the next point stands under the pointer when the second press comes
+        WindowTests.Click(page.DoneButtons[0]);
+        await TestData.UntilAsync(() => page.Rows == 4 && !window.IsLoading);
+        for (var press = 0; press < 3; press++)
+        {
+            AppClock.Pin(AppClock.UtcNow.AddMilliseconds(300));
+            WindowTests.Click(page.DoneButtons[0]);
+            await TestData.SettleAsync();
+        }
+
+        Assert.Equal((4, 1), (page.Rows, Closings()));
+
+        // a press of its own closes its point
+        LetTimePass();
+        page.DoneButtons[0].Focus(NavigationMethod.Tab);
+        Hold(page.DoneButtons[0], Key.Enter);
+        await TestData.UntilAsync(() => page.Rows == 3 && !window.IsLoading);
+        Assert.True(page.DoneButtons[0].IsFocused);
+
+        // Enter is still held: the keyboard repeats it at the next point, however long that takes
+        for (var repeat = 0; repeat < 3; repeat++)
+        {
+            LetTimePass();
+            Hold(page.DoneButtons[0], Key.Enter);
+            await TestData.SettleAsync();
+        }
+
+        Assert.Equal((3, 2), (page.Rows, Closings()));
+        Release(page.DoneButtons[0], Key.Enter);
+        Hold(page.DoneButtons[0], Key.Enter);
+        await TestData.UntilAsync(() => page.Rows == 2 && !window.IsLoading);
+        Assert.Equal(3, Closings());
+        WindowTests.Close(window);
+
+        int Closings() => _biz.Calls.Count(call => call.Name.StartsWith("POST todos/", StringComparison.Ordinal));
+    }
+
+    [AvaloniaFact]
+    public async Task A_point_on_its_way_stays_off_while_the_sync_goes_on()
+    {
+        SyncService.Start();
+        var window = await OpenAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        var page = Today(window);
+        await TestData.UntilAsync(() => page.Rows == 5 && page.DoneButtons[0].IsEnabled && !window.IsLoading);
+        var call = $"POST todos/{page.DoneButtons[0].Tag}/close";
+        _biz.HomeInstead = SampleCompany.Home(SampleCompany.Id, HomePeriod.Year);
+        var held = _biz.HoldCall(call);
+        WindowTests.Click(page.DoneButtons[0]);
+        await TestData.UntilAsync(() => _biz.CallsOf(call).Count == 1);
+        Assert.Equal([false, true, true, true, true], page.DoneButtons.Select(button => button.IsEnabled));
+
+        // a sync and a list that is drawn anew say nothing about the call; the list is the one the server made before
+        Assert.True(await SyncService.SyncNowAsync());
+        page.PeriodSwitch.SelectedIndex = 3;
+        await TestData.UntilAsync(() => TextsOf(page).Contains("Umsatz 2026"));
+        Assert.Equal([false, true, true, true, true], page.DoneButtons.Select(button => button.IsEnabled));
+        LetTimePass();
+        WindowTests.Click(page.DoneButtons[0]);
+        await TestData.SettleAsync();
+        Assert.Single(_biz.CallsOf(call));
+
+        held.SetResult();
+        await TestData.UntilAsync(() => page.Rows == 4 && page.DoneButtons.All(button => button.IsEnabled));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task What_is_said_about_one_company_does_not_stand_above_the_next()
+    {
+        PageRegistry.Register(Stock, () => new TextBlock { Text = "Lager" });
+        SyncService.Start();
+        var window = await OpenAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        var page = Today(window);
+        await TestData.UntilAsync(() => page.Rows == 5 && page.DoneButtons[0].IsEnabled && !window.IsLoading);
+
+        // a no that was read, and one that comes when the other company is open
+        (_biz.Trouble, _biz.TroubleOnly) = (HttpStatusCode.UnprocessableEntity, "POST todos");
+        WindowTests.Click(page.DoneButtons[0]);
+        await TestData.UntilAsync(() => page.Message.HasMessage);
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        await TestData.UntilAsync(() => !window.IsLoading && page.Rows == 0);
+        Assert.False(page.Message.HasMessage);
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
+        await SyncService.SyncNowAsync();
+        await TestData.UntilAsync(() => page.Rows == 5 && page.DoneButtons[0].IsEnabled && !window.IsLoading);
+        LetTimePass();
+        var call = $"POST todos/{page.DoneButtons[0].Tag}/close";
+        var asked = _biz.CallsOf(call).Count;
+        var held = _biz.HoldCall(call);
+        WindowTests.Click(page.DoneButtons[0]);
+        await TestData.UntilAsync(() => _biz.CallsOf(call).Count == asked + 1);
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        await TestData.UntilAsync(() => !window.IsLoading && page.Rows == 0);
+        held.SetResult();
+        await TestData.SettleAsync();
+        Assert.False(page.Message.HasMessage);
+
+        // the sentence about a page that is gone is there after the switch, and goes with the next one
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
+        await TestData.UntilAsync(() => !window.IsLoading && page.Rows == 5);
+        await ClickAsync(window, Stock);
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        await TestData.UntilAsync(() => window.CurrentPage == page && !window.IsLoading);
+        Assert.Equal("„Lager“ steht dir in Alpenklang Handels GmbH nicht zur Verfügung.", page.Message.Text);
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
+        await TestData.UntilAsync(() => !window.IsLoading && page.Rows == 5);
+        Assert.False(page.Message.HasMessage);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task A_404_of_a_proxy_leaves_the_menu_and_the_figures()
+    {
+        var window = await OpenAsync();
+        var page = Today(window);
+        (_biz.Trouble, _biz.TroubleCode, _biz.TroubleOnly) = (HttpStatusCode.NotFound, null, "GET home");
+        await AskAgain("GET home");
+        Assert.Equal(("Guten Morgen, Anna", 5), (page.Title, page.Rows));
+        Assert.Contains("Umsatz Dezember", TextsOf(page));
+
+        _biz.TroubleOnly = "GET menu";
+        await AskAgain("GET menu");
+        Assert.Contains("Aufgaben", Labels(window)); // only the server's menu names it
+        Assert.Equal(3, window.Menu.Find("invoicing.Menu.Invoices")!.Badge);
+        WindowTests.Close(window);
+
+        async Task AskAgain(string call)
+        {
+            var asked = _biz.CallsOf(call).Count;
+            await Session.RefreshAsync();
+            await TestData.UntilAsync(() => _biz.CallsOf(call).Count > asked && !window.IsLoading);
+        }
     }
 
     [AvaloniaFact]
@@ -408,7 +652,7 @@ public sealed class ShellTests : IDisposable
         menu.SetResult();
         await TestData.UntilAsync(() => !window.IsLoading && Labels(window).Count == 9);
         Assert.Equal(("Montag, 14. Dezember 2026 · Heute ist nichts fällig", 0), (page.Subtitle, page.Rows));
-        Assert.DoesNotContain("48.920,00 €", TextsOf(page));
+        Assert.DoesNotContain("41.109,24 €", TextsOf(page));
         WindowTests.Close(window);
     }
 
@@ -506,7 +750,7 @@ public sealed class ShellTests : IDisposable
 
         // a hit without a page here opens at the server, one with a page here
         WindowTests.Click(page.Rows[2]);
-        Assert.Equal([$"{Server}/Open/sales.quote/0198c1a0-0000-7000-8000-000000000191"], _data.Opened);
+        Assert.Equal([InBrowser("/Open/sales.quote/0198c1a0-0000-7000-8000-000000000191")], _data.Opened);
         Press(page.Field, Key.Enter);
         await TestData.SettleAsync();
         Assert.Equal((Customers, new Guid("0198c1a0-0000-7000-8000-000000000011")), (window.CurrentKey, (window.CurrentPage as TextBlock)?.Tag));
@@ -546,8 +790,102 @@ public sealed class ShellTests : IDisposable
         page.Field.Text = "rechnung RE-2026";
         await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
         page.Field.Text = "RE-2026";
-        await TestData.UntilAsync(() => _biz.CallsOf("GET search")[^1] is { Query: "?q=RE-2026" } last && last.Company == SampleCompany.OtherId.ToString("D") && !page.IsLoading);
+        await TestData.UntilAsync(() => _biz.CallsOf("GET search")[^1] is { Query: "?q=RE-2026&perType=50" } last && last.Company == SampleCompany.OtherId.ToString("D") && !page.IsLoading);
         Assert.Empty(page.Rows);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task A_search_the_server_did_not_answer_says_so_and_is_asked_again()
+    {
+        FakeNotes.Register();
+        _biz.MoreModules = [FakeNotes.Module];
+        SyncService.Start();
+        var window = await OpenAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        window.ShowSearch();
+        await TestData.SettleAsync();
+        var page = (SearchPage)window.CurrentPage!;
+
+        // the server has a problem: nobody searched, so nobody may read that there is nothing; Enter asks again and opens what comes
+        (_biz.Trouble, _biz.TroubleOnly) = (HttpStatusCode.ServiceUnavailable, "GET search");
+        page.Field.Text = "nordlicht";
+        await TestData.UntilAsync(() => _biz.CallsOf("GET search").Count == 1 && !page.IsLoading);
+        Assert.Equal("Der Server antwortet nicht, mit Enter fragst du ihn noch einmal.", (page.Page.Body as TextBlock)?.Text);
+        TestData.Keep(window, "search-unanswered");
+        _biz.Trouble = null;
+        _data.Opened.Clear();
+        Press(page.Field, Key.Enter);
+        await TestData.UntilAsync(() => page.Rows.Count > 0 && !page.IsLoading && _data.Opened.Count > 0);
+        Assert.Equal([InBrowser("/Open/contacts.contact/0198c1a0-0000-7000-8000-000000000011")], _data.Opened);
+        Assert.Equal(2, _biz.CallsOf("GET search").Count);
+
+        // Enter that is held down opens it once
+        Hold(page.Field, Key.Enter);
+        Hold(page.Field, Key.Enter);
+        Hold(page.Field, Key.Enter);
+        Release(page.Field, Key.Enter);
+        await TestData.SettleAsync();
+        Assert.Equal(2, _data.Opened.Count);
+
+        // away, and this computer knows nothing of these words: it says who did not answer and who did
+        _biz.GoOffline();
+        await SyncService.SyncNowAsync();
+        page.Field.Text = "nord";
+        await TestData.UntilAsync(() => page.Rows.Count == 0 && !page.IsLoading);
+        Assert.Equal("Der Server antwortet nicht, und auf diesem Computer gibt es zu „nord“ keine Treffer.", (page.Page.Body as TextBlock)?.Text);
+
+        // the connection is back: the page asks by itself, once
+        var asked = _biz.CallsOf("GET search").Count;
+        _biz.GoOnline();
+        Assert.True(await SyncService.SyncNowAsync());
+        await TestData.UntilAsync(() => page.Rows.Count == 6 && !page.IsLoading);
+        Assert.True(await SyncService.SyncNowAsync());
+        await TestData.SettleAsync();
+        Assert.Equal(asked + 1, _biz.CallsOf("GET search").Count);
+        Assert.DoesNotContain(TextsOf(page), text => text.Contains("Server", StringComparison.Ordinal));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Hits_of_this_computer_are_marked_and_a_cut_group_has_no_exact_number()
+    {
+        FakeNotes.Register();
+        _biz.MoreModules = [FakeNotes.Module];
+        for (var at = 0; at < 60; at++)
+        {
+            _biz.Notes().AddOnServer($"Nord {at:00}");
+        }
+
+        _biz.Notes().AddOnServer("Hotel anrufen");
+        SyncService.Start();
+        var window = await OpenAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        _biz.GoOffline();
+        await SyncService.SyncNowAsync();
+        window.ShowSearch();
+        await TestData.SettleAsync();
+        var page = (SearchPage)window.CurrentPage!;
+        page.Field.Text = "nord";
+        await TestData.UntilAsync(() => page.Rows.Count == 50 && !page.IsLoading);
+        const string mark = "Der Server antwortet nicht, das sind die Treffer auf diesem Computer.";
+        var texts = TextsOf(page);
+        Assert.Contains(mark, texts);
+        Assert.Contains("50+", texts); // there may be more
+        Assert.DoesNotContain("50", texts);
+        TestData.Keep(window, "search-this-computer");
+
+        page.Field.Text = "hotel";
+        await TestData.UntilAsync(() => page.Rows.Count == 1 && !page.IsLoading);
+        Assert.Contains("1", TextsOf(page)); // fewer than the most: this is all there is here
+        page.Rows[0].Focus(NavigationMethod.Tab);
+
+        // the server is back: its own hits, without the mark, and the keyboard is not lost with the row that is gone
+        _biz.GoOnline();
+        Assert.True(await SyncService.SyncNowAsync());
+        await TestData.UntilAsync(() => TextsOf(page).Contains("Hotel Hafenblick KG") && !page.IsLoading);
+        Assert.DoesNotContain(mark, TextsOf(page));
+        Assert.True(page.Field.IsFocused);
         WindowTests.Close(window);
     }
 
@@ -620,8 +958,25 @@ public sealed class ShellTests : IDisposable
         await TestData.SettleAsync(4);
     }
 
-    private static void Press(Control target, Key key, KeyModifiers modifiers = KeyModifiers.None) =>
+    private static void Press(Control target, Key key, KeyModifiers modifiers = KeyModifiers.None)
+    {
+        var window = TopLevel.GetTopLevel(target)!;
+        Hold(target, key, modifiers);
+        Release(target.IsAttachedToVisualTree() ? target : window, key, modifiers); // the page may be another one by now, the window hears of the key all the same
+    }
+
+    /// <summary>The key goes down, or the keyboard repeats it because it is held.</summary>
+    private static void Hold(Control target, Key key, KeyModifiers modifiers = KeyModifiers.None) =>
         target.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = modifiers, Source = target });
+
+    private static void Release(Control target, Key key, KeyModifiers modifiers = KeyModifiers.None) =>
+        target.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyUpEvent, Key = key, KeyModifiers = modifiers, Source = target });
+
+    /// <summary>Longer than a double click: the next press is one of its own.</summary>
+    private static void LetTimePass() => AppClock.Pin(AppClock.UtcNow.AddSeconds(2));
+
+    /// <summary>The address of a page for the browser: the person has two companies, so it names the one that is open here.</summary>
+    private static string InBrowser(string path) => $"{Server}/Company/Open/{SampleCompany.Id:D}?returnUrl={Uri.EscapeDataString(path)}";
 
     /// <summary>The person allows this computer as soon as the code is shown.</summary>
     private sealed class Approval(FakeMatBiz biz) : IProgress<MatDeviceStart>

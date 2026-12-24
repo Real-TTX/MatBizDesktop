@@ -158,6 +158,7 @@ public partial class SettingsPage : UserControl
 
     private async void OnCheckUpdateClick(object? sender, RoutedEventArgs e)
     {
+        var focus = CheckUpdateButton.FocusWithin();
         SetUpdating(true);
         CheckSpinner.IsVisible = true;
         try
@@ -172,6 +173,7 @@ public partial class SettingsPage : UserControl
         {
             SetUpdating(false);
             CheckSpinner.IsVisible = false;
+            Ui.GiveFocusBack(CheckUpdateButton, focus);
         }
     }
 
@@ -213,6 +215,7 @@ public partial class SettingsPage : UserControl
             return;
         }
 
+        var focus = InstallUpdateButton.FocusWithin();
         _updateFailure = null;
         SetUpdating(true);
         UpdateProgress.IsVisible = true;
@@ -230,6 +233,7 @@ public partial class SettingsPage : UserControl
             SetUpdating(false);
             UpdateProgress.IsVisible = false;
             UpdateProgress.Value = 0;
+            Ui.GiveFocusBack(InstallUpdateButton, focus);
         }
     }
 
@@ -253,6 +257,7 @@ public partial class SettingsPage : UserControl
 
     private async void OnRebuildCacheClick(object? sender, RoutedEventArgs e)
     {
+        var focus = RebuildCacheButton.FocusWithin();
         PageMessage.Hide();
         _isRebuilding = true;
         ShowCache();
@@ -275,6 +280,7 @@ public partial class SettingsPage : UserControl
         {
             _isRebuilding = false;
             ShowCache();
+            Ui.GiveFocusBack(RebuildCacheButton, focus);
         }
     }
 

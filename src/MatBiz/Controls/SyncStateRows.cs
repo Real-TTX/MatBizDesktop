@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -13,10 +14,13 @@ namespace MatBiz.Controls;
 
 /// <summary>
 /// The foot of the menu: the server MatBiz works with ("Verbunden mit …", "Ohne Verbindung zu …") and when it was synced last ("Abgeglichen vor 12 Sekunden"), which counts on while it is seen. In
-/// the folded menu the icon with its dot stays, the words are its tooltip. Without a connection there is nothing.
+/// the folded menu the icon with its dot stays, the words are its tooltip; the narrow one has the short words ("Vor 12 Sekunden"). Without a connection there is nothing.
 /// </summary>
 public sealed class SyncStateRows : UserControl
 {
+    /// <summary>So wide the foot has to be for "Abgeglichen vor 12 Sekunden"; in the menu of a small window it is not.</summary>
+    private const double RoomForAll = 210;
+
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly Ellipse _dot = new() { Width = 9, Height = 9, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -3, -2) };
     private readonly TextBlock _state = Words();
@@ -40,6 +44,13 @@ public sealed class SyncStateRows : UserControl
         _rows = new StackPanel { Spacing = 8, Margin = new Thickness(13, 8, 8, 8), Children = { _server, _syncedRow } };
         Content = _rows;
         _timer.Tick += (_, _) => Refresh();
+        SizeChanged += (_, e) =>
+        {
+            if ((e.PreviousSize.Width < RoomForAll) != (e.NewSize.Width < RoomForAll))
+            {
+                Load();
+            }
+        };
         Ui.WhileShown(this, Subscribe, Unsubscribe, Load);
     }
 
@@ -107,20 +118,22 @@ public sealed class SyncStateRows : UserControl
             _ => T("Verbunden mit", "Connected to"),
         };
         _host.Text = status.Host;
-        _synced.Text = status switch
+        var ago = status.LastSync is { } last ? Formats.Ago(last) : null;
+        var synced = status switch
         {
             { State: SyncState.Lost } => "",
             { IsCacheBroken: true } => T("Cache gestört", "Cache out of order"),
             { State: SyncState.Syncing, CanWrite: true } => T("Wird abgeglichen …", "Syncing …"),
-            { LastSync: { } last } => F("Abgeglichen {0}", "Synced {0}", Formats.Ago(last)),
+            _ when ago is not null => F("Abgeglichen {0}", "Synced {0}", ago),
             { State: SyncState.Offline, IsFilling: true } => T("Noch nicht vollständig", "Not complete yet"),
             { State: SyncState.Offline } => T("Noch nie abgeglichen", "Never synced"),
             _ => T("Wird abgeglichen …", "Syncing …"),
         };
         _words.IsVisible = !IsFolded;
-        _syncedRow.IsVisible = !IsFolded && _synced.Text.Length > 0;
-        Text = $"{_state.Text} {_host.Text}" + (_synced.Text.Length > 0 ? $"\n{_synced.Text}" : "");
-        ToolTip.SetTip(_rows, IsFolded ? Text : _host.Text); // a long name of a server ends in dots
+        _syncedRow.IsVisible = !IsFolded && synced.Length > 0;
+        _synced.Text = Bounds.Width < RoomForAll && ago is not null && synced.EndsWith(ago, StringComparison.Ordinal) ? char.ToUpper(ago[0], CultureInfo.CurrentCulture) + ago[1..] : synced;
+        Text = $"{_state.Text} {_host.Text}" + (synced.Length > 0 ? $"\n{synced}" : "");
+        ToolTip.SetTip(_rows, Text); // a long name of a server ends in dots
         AutomationProperties.SetName(this, Text.Replace("\n", ", ", StringComparison.Ordinal));
     }
 
