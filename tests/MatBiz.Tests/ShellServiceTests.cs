@@ -23,8 +23,8 @@ public sealed class ShellServiceTests : SyncWorld
         var home = await ShellService.HomeAsync(HomePeriod.Quarter);
         Assert.Equal((HomePeriod.Quarter, 5), (home.Value!.Period, home.Value.Todos.Count));
         Assert.Equal("?period=quarter", Biz.CallsOf("GET home")[^1].Query);
-        await ShellService.HomeAsync();
-        Assert.Equal("", Biz.CallsOf("GET home")[^1].Query); // the server knows what the person chose last
+        Assert.Equal(HomePeriod.Quarter, (await ShellService.HomeAsync()).Value!.Period); // the server knows what the person chose last
+        Assert.Equal("", Biz.CallsOf("GET home")[^1].Query);
 
         var found = await ShellService.SearchAsync("  Nord & Süd? ");
         Assert.Equal("?q=Nord & Süd?", Biz.CallsOf("GET search")[^1].Query);

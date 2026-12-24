@@ -20,6 +20,7 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
     private const string Api = "/api/apps/v1/";
 
     private readonly HashSet<Guid> _closed = [];
+    private HomePeriod? _period; // the server remembers what the person chose last
 
     /// <summary>The modules that are on; null: all of the company.</summary>
     public IReadOnlyCollection<string>? Modules { get; set; } = modules;
@@ -41,7 +42,7 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
         return (method, path.Split('/')) switch
         {
             ("GET", ["menu"]) => Text(SampleCompany.Menu(company, Modules, _closed), ShellJson.Default.MenuDto),
-            ("GET", ["home"]) => Text(SampleCompany.Home(company, HomePeriods.Parse(ValueOf(query, "period")), Modules, _closed), ShellJson.Default.HomeDto),
+            ("GET", ["home"]) => Text(SampleCompany.Home(company, _period = HomePeriods.Parse(ValueOf(query, "period")) ?? _period, Modules, _closed), ShellJson.Default.HomeDto),
             ("GET", ["search"]) => Text(SampleCompany.Search(ValueOf(query, "q") ?? "", company, Modules), ShellJson.Default.SearchResultDto),
             ("POST", ["todos", var id, "close"]) when Guid.TryParse(id, out var todo) && SampleCompany.Close(todo, company) is { } closed => _closed.Add(todo) || true
                 ? Text(closed, ShellJson.Default.TodoDto)

@@ -20,25 +20,25 @@ public sealed class NavigationTests : IDisposable
         "Finanzen: Zahlungen, Steuer, Auswertungen",
     ];
 
-    /// <summary>What a server writes, word for word: three groups, an administration that stays in the browser, counts as text.</summary>
+    /// <summary>What a server writes: three groups, an administration that stays in the browser, counts as text.</summary>
     private const string Answer = """
         {
           "top": [
             {"key":"today","title":"Heute","href":"/","icon":"home","moduleId":"kernel","badge":null,"children":[],"also":[]},
-            {"key":"todos","title":"Aufgaben","href":"/Todos","icon":"list-checks","moduleId":"kernel","badge":{"text":"4","tone":"warn","label":"fällig"},"children":[],"also":[]}
+            {"key":"todos","title":"Aufgaben","href":"/Todos","icon":"list-checks","moduleId":"kernel","badge":{"text":"4","tone":"Warn","label":"fällig"},"children":[],"also":[]}
           ],
           "groups": [
-            {"area":"sales","title":"Verkauf","items":[
+            {"area":"Sales","title":"Verkauf","items":[
               {"key":"contacts.Menu.Customers","title":"Kunden","href":"/contacts?role=customer","icon":"users","moduleId":"contacts","badge":null,"children":[],"also":["/contacts"]},
-              {"key":"sales.Menu.Quotes","title":"Angebote","href":"/sales/Quotes","icon":"file-text","moduleId":"sales","badge":{"text":"7","tone":"accent","label":"7 offen"},"children":[],"also":[]},
+              {"key":"sales.Menu.Quotes","title":"Angebote","href":"/sales/Quotes","icon":"file-text","moduleId":"sales","badge":{"text":"7","tone":"Accent","label":"7 offen"},"children":[],"also":[]},
               {"key":"sales.Menu.Orders","title":"Aufträge","href":"/sales/Orders","icon":"clipboard","moduleId":"sales","badge":null,"children":[],"also":[]},
-              {"key":"invoicing.Menu.Invoices","title":"Rechnungen","href":"/invoicing/Invoices","icon":"currency","moduleId":"invoicing","badge":{"text":"3","tone":"error","label":"3 überfällig"},"children":[],"also":[]}]},
-            {"area":"goods","title":"Ware","items":[
+              {"key":"invoicing.Menu.Invoices","title":"Rechnungen","href":"/invoicing/Invoices","icon":"currency","moduleId":"invoicing","badge":{"text":"3","tone":"Error","label":"3 überfällig"},"children":[],"also":[]}]},
+            {"area":"Goods","title":"Ware","items":[
               {"key":"items.Menu.Items","title":"Artikel","href":"/items","icon":"tag","moduleId":"items","badge":null,"children":[],"also":[]},
               {"key":"stock.Menu.Stock","title":"Lager","href":"/stock","icon":"box","moduleId":"stock","badge":null,"children":[],"also":[]},
               {"key":"purchasing.Menu.Orders","title":"Einkauf","href":"/purchasing","icon":"export","moduleId":"purchasing","badge":null,"children":[],"also":[]},
               {"key":"channels.Menu.Channels","title":"Vertriebskanäle","href":"/channels","icon":"store","moduleId":"channels","badge":null,"children":[],"also":[]}]},
-            {"area":"finance","title":"Finanzen","items":[
+            {"area":"Finance","title":"Finanzen","items":[
               {"key":"payments.Menu.Payments","title":"Zahlungen","href":"/payments/Payments","icon":"dollar","moduleId":"payments","badge":null,"children":[],"also":[]},
               {"key":"tax.Menu.Tax","title":"Steuer","href":"/tax","icon":"percent","moduleId":"tax","badge":null,"children":[],"also":[]},
               {"key":"reports.Menu.Reports","title":"Auswertungen","href":"/reports","icon":"chart-column","moduleId":"reports","badge":null,"children":[],"also":[]}]}

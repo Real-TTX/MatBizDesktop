@@ -132,6 +132,20 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         Assert.True(await ConnectionService.DisconnectAsync(again.Id)); // the server answers 401: disconnected already, no question
     }
 
+    /// <summary>An older server has no menu: what the client puts together from the modules then has the keys, icons and addresses of the real one, so a page is registered once for both.</summary>
+    [LiveServerFact]
+    public async Task The_menu_of_the_modules_has_the_entries_of_the_servers_menu()
+    {
+        Assert.NotNull(await SignInAsync(allow: true));
+        var menu = (await ShellService.MenuAsync()).Value;
+        Assert.NotNull(menu);
+        static IEnumerable<string> EntriesOf(NavModel model) => model.Groups.SelectMany(group => group.Items).Select(entry => $"{entry.Key} {entry.Area} {entry.Icon} {entry.WebHref}");
+        var built = NavModel.Build(Session.Me, null);
+        var known = built with { Groups = [.. built.Groups.Select(group => group with { Items = [.. group.Items.Where(entry => entry.Key != entry.ModuleId)] })] }; // the others the client has never heard of
+        Assert.NotEmpty(EntriesOf(known));
+        Assert.Empty(EntriesOf(known).Except(EntriesOf(NavModel.Build(Session.Me, menu))));
+    }
+
     [LiveServerFact]
     public async Task The_fake_server_of_the_tests_answers_as_the_real_one()
     {
@@ -161,9 +175,9 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
             return Task.CompletedTask;
         });
         Assert.Contains("the menu: 200 application/json groups manage top; first today / kernel, an entry also badge children href icon key moduleId title, a group area items title", talk);
-        Assert.Contains(talk, line => line.StartsWith("today: 200 application/json date dueCount from greeting period", StringComparison.Ordinal) && line.EndsWith("of the week", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(talk, line => line.StartsWith("today: 200 application/json date dueCount from greeting period", StringComparison.Ordinal) && line.EndsWith("of the Week", StringComparison.Ordinal));
         Assert.Contains("a search for one letter: 200 application/json count groups text; 0", talk);
-        Assert.Contains(talk, line => line.StartsWith("the point closed again: 200 ", StringComparison.Ordinal) && line.EndsWith("True done", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(talk, line => line.StartsWith("the point closed again: 200 ", StringComparison.Ordinal) && line.EndsWith("True Done", StringComparison.Ordinal));
         Assert.Contains("a point nobody has: 404 application/problem+json not_found", talk);
     }
 

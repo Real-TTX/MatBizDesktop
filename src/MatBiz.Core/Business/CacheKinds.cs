@@ -6,7 +6,7 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace MatBiz.Core.Business;
 
-/// <summary>Where a kind of record lives in the client API, relative to it: the list (<c>contacts/contacts</c>, also where a new one is posted), a record of it, an action of a record.</summary>
+/// <summary>Where a kind of record lives in the client API, relative to it: the list (<c>contacts</c>, also where a new one is posted), a record of it, an action of a record.</summary>
 /// <param name="List">The list.</param>
 /// <param name="Actions">What stands between a record and the name of an action: documents have <c>actions/</c>, a point or a stocktake nothing (<c>todos/{id}/close</c>).</param>
 public sealed record RecordPaths(string List, string Actions = "actions/")
