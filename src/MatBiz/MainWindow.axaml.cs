@@ -1,31 +1,39 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using MatDesktop;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
 using MatBiz.Core.Platform;
 using MatBiz.Pages;
 
 namespace MatBiz;
 
 /// <summary>
-/// The main window: the start page, the connections, the settings and About in one window. Closing it ends MatBiz, or only hides it while "Anwendung ins Tray minimieren" is on.
-/// Keys: Ctrl/Cmd+1 the start page, +, the settings, +B fold the menu, Esc back.
+/// The main window: the menu of the open company (<see cref="NavModel"/>), "Heute", the search, the pages of the modules (<see cref="PageRegistry"/>), the connections, the settings and About in one
+/// window. An entry this client has no page for opens in the browser. Closing it ends MatBiz, or only hides it while "Anwendung ins Tray minimieren" is on.
+/// Keys: <see cref="Shortcuts"/>, and Esc back.
 /// </summary>
 public partial class MainWindow : MatWindow
 {
-    private const string StartKey = "start";
-    private const string ConnectionsKey = "connections";
-    private const string SettingsKey = "settings";
+    /// <summary>So many pages "Zurück" knows.</summary>
+    private const int LongestHistory = 50;
 
-    private readonly StartPage _start = new();
+    private readonly TodayPage _today = new();
+    private readonly Lazy<SearchPage> _search = new(() => new SearchPage());
     private readonly Lazy<ConnectionsPage> _connections = new(() => new ConnectionsPage());
     private readonly Lazy<SettingsPage> _settings = new(() => new SettingsPage());
     private readonly Lazy<AboutPage> _about = new(() => new AboutPage());
-    private readonly Avalonia.Threading.DispatcherTimer _sizeTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
+    private readonly DispatcherTimer _sizeTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private readonly Controls.SyncStateRows _syncState = new();
-    private Control? _previous;
+    private readonly Controls.FreshAnswer _menu;
+    private readonly Dictionary<string, Control> _pages = new(StringComparer.Ordinal); // of the modules, for the company that is open
+    private readonly List<Place> _history = [];
+    private Place _place;
+    private object? _client; // the connection and company the pages belong to
+    private string _drawnMenu = "";
 
     public MainWindow()
     {
@@ -42,21 +50,14 @@ public partial class MainWindow : MatWindow
             CloseToTrayOrExit();
         };
 
-        Sidebar.Model = new MatNavModel([new MatNavSection(null, [new MatNavEntry(StartKey, "home", T("Start", "Home"), $"{Ui.CommandKey.Name}+1")])])
-        {
-            Bottom =
-            [
-                new MatNavEntry(ConnectionsKey, "plug", T("Verbindungen", "Connections")),
-                new MatNavEntry(SettingsKey, "settings", T("Einstellungen", "Settings"), $"{Ui.CommandKey.Name}+,"),
-            ],
-        };
+        _place = new Place(NavKeys.Today, _today, null);
         Sidebar.Version = AppInfo.Version;
         Sidebar.Channel = AppInfo.Channel;
         Sidebar.TitleBar = TitleBar;
-        Sidebar.FoldShortcut = $"{Ui.CommandKey.Name}+B";
+        Sidebar.FoldShortcut = Shortcuts.Name("B");
         Sidebar.IsFolded = _syncState.IsFolded = settings.IsSidebarCollapsed;
         Sidebar.Foot = _syncState;
-        Sidebar.EntryInvoked += (_, key) => Navigate(key);
+        Sidebar.EntryInvoked += (_, key) => Show(key);
         Sidebar.AboutRequested += (_, _) => ShowAbout();
         Sidebar.UpdateRequested += (_, _) => ShowSettings(SettingsPage.UpdatesTab);
         Sidebar.FoldChanged += (_, folded) =>
@@ -64,7 +65,10 @@ public partial class MainWindow : MatWindow
             _syncState.IsFolded = folded;
             SettingsService.Remember(current => current with { IsSidebarCollapsed = folded });
         };
-        ShowStart();
+        _client = Session.Client;
+        BuildMenu(isKnown: false);
+        Display(_place);
+        _menu = new Controls.FreshAnswer(Sidebar, LoadMenuAsync);
 
         _sizeTimer.Tick += (_, _) =>
         {
@@ -84,10 +88,14 @@ public partial class MainWindow : MatWindow
         // Esc last: an open list or menu closes first
         AddHandler(KeyDownEvent, OnKeyDownLast, RoutingStrategies.Bubble);
         UpdateCoordinator.Checked += OnUpdateChecked;
+        Session.Changed += OnSessionChanged;
+        Cache.Changed += OnCacheChanged;
         Closed += (_, _) =>
         {
             _sizeTimer.Stop();
             UpdateCoordinator.Checked -= OnUpdateChecked;
+            Session.Changed -= OnSessionChanged;
+            Cache.Changed -= OnCacheChanged;
         };
         ShowWaitingUpdate();
     }
@@ -110,6 +118,15 @@ public partial class MainWindow : MatWindow
     public Button VersionButton => Sidebar.VersionButton;
 
     public SettingsPage SettingsPage => _settings.Value;
+
+    /// <summary>The menu of the open company as data: which pages there are and which of them open in the browser.</summary>
+    public NavModel Model { get; private set; } = NavModel.Build(null, null);
+
+    /// <summary>The key of the entry the open page belongs to.</summary>
+    public string CurrentKey => _place.Key;
+
+    /// <summary>The menu or the open page waits for the server (the pictures and the tests wait for them).</summary>
+    internal bool IsLoading => _menu.IsAsking || _place.Page is TodayPage { IsLoading: true } or SearchPage { IsLoading: true };
 
     /// <summary>The company in the middle of the title bar.</summary>
     public Controls.CompanySwitch CompanySwitch => Company;
@@ -137,62 +154,295 @@ public partial class MainWindow : MatWindow
 
     // ---------------------------------------------------------------------------------------------------------------- pages
 
-    public void ShowStart() => ShowPage(_start);
+    /// <summary>
+    /// Opens the page of an entry of the menu (<see cref="NavKeys"/>, or the key of a module's entry): the one of this client, or the server's in the browser. A key the menu does not have changes
+    /// nothing: the module is off, or the person may not use it.
+    /// </summary>
+    public void Show(string key)
+    {
+        switch (key)
+        {
+            case NavKeys.Today:
+                Go(new Place(key, _today, null));
+                break;
+            case NavKeys.Connections:
+                Go(new Place(key, _connections.Value, null));
+                break;
+            case NavKeys.Settings:
+                Go(new Place(key, _settings.Value, null));
+                break;
+            case NavKeys.About:
+                Go(new Place(key, _about.Value, null));
+                break;
+            default:
+                if (Model.Find(key) is { } entry)
+                {
+                    Open(entry);
+                }
 
-    public void ShowConnections() => ShowPage(_connections.Value);
+                break;
+        }
+    }
+
+    /// <summary>Opens a page below an entry of the menu: the form or the view of one record. "Zurück" leads to the page before it.</summary>
+    public void Show(string key, Control page)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        if (Model.Find(key) is { } entry)
+        {
+            Go(new Place(key, page, entry));
+        }
+    }
+
+    /// <summary>Opens a record: its page in this client (<see cref="PageRegistry.RegisterRecord"/>), or the one of the server in the browser.</summary>
+    public void OpenRecord(string type, Guid id)
+    {
+        if (PageRegistry.FindRecord(type) is { } record && Model.Find(record.Key) is not null)
+        {
+            Show(record.Key, record.Page(id));
+        }
+        else
+        {
+            Browse(ShellService.WebUrlOf(type, id));
+        }
+    }
+
+    /// <summary>Opens what an address of the server stands for (a tile, a point): the page of this client, or the server's in the browser.</summary>
+    public void OpenHref(string href)
+    {
+        if (href.Split('/') is ["", "Open", var type, var id] && Guid.TryParse(id, out var record))
+        {
+            OpenRecord(Uri.UnescapeDataString(type), record);
+        }
+        else if (Model.EntryOf(href) is { OpensInBrowser: false } entry)
+        {
+            Show(entry.Key);
+        }
+        else
+        {
+            Browse(ShellService.WebUrlOf(href));
+        }
+    }
+
+    public void ShowToday() => Show(NavKeys.Today);
+
+    public void ShowConnections() => Show(NavKeys.Connections);
 
     /// <summary>The form of a connection; null connects a server.</summary>
-    public void ShowConnection(Guid? id) => ShowPage(new ConnectionForm(id));
+    public void ShowConnection(Guid? id) => Go(new Place(NavKeys.Connections, new ConnectionForm(id), null));
 
     public void ShowSettings(string? tab = null)
     {
-        ShowPage(_settings.Value);
+        Show(NavKeys.Settings);
         if (tab is not null)
         {
             _settings.Value.SelectTab(tab);
         }
     }
 
-    public void ShowAbout() => ShowPage(_about.Value);
+    public void ShowAbout() => Show(NavKeys.About);
 
-    /// <summary>Back to the page before this one (the start page when there is none).</summary>
+    /// <summary>The search with the keyboard in its field; nothing without a company, there is nothing to find then.</summary>
+    public void ShowSearch() => Show(NavKeys.Search);
+
+    /// <summary>Back to the page before this one ("Heute" when there is none).</summary>
     public void GoBack()
     {
-        ShowPage(_previous ?? _start);
-        _previous = null;
+        while (_history.Count > 0)
+        {
+            var place = _history[^1];
+            _history.RemoveAt(_history.Count - 1);
+            if (place.Page != _place.Page && IsThere(place))
+            {
+                Display(place);
+                return;
+            }
+        }
+
+        Display(new Place(NavKeys.Today, _today, null));
     }
 
-    private void Navigate(string key)
+    private void Open(NavEntry entry)
     {
-        switch (key)
+        if (entry.OpensInBrowser)
         {
-            case ConnectionsKey:
-                ShowConnections();
-                break;
-            case SettingsKey:
-                ShowSettings();
-                break;
-            default:
-                ShowStart();
-                break;
+            Sidebar.CurrentKey = _place.Key; // the page that is open stays the current one
+            Browse(ShellService.WebUrlOf(entry));
+            return;
+        }
+
+        Go(new Place(entry.Key, PageOf(entry), entry));
+        if (_place.Page is SearchPage search)
+        {
+            Dispatcher.UIThread.Post(search.FocusField, DispatcherPriority.Loaded); // once it is laid out
         }
     }
 
-    private void ShowPage(Control page)
+    /// <summary>The page of an entry; it is made when it is opened for the first time and kept from then on.</summary>
+    private Control PageOf(NavEntry entry)
     {
-        if (PageHost.Content is Control current && current != page)
+        if (entry.Key == NavKeys.Search)
         {
-            _previous = current;
+            return _search.Value;
         }
 
-        Sidebar.CurrentKey = page switch
+        if (!_pages.TryGetValue(entry.Key, out var page))
         {
-            StartPage => StartKey,
-            ConnectionsPage or ConnectionForm => ConnectionsKey,
-            Pages.SettingsPage => SettingsKey,
-            _ => null,
-        };
-        PageHost.Content = page;
+            _pages[entry.Key] = page = PageRegistry.Find(entry.Key)!.Page();
+        }
+
+        return page;
+    }
+
+    private static void Browse(string? address)
+    {
+        if (address is not null)
+        {
+            Ui.OpenExternal(address);
+        }
+    }
+
+    private void Go(Place place)
+    {
+        if (_place.Page != place.Page && _place.Page is not ConnectionForm) // a sign-in that was left is no place to come back to
+        {
+            _history.Add(_place);
+            if (_history.Count > LongestHistory)
+            {
+                _history.RemoveAt(0);
+            }
+        }
+
+        Display(place);
+    }
+
+    private void Display(Place place)
+    {
+        _place = place;
+        Sidebar.CurrentKey = place.Key;
+        if (PageHost.Content != place.Page)
+        {
+            PageHost.Content = place.Page;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- the menu of the open company
+
+    /// <summary>A page the window shows, and the entry of the menu it belongs to (null: one of the window itself).</summary>
+    private sealed record Place(string Key, Control Page, NavEntry? Entry);
+
+    private async Task LoadMenuAsync(CancellationToken ct)
+    {
+        if (Session.Company is null)
+        {
+            return;
+        }
+
+        var answer = await ShellService.MenuAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        if (answer.State is AnswerState.Here or AnswerState.Missing)
+        {
+            BuildMenu(isKnown: true);
+        }
+    }
+
+    private void OnSessionChanged(object? sender, EventArgs e) => Ui.Post(() =>
+    {
+        if (!ReferenceEquals(_client, Session.Client))
+        {
+            // the pages of the company before hold its records: every one is made anew
+            _client = Session.Client;
+            _pages.Clear();
+            _history.RemoveAll(place => place.Entry is not null && place.Page is not SearchPage);
+            BuildMenu(isKnown: false);
+            if (_place is { Entry: not null, Page: not SearchPage })
+            {
+                Display(Model.Find(_place.Key) is { OpensInBrowser: false } entry ? new Place(entry.Key, PageOf(entry), entry) : new Place(NavKeys.Today, _today, null));
+            }
+        }
+        else
+        {
+            BuildMenu(isKnown: false);
+        }
+    });
+
+    /// <summary>The counts of the client's own pages come from the cache.</summary>
+    private void OnCacheChanged(object? sender, CacheChangedEventArgs e) => Ui.Post(ShowCounts);
+
+    /// <summary>
+    /// The menu of now: the server's, or the one of the modules. It is drawn again only when an entry is another one, else the counts change in their places.
+    /// <paramref name="isKnown"/>: the server has just answered; before that an entry may only be missing because it is not known yet.
+    /// </summary>
+    private void BuildMenu(bool isKnown)
+    {
+        Model = NavModel.Build(Session.Me, ShellService.LastMenu(), PageRegistry.Has);
+        var model = Controls.NavViews.Of(Counted(Model));
+        var drawn = string.Join('\n', model.Sections.SelectMany(section => section.Items.Select(entry => $"{section.Title}|{entry.Key}|{entry.Icon}|{entry.Label}|{Model.Find(entry.Key)?.OpensInBrowser}")));
+        if (drawn != _drawnMenu)
+        {
+            _drawnMenu = drawn;
+            Sidebar.Model = model;
+            foreach (var entry in Model.Entries.Where(entry => entry.OpensInBrowser))
+            {
+                if (Sidebar.Find(entry.Key) is { } item)
+                {
+                    Controls.NavViews.MarkExternal(item);
+                }
+            }
+
+            _today.OnMenuChanged();
+        }
+        else
+        {
+            ShowCounts();
+        }
+
+        LeaveWhenGone(isKnown);
+    }
+
+    private void ShowCounts()
+    {
+        foreach (var entry in Controls.NavViews.Of(Counted(Model)).Sections.SelectMany(section => section.Items))
+        {
+            Sidebar.SetBadge(entry.Key, entry.Badge, entry.BadgeTone, entry.BadgeName);
+        }
+    }
+
+    /// <summary>A count of a page of this client takes the place of the server's.</summary>
+    private static NavModel Counted(NavModel model) => new(
+        [.. model.Top.Select(CountOf)],
+        [.. model.Groups.Select(group => group with { Items = [.. group.Items.Select(CountOf)] })]);
+
+    private static NavEntry CountOf(NavEntry entry)
+    {
+        if (PageRegistry.Find(entry.Key) is not { Badge: { } own } registered)
+        {
+            return entry;
+        }
+
+        var count = own();
+        return entry with { Badge = () => count, BadgeTone = registered.Tone, BadgeName = count is { } number ? registered.BadgeName?.Invoke(number) : null };
+    }
+
+    private bool IsThere(Place place) => place.Entry is null || Model.Find(place.Key) is { OpensInBrowser: false };
+
+    /// <summary>The page belongs to a module that is off for this company or that the person may not use any more, or to a company that is gone: "Heute", with a sentence that says why.</summary>
+    private void LeaveWhenGone(bool isKnown)
+    {
+        if (_place.Entry is not { } entry || IsThere(_place) || (!isKnown && Session.HasModule(entry.ModuleId)))
+        {
+            return;
+        }
+
+        _pages.Remove(entry.Key);
+        _history.RemoveAll(place => !IsThere(place));
+        Display(new Place(NavKeys.Today, _today, null));
+        if (Session.Company is { } company)
+        {
+            _today.Tell(Session.HasModule(entry.ModuleId)
+                ? F("Für „{0}“ fehlt dir in {1} das Recht.", "You are not allowed to use “{0}” in {1}.", entry.Label, company.Name)
+                : F("„{0}“ ist in {1} nicht eingeschaltet.", "“{0}” is not switched on in {1}.", entry.Label, company.Name));
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------------- closing, keys, updates
@@ -225,27 +475,33 @@ public partial class MainWindow : MatWindow
 
     private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
     {
-        var withCommand = e.KeyModifiers.HasFlag(Ui.CommandKey.Modifier);
-        switch (e.Key)
+        switch (Shortcuts.Of(e.Key, e.PhysicalKey, e.KeyModifiers, OperatingSystem.IsMacOS()))
         {
-            case Key.D1 when withCommand:
-                e.Handled = true;
-                ShowStart();
+            case ShellCommand.Today:
+                ShowToday();
                 break;
-            case Key.OemComma when withCommand:
-                e.Handled = true;
+            case ShellCommand.Search:
+                ShowSearch();
+                break;
+            case ShellCommand.Settings:
                 ShowSettings();
                 break;
-            case Key.B when withCommand:
-                e.Handled = true;
+            case ShellCommand.FoldMenu:
                 ToggleSidebar();
                 break;
+            case ShellCommand.Back:
+                GoBack();
+                break;
+            default:
+                return;
         }
+
+        e.Handled = true;
     }
 
     private void OnKeyDownLast(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && OwnedWindows.Count == 0 && PageHost.Content is not StartPage)
+        if (e.Key == Key.Escape && OwnedWindows.Count == 0 && _place.Page != _today)
         {
             e.Handled = true;
             GoBack();

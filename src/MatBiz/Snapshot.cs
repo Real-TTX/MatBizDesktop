@@ -48,7 +48,7 @@ internal static class Snapshot
         .. new[]
         {
             "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
-            "main-start", "connection-sign-in", "main-company", "main-offline", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
+            "main-start", "connection-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
         }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
     ];
 
@@ -199,18 +199,24 @@ internal static class Snapshot
         void Shot(string name, bool waitLonger = false)
         {
             Settle(window, waitLonger);
+            for (var round = 0; window.IsLoading && round < 200; round++)
+            {
+                Settle(window); // an answer is on its way, or the search waits for the end of the typing
+            }
+
+            Settle(window);
             Save(window, folder, $"{name}-{theme}.png", report);
         }
 
         // the first start: no server yet, and the sign-in at one as it stands while the person is in the browser
-        window.ShowStart();
+        window.ShowToday();
         Shot("main-start", waitLonger: true);
         window.ShowConnection(null);
         ((ConnectionForm)window.CurrentPage!).ShowSample(SampleCompany.ServerUrl, new MatDeviceStart("", "WXYZ-1234", SampleCompany.ServerUrl, 5, 600));
         Shot("connection-sign-in");
 
         // connected, with a second server that removed this computer
-        window.ShowStart();
+        window.ShowToday();
         AppClock.Pin(new DateTimeOffset(Moment.Date.AddDays(-1).AddHours(17).AddMinutes(40), Moment.Offset));
         var removed = new Connection
         {
@@ -223,10 +229,32 @@ internal static class Snapshot
         AppClock.Pin(Moment);
         var online = new SyncStatus(SyncState.Online, SampleCompany.Connection.Host, Moment.AddSeconds(-12), CanWrite: true);
         SyncService.ShowSample(online);
-        Shot("main-company");
+        Shot("main-today");
+        window.Menu.IsFolded = true;
+        Shot("main-rail");
+        window.Menu.IsFolded = false;
         SyncService.ShowSample(online with { State = SyncState.Offline, LastSync = Moment.AddMinutes(-6), CanWrite = false });
         Shot("main-offline");
         SyncService.ShowSample(online);
+
+        // the search: with records of several kinds, and with words nothing has
+        window.ShowSearch();
+        Settle(window);
+        var search = (SearchPage)window.CurrentPage!;
+        search.Field.Text = "nord";
+        search.Field.CaretIndex = search.Field.Text.Length;
+        Shot("search");
+        search.Field.Text = "xylophon";
+        Shot("search-nothing");
+        search.Field.Text = "";
+        window.ShowToday();
+
+        // a small company, and a server without "Heute"
+        Session.OpenSample(["contacts", "invoicing"]);
+        Shot("main-two-modules");
+        Session.OpenSample(null, "home");
+        Shot("main-without-home");
+        Session.OpenSample();
         window.ShowConnections();
         Shot("connections");
         window.ShowConnection(SampleCompany.Connection.Id);

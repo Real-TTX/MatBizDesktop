@@ -62,7 +62,7 @@ public sealed partial class LanguageTests : IDisposable
             }
         }
 
-        await Look("Start");
+        await Look("Today, no server");
         window.ShowConnections();
         await Look("Connections, none");
         window.ShowConnection(null);
@@ -71,8 +71,24 @@ public sealed partial class LanguageTests : IDisposable
         form.ShowSample("https://biz.example.com", new MatDeviceStart("", "WXYZ-1234", "https://biz.example.com", 5, 600));
         await Look("Connection, code");
         Session.OpenSample();
-        window.ShowStart();
-        await Look("Start, connected");
+        window.ShowToday();
+        await TestData.UntilAsync(() => window.CurrentPage is TodayPage { Rows: 5 });
+        await Look("Today");
+        window.ShowSearch();
+        await Look("Search");
+        var search = (SearchPage)window.CurrentPage!;
+        foreach (var words in new[] { "nord", "xylophone" })
+        {
+            search.Field.Text = words;
+            await TestData.UntilAsync(() => !search.IsLoading);
+            await Look($"Search, {words}");
+        }
+
+        Session.OpenSample(null, "home", "menu");
+        window.ShowToday();
+        await TestData.UntilAsync(() => !window.IsLoading);
+        await Look("Today without its endpoint");
+        Session.OpenSample();
         window.ShowConnection(SampleCompany.Connection.Id);
         await Look("Connection");
         window.ShowConnections();
@@ -80,7 +96,7 @@ public sealed partial class LanguageTests : IDisposable
         foreach (var state in new[] { ConnectionState.Lost, ConnectionState.Refused })
         {
             AppStore.SetState(SampleCompany.Connection.Id, SampleCompany.Connection.KeyId, state);
-            foreach (var show in new Action[] { window.ShowStart, window.ShowConnections, () => window.ShowConnection(SampleCompany.Connection.Id) })
+            foreach (var show in new Action[] { window.ShowToday, window.ShowConnections, () => window.ShowConnection(SampleCompany.Connection.Id) })
             {
                 show();
                 await Look($"{state}");

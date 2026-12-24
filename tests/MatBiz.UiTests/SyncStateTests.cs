@@ -60,7 +60,7 @@ public sealed class SyncStateTests : IDisposable
         Assert.Equal("Ohne Verbindung zu biz.example.com.", ToolTip.GetTip(window.CompanySwitch.Button));
         Assert.Equal("Offline lesbar – Schreiben braucht den Server", Note(window));
         Assert.Equal("Klangwerk HiFi GmbH", window.CompanySwitch.Text);
-        Assert.Null(((StartPage)window.CurrentPage!).ActionButton); // nothing to sign in again
+        Assert.Null(((TodayPage)window.CurrentPage!).ActionButton); // nothing to sign in again
         TestData.Keep(window, "sync-offline");
 
         _biz.GoOnline();

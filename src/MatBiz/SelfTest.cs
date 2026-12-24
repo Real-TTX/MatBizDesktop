@@ -72,6 +72,21 @@ internal static class SelfTest
             return Task.FromResult($"{json.Length} characters");
         });
 
+        await Check("menu, home, search (JSON)", () =>
+        {
+            Same(SampleCompany.Menu(), ShellJson.Default.MenuDto);
+            Same(SampleCompany.Home(), ShellJson.Default.HomeDto);
+            Same(SampleCompany.Search("nord"), ShellJson.Default.SearchResultDto);
+            Same(SampleCompany.Close(SampleCompany.Home().Todos[0].Id)!, ShellJson.Default.TodoDto);
+            return Task.FromResult("");
+
+            static void Same<T>(T sent, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type)
+            {
+                var json = JsonSerializer.Serialize(sent, type);
+                Ensure(json.Length > 100 && JsonSerializer.Serialize(JsonSerializer.Deserialize(json, type)!, type) == json, $"{typeof(T).Name} did not come back as it was sent");
+            }
+        });
+
         await Check("MatBiz client API (JSON, sign-in in the browser)", async () =>
         {
             DeviceKeys.UseStoreForTests(MatTokenStore.InMemory());
@@ -100,6 +115,7 @@ internal static class SelfTest
             DeviceKeys.UseStoreForTests(MatTokenStore.InMemory());
             ServerHttp.UseHandlerForTests(server, (_, _) => Task.CompletedTask);
             CacheKinds.Reset();
+            ShellService.RegisterKinds();
             CacheKinds.Register("contacts", SampleServer.RecordType, new RecordPaths("contacts/contacts"), MatBizJson.Default.MeCompanyChoiceDto, record => record.Name, _ => "");
             SyncService.Start();
             try
@@ -169,7 +185,7 @@ internal static class SelfTest
             var window = new MainWindow();
             window.ShowFromTray();
             await Settle(20);
-            Ensure(window.CurrentPage is Pages.StartPage, "the start page is not the first one");
+            Ensure(window.CurrentPage is Pages.TodayPage, "Heute is not the first page");
             foreach (var tab in new[] { Pages.SettingsPage.GeneralTab, Pages.SettingsPage.UpdatesTab, Pages.SettingsPage.AdvancedTab })
             {
                 window.ShowSettings(tab);
@@ -189,8 +205,14 @@ internal static class SelfTest
             SyncService.ShowSample(new SyncStatus(SyncState.None));
             window.ShowConnection(SampleCompany.Connection.Id);
             await Settle();
-            window.ShowStart();
-            await Settle();
+            window.ShowToday();
+            await Settle(20);
+            Ensure(window.Menu.Entries.Count == 16 && window.Menu.Find("invoicing.Menu.Invoices") is { Badge: 3 }, "the menu does not have the modules of the company");
+            Ensure(window.CurrentPage is Pages.TodayPage { Title: "Guten Morgen, Anna" or "Guten Tag, Anna" or "Guten Abend, Anna", Rows: 5 }, "Heute does not show what needs doing");
+            window.ShowSearch();
+            ((Pages.SearchPage)window.CurrentPage!).Field.Text = "nord";
+            await Settle(20);
+            Ensure(((Pages.SearchPage)window.CurrentPage!).Rows.Count > 0, "the search found nothing");
             Session.CloseSample();
             if (OperatingSystem.IsWindows())
             {

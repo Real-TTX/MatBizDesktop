@@ -15,6 +15,7 @@ internal static class SessionCoordinator
     {
         Timer.Tick += async (_, _) => await RefreshIfDueAsync();
         Timer.Start();
+        ShellService.RegisterKinds(); // before the first cache is opened; the kinds of the modules beside it
         SyncService.Start();
         Ui.Post(async () => await ConnectionService.OpenLastAsync());
     }

@@ -31,12 +31,12 @@ public sealed class WindowTests : IDisposable
     public async Task The_first_start_says_that_no_server_is_connected()
     {
         var window = await TestData.WindowAsync();
-        Assert.IsType<StartPage>(window.CurrentPage);
+        Assert.IsType<TodayPage>(window.CurrentPage);
         Assert.True(Shows(window, "Noch kein Server verbunden"));
-        Assert.Equal(["Start", "Verbindungen", "Einstellungen"], window.Menu.Entries.Select(item => item.Label));
+        Assert.Equal(["Heute", "Verbindungen", "Einstellungen"], window.Menu.Entries.Select(item => item.Label));
         Assert.Empty(window.Menu.Model!.Problems());
         Assert.Equal("Server verbinden", window.CompanySwitch.Text);
-        Assert.Equal("Start", window.Menu.Current?.Label);
+        Assert.Equal("Heute", window.Menu.Current?.Label);
         Close(window);
     }
 
@@ -49,7 +49,7 @@ public sealed class WindowTests : IDisposable
         Assert.Equal("MatBiz", window.Menu.AppName);
         Assert.Equal("Version 0.1.0 · nightly", window.Menu.VersionText);
         Assert.True(TitleBarTests.WordMark(window)!.IsEffectivelyVisible);
-        foreach (var show in new Action[] { window.ShowStart, window.ShowConnections, () => window.ShowConnection(null), () => window.ShowSettings(), () => window.ShowSettings(SettingsPage.UpdatesTab), () => window.ShowSettings(SettingsPage.AdvancedTab) })
+        foreach (var show in new Action[] { window.ShowToday, window.ShowConnections, () => window.ShowConnection(null), () => window.ShowSettings(), () => window.ShowSettings(SettingsPage.UpdatesTab), () => window.ShowSettings(SettingsPage.AdvancedTab) })
         {
             show();
             await TestData.SettleAsync();
@@ -81,7 +81,7 @@ public sealed class WindowTests : IDisposable
         Assert.IsType<SettingsPage>(window.CurrentPage);
         Press(window, Key.Escape);
         await TestData.SettleAsync();
-        Assert.IsType<StartPage>(window.CurrentPage);
+        Assert.IsType<TodayPage>(window.CurrentPage);
 
         Press(window, Key.OemComma, Ui.CommandKey.Modifier);
         await TestData.SettleAsync();
@@ -97,7 +97,7 @@ public sealed class WindowTests : IDisposable
         Assert.IsType<ConnectionsPage>(window.CurrentPage);
         Press(window, Key.D1, Ui.CommandKey.Modifier);
         await TestData.SettleAsync();
-        Assert.IsType<StartPage>(window.CurrentPage);
+        Assert.IsType<TodayPage>(window.CurrentPage);
         Press(window, Key.B, Ui.CommandKey.Modifier);
         await TestData.SettleAsync();
         Assert.True(window.IsSidebarCollapsed);
@@ -258,10 +258,10 @@ public sealed class WindowTests : IDisposable
         foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
         {
             Avalonia.Application.Current!.RequestedThemeVariant = theme;
-            foreach (var open in new Action[] { Session.CloseSample, Session.OpenSample })
+            foreach (var open in new Action[] { Session.CloseSample, () => Session.OpenSample() })
             {
                 open();
-                foreach (var show in new Action[] { window.ShowStart, window.ShowConnections, () => window.ShowConnection(ConnectionService.Current?.Id) })
+                foreach (var show in new Action[] { window.ShowToday, window.ShowSearch, window.ShowConnections, () => window.ShowConnection(ConnectionService.Current?.Id) })
                 {
                     show();
                     await TestData.SettleAsync(2);
@@ -294,14 +294,14 @@ public sealed class WindowTests : IDisposable
         (window.Width, window.Height) = (window.MinWidth, window.MinHeight);
         foreach (var (name, show) in new (string, Action)[]
                  {
-                     ("start", window.ShowStart), ("connections", window.ShowConnections), ("connection", () => window.ShowConnection(SampleCompany.Connection.Id)),
+                     ("today", window.ShowToday), ("search", () => SearchFor(window, "nord")), ("connections", window.ShowConnections), ("connection", () => window.ShowConnection(SampleCompany.Connection.Id)),
                      ("general", () => window.ShowSettings(SettingsPage.GeneralTab)), ("updates", () => window.ShowSettings(SettingsPage.UpdatesTab)),
                      ("advanced", () => window.ShowSettings(SettingsPage.AdvancedTab)), ("about", window.ShowAbout),
                  })
         {
             show();
             await TestData.SettleAsync();
-            Assert.Equal(960, window.Bounds.Width);
+            Assert.Equal((860, 210), (window.Bounds.Width, window.Menu.Bounds.Width)); // below 900 the menu is narrow
             var cut = window.GetVisualDescendants().OfType<Control>()
                 .Where(control => control is (TextBlock or Button or ComboBox or ToggleSwitch) && control.IsEffectivelyVisible)
                 .Where(control => control.TranslatePoint(new Point(control.Bounds.Width, 0), window) is { } right && right.X > window.Bounds.Width)
@@ -311,6 +311,12 @@ public sealed class WindowTests : IDisposable
         }
 
         Close(window);
+    }
+
+    private static void SearchFor(MainWindow window, string words)
+    {
+        window.ShowSearch();
+        ((SearchPage)window.CurrentPage!).Field.Text = words;
     }
 
     [AvaloniaFact]

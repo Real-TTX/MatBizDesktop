@@ -35,7 +35,7 @@ public sealed class ConnectionSignInTests : IDisposable
     {
         var window = await TestData.WindowAsync();
         Assert.Equal("Server verbinden", window.CompanySwitch.Text);
-        WindowTests.Click(((StartPage)window.CurrentPage!).ActionButton!);
+        WindowTests.Click(((TodayPage)window.CurrentPage!).ActionButton!);
         await TestData.SettleAsync();
         var form = (ConnectionForm)window.CurrentPage!;
         Assert.Equal("Anmelden im Browser", Label(form.SignInButton));
@@ -103,7 +103,7 @@ public sealed class ConnectionSignInTests : IDisposable
         // leaving the page: allowed too late, nothing is connected
         signIn = form.SignInAsync();
         await TestData.UntilAsync(() => form.CodeText.Text == FakeMatBiz.UserCode);
-        window.ShowStart();
+        window.ShowToday();
         await signIn;
         _biz.Approve();
         await TestData.SettleAsync();
@@ -184,7 +184,7 @@ public sealed class ConnectionSignInTests : IDisposable
     public async Task The_connections_page_uses_the_fixed_words()
     {
         var window = await TestData.WindowAsync();
-        Assert.Equal(["Start", "Verbindungen", "Einstellungen"], window.Menu.Entries.Select(entry => entry.Label));
+        Assert.Equal(["Heute", "Verbindungen", "Einstellungen"], window.Menu.Entries.Select(entry => entry.Label));
         WindowTests.Click(window.Menu.Find("connections")!);
         await TestData.SettleAsync();
         var page = (ConnectionsPage)window.CurrentPage!;
@@ -232,9 +232,9 @@ public sealed class ConnectionSignInTests : IDisposable
         Assert.Equal(("Klangwerk HiFi GmbH", "Mat.Danger", false), (window.CompanySwitch.Text, window.CompanySwitch.DotColour, window.CompanySwitch.HasArrow));
         TestData.Keep(window, "connection-lost");
 
-        window.ShowStart();
+        window.ShowToday();
         await TestData.SettleAsync();
-        var button = ((StartPage)window.CurrentPage!).ActionButton!;
+        var button = ((TodayPage)window.CurrentPage!).ActionButton!;
         Assert.Equal("Neu verbinden", Label(button));
         WindowTests.Click(button);
         await TestData.SettleAsync();
