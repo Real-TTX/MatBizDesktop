@@ -5,12 +5,12 @@
 Der Desktop-Client von **[MatBiz](https://github.com/Real-TTX/MatBiz)**, dem modularen ERP. Der Server und die Web-App liegen im
 Haupt-Repo [Real-TTX/MatBiz](https://github.com/Real-TTX/MatBiz); hier liegt nur das Programm für den Computer.
 
-![Startseite](docs/images/main-start-light.png)
+![Heute](docs/images/main-today-light.png)
 
 ## Stand
 
-Das Programm ist im Aufbau. Es startet, installiert und aktualisiert sich selbst und meldet sich im Browser an einem MatBiz-Server an;
-Daten zeigt es noch nicht.
+Das Programm ist im Aufbau. Es installiert und aktualisiert sich selbst, meldet sich im Browser an einem MatBiz-Server an und zeigt das
+Menü der Firma, „Heute“ und die Suche. Die Seiten der Module öffnen sich noch im Browser.
 
 | | |
 |---|---|
