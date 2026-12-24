@@ -351,6 +351,10 @@ public partial class MainWindow : MatWindow
             BuildMenu();
             Follow(isKnown: true);
         }
+        else if (answer.State == AnswerState.NotReached && _left is not null && ShellService.LastMenu() is not null)
+        {
+            Follow(isKnown: true); // nobody knows better now than the menu of the last time
+        }
     }
 
     private void OnSessionChanged(object? sender, EventArgs e) => Ui.Post(() =>
@@ -368,7 +372,7 @@ public partial class MainWindow : MatWindow
         }
 
         BuildMenu();
-        Follow(isKnown: _left is not null && ShellService.LastMenu() is not null);
+        Follow(isKnown: false); // the menu that stands there is the one of the last time: the new one is on its way
     });
 
     /// <summary>The counts of the client's own pages come from the cache.</summary>
@@ -430,7 +434,7 @@ public partial class MainWindow : MatWindow
 
     /// <summary>
     /// The open page follows the menu. Another company: its own page of the same entry. An entry that is gone (its module is off, the person may not use it any more, the company is gone): "Heute", with
-    /// a sentence. <paramref name="isKnown"/>: the menu is an answer of the server; before that an entry may only be missing because it is not known yet, and "Heute" waits for it.
+    /// a sentence. <paramref name="isKnown"/>: the menu is an answer of the server, or the last one of a server that does not answer; before that an entry may only be missing because it is not known yet, and "Heute" waits for it.
     /// </summary>
     private void Follow(bool isKnown)
     {

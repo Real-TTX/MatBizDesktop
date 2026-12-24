@@ -132,6 +132,43 @@ public sealed class ShellTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task The_menu_of_the_last_visit_is_no_answer_until_the_server_does_not_give_one()
+    {
+        PageRegistry.Register(Orders, () => new TextBlock { Text = "Aufträge", Tag = Session.Company!.Name });
+        _biz.Rights = ["sales.quotes.read"];
+        var window = await OpenAsync();
+
+        // the other company was open today, and its menu had no orders then
+        var full = SampleCompany.Menu(SampleCompany.OtherId);
+        _biz.MenuInstead = full with { Groups = [.. full.Groups.Select(group => group with { Items = [.. group.Items.Where(item => item.Key != Orders)] })] };
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        await TestData.UntilAsync(() => !window.IsLoading && Session.Company?.Id == SampleCompany.OtherId && window.Model.Find(Orders) is null);
+        _biz.MenuInstead = null;
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
+        await TestData.UntilAsync(() => !window.IsLoading && window.Model.Find(Orders) is not null);
+        await ClickAsync(window, Orders);
+
+        // it has them by now: no word before its menu is here, then the page
+        var menu = _biz.HoldCall("GET menu");
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        await TestData.UntilAsync(() => window.CurrentPage is TodayPage);
+        await TestData.SettleAsync();
+        Assert.False(Today(window).Message.HasMessage);
+        menu.SetResult();
+        await TestData.UntilAsync(() => window.CurrentPage is TextBlock { Tag: "Alpenklang Handels GmbH" });
+
+        // a server that does not answer: the menu of the last time counts
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
+        await TestData.UntilAsync(() => window.CurrentPage is TextBlock { Tag: "Klangwerk HiFi GmbH" } && !window.IsLoading);
+        ShellService.Remember(Session.Access!.KeyId, SampleCompany.OtherId, full with { Groups = [] });
+        (_biz.Trouble, _biz.TroubleOnly) = (HttpStatusCode.ServiceUnavailable, "GET menu");
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        await TestData.UntilAsync(() => window.CurrentPage is TodayPage { Message.HasMessage: true });
+        Assert.Equal("„Aufträge“ steht dir in Alpenklang Handels GmbH nicht zur Verfügung.", Today(window).Message.Text);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
     public async Task Who_goes_on_meanwhile_is_not_called_back_to_the_page_of_the_company_before()
     {
         PageRegistry.Register(Orders, () => new TextBlock { Text = "Aufträge" });
@@ -466,12 +503,12 @@ public sealed class ShellTests : IDisposable
         var page = Today(window);
         await TestData.UntilAsync(() => page.Rows == 5 && page.DoneButtons[0].IsEnabled && !window.IsLoading);
 
-        // a double click: the server is fast, and the next point stands under the pointer when the second press comes
+        // a double and a triple click: the server is fast, and the next point stands under the pointer when the second press comes
         WindowTests.Click(page.DoneButtons[0]);
         await TestData.UntilAsync(() => page.Rows == 4 && !window.IsLoading);
-        for (var press = 0; press < 3; press++)
+        for (var press = 0; press < 2; press++)
         {
-            AppClock.Pin(AppClock.UtcNow.AddMilliseconds(300));
+            AppClock.Pin(AppClock.UtcNow.AddMilliseconds(200));
             WindowTests.Click(page.DoneButtons[0]);
             await TestData.SettleAsync();
         }
@@ -501,6 +538,79 @@ public sealed class ShellTests : IDisposable
         WindowTests.Close(window);
 
         int Closings() => _biz.Calls.Count(call => call.Name.StartsWith("POST todos/", StringComparison.Ordinal));
+    }
+
+    [AvaloniaFact]
+    public async Task Points_ticked_off_one_after_the_other_are_all_closed()
+    {
+        SyncService.Start();
+        var window = await OpenAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        var page = Today(window);
+        await TestData.UntilAsync(() => page.Rows == 5 && page.DoneButtons[0].IsEnabled && !window.IsLoading);
+        var ids = page.DoneButtons.Select(button => (Guid)button.Tag!).ToList();
+
+        // a slow server: the press on another row is one of its own, the list has not moved
+        var held = _biz.HoldCall($"POST todos/{ids[3]}/close");
+        WindowTests.Click(page.DoneButtons[3]);
+        AppClock.Pin(AppClock.UtcNow.AddMilliseconds(100));
+        WindowTests.Click(page.DoneButtons[4]);
+        await TestData.UntilAsync(() => Closings().Contains(ids[4]) && page.Rows == 4);
+        held.SetResult();
+        await TestData.UntilAsync(() => page.Rows == 3 && !window.IsLoading);
+
+        // the rows above the closed ones have not moved: a press there counts at once
+        AppClock.Pin(AppClock.UtcNow.AddMilliseconds(100));
+        WindowTests.Click(page.DoneButtons[2]);
+        await TestData.UntilAsync(() => page.Rows == 2 && !window.IsLoading);
+
+        // somebody presses the same place every 0.3 s: what is ignored does not begin the time anew
+        WindowTests.Click(page.DoneButtons[0]);
+        await TestData.UntilAsync(() => page.Rows == 1 && !window.IsLoading);
+        for (var press = 0; press < 2; press++)
+        {
+            AppClock.Pin(AppClock.UtcNow.AddMilliseconds(300));
+            WindowTests.Click(page.DoneButtons[0]);
+            await TestData.SettleAsync();
+        }
+
+        await TestData.UntilAsync(() => page.Rows == 0);
+        Assert.Equal(ids.Order(), Closings().Order());
+        WindowTests.Close(window);
+
+        List<Guid> Closings() => [.. _biz.Calls.Where(call => call.Name.StartsWith("POST todos/", StringComparison.Ordinal)).Select(call => Guid.Parse(call.Name.Split('/')[1]))];
+    }
+
+    [AvaloniaFact]
+    public async Task The_keyboard_comes_back_to_a_point_the_server_did_not_answer_for()
+    {
+        SyncService.Start();
+        var window = await OpenAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        var page = Today(window);
+        await TestData.UntilAsync(() => page.Rows == 5 && page.DoneButtons[0].IsEnabled && !window.IsLoading);
+
+        // the server goes away with the call: the message comes, the sync finds out and every button is off
+        _biz.GoOffline();
+        page.DoneButtons[2].Focus(NavigationMethod.Tab);
+        Press(page.DoneButtons[2], Key.Enter);
+        await TestData.UntilAsync(() => page.Message.HasMessage && page.DoneButtons.All(button => !button.IsEnabled));
+        Assert.Null(window.FocusManager!.GetFocusedElement() as Button);
+        _biz.GoOnline();
+        await SyncService.SyncNowAsync();
+        await TestData.UntilAsync(() => page.DoneButtons.All(button => button.IsEnabled));
+        Assert.True(page.DoneButtons[2].IsFocused);
+
+        // who went on meanwhile stays there
+        _biz.GoOffline();
+        await SyncService.SyncNowAsync();
+        await TestData.UntilAsync(() => page.DoneButtons.All(button => !button.IsEnabled));
+        window.Menu.Entries[0].Focus(NavigationMethod.Tab);
+        _biz.GoOnline();
+        await SyncService.SyncNowAsync();
+        await TestData.UntilAsync(() => page.DoneButtons.All(button => button.IsEnabled));
+        Assert.True(window.Menu.Entries[0].IsFocused);
+        WindowTests.Close(window);
     }
 
     [AvaloniaFact]
@@ -844,6 +954,33 @@ public sealed class ShellTests : IDisposable
         await TestData.SettleAsync();
         Assert.Equal(asked + 1, _biz.CallsOf("GET search").Count);
         Assert.DoesNotContain(TextsOf(page), text => text.Contains("Server", StringComparison.Ordinal));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Enter_asks_a_server_that_was_away_as_the_page_says()
+    {
+        SyncService.Start();
+        var window = await OpenAsync();
+        Assert.True(await SyncService.SyncNowAsync());
+        window.ShowSearch();
+        await TestData.SettleAsync();
+        var page = (SearchPage)window.CurrentPage!;
+        _biz.GoOffline();
+        await SyncService.SyncNowAsync();
+        page.Field.Text = "nordlicht";
+        await TestData.UntilAsync(() => page.Page.Body is TextBlock && !page.IsLoading);
+        Assert.Equal("Der Server antwortet nicht, mit Enter fragst du ihn noch einmal.", ((TextBlock)page.Page.Body!).Text);
+
+        // the server is back, the sync has not noticed yet: Enter asks it, and the sync hears of it
+        _biz.GoOnline();
+        var asked = _biz.CallsOf("GET search").Count;
+        Assert.Equal(SyncState.Offline, SyncService.Status.State);
+        _data.Opened.Clear();
+        Press(page.Field, Key.Enter);
+        await TestData.UntilAsync(() => page.Rows.Count > 0 && !page.IsLoading && _data.Opened.Count > 0);
+        Assert.Equal(asked + 1, _biz.CallsOf("GET search").Count);
+        await TestData.UntilAsync(() => SyncService.CanWrite);
         WindowTests.Close(window);
     }
 

@@ -86,7 +86,10 @@ public static class ShellService
     /// The records with these words, by kind, at most <see cref="MostOfAKind"/> of each. Without an answer of the server the state says so (<see cref="AnswerState.NotReached"/>, or
     /// <see cref="AnswerState.Missing"/> when it has no search) and the records are the ones of the cache. Fewer than <see cref="ShortestSearch"/> letters find nothing.
     /// </summary>
-    public static async Task<ServerAnswer<SearchResultDto>> SearchAsync(string text, CancellationToken ct = default)
+    /// <param name="text">The words.</param>
+    /// <param name="isAsked">The person asked for the server's answer (Enter): it is asked although it was away a moment ago, unless this computer has records to show.</param>
+    /// <param name="ct">Ends the waiting.</param>
+    public static async Task<ServerAnswer<SearchResultDto>> SearchAsync(string text, bool isAsked = false, CancellationToken ct = default)
     {
         var words = (text ?? "").Trim();
         if (words.Length < ShortestSearch)
@@ -96,18 +99,25 @@ public static class ShellService
 
         words = words.Length > LongestSearch ? words[..LongestSearch] : words;
         var state = AnswerState.NotReached;
-        if (SyncService.Status.State != SyncState.Offline) // known to be away: nobody waits for that once more
+        var isAway = SyncService.Status.State == SyncState.Offline;
+        var known = isAway ? FromCache(words) : null;
+        if (!isAway || (isAsked && known!.Count == 0)) // known to be away: nobody waits for that once more, unless they ask for it
         {
             var answer = await AskAsync($"search?q={Uri.EscapeDataString(words)}&perType={MostOfAKind}", ShellJson.Default.SearchResultDto, ct).ConfigureAwait(false);
             if (answer.State is AnswerState.Here or AnswerState.Outdated)
             {
+                if (isAway)
+                {
+                    SyncService.Open?.Wake(); // it is back: the sync need not find that out by itself
+                }
+
                 return answer;
             }
 
             state = answer.State;
         }
 
-        return new ServerAnswer<SearchResultDto>(state, new SearchResultDto(words, FromCache(words)));
+        return new ServerAnswer<SearchResultDto>(state, new SearchResultDto(words, known ?? FromCache(words)));
     }
 
     /// <summary>

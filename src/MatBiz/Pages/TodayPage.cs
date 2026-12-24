@@ -41,7 +41,8 @@ public sealed class TodayPage : UserControl
     private HomePeriod? _wanted;
     private bool _isShowingPeriod;
     private string? _said; // the sentence about the connection, while the page shows one
-    private DateTimeOffset? _pressed; // the last press on an "Erledigt", or the moment its point left the list
+    private (DateTimeOffset At, HashSet<Guid> Above)? _moved; // when a point left the list last, and the points that stand where they stood
+    private (Guid Todo, NavigationMethod How)? _unfocused; // the point whose "Erledigt" had the keyboard when it was switched off
 
     public TodayPage()
     {
@@ -117,6 +118,7 @@ public sealed class TodayPage : UserControl
         ConnectionService.Changed -= OnChanged;
         Session.Changed -= OnChanged;
         SyncService.StatusChanged -= OnStatusChanged;
+        _unfocused = null;
         _page.Message.Hide();
     }
 
@@ -132,8 +134,30 @@ public sealed class TodayPage : UserControl
         }
     });
 
-    /// <summary>"Erledigt" is off without the server, and for a point whose call is on its way.</summary>
-    private void ShowWhatCanBeClosed() => _doneButtons.ForEach(button => button.IsEnabled = CanBeClosed((Guid)button.Tag!));
+    /// <summary>
+    /// "Erledigt" is off without the server, and for a point whose call is on its way. A button that is switched off loses the keyboard: it comes back to the one of the same point, also when the
+    /// list was drawn anew meanwhile, unless the person is somewhere else by then.
+    /// </summary>
+    private void ShowWhatCanBeClosed()
+    {
+        foreach (var button in _doneButtons)
+        {
+            var todo = (Guid)button.Tag!;
+            var isOn = CanBeClosed(todo);
+            if (!isOn && button.FocusWithin() is { } how)
+            {
+                _unfocused = (todo, how);
+            }
+
+            button.IsEnabled = isOn;
+        }
+
+        if (_unfocused is { } last && _doneButtons.Find(button => last.Todo.Equals(button.Tag)) is { IsEnabled: true } back)
+        {
+            _unfocused = null;
+            Ui.GiveFocusBack(back, last.How);
+        }
+    }
 
     private bool CanBeClosed(Guid todo) => SyncService.CanWrite && !_closing.Contains(todo);
 
@@ -183,6 +207,7 @@ public sealed class TodayPage : UserControl
         {
             (_company, _home, _hasAnswer, _wanted) = (Session.Client, null, false, null);
             _closed.Clear();
+            (_moved, _unfocused) = (null, null);
             _page.Message.Hide(); // it spoke of the company before
         }
 
@@ -332,7 +357,7 @@ public sealed class TodayPage : UserControl
 
     private async Task CloseAsync(TodoDto todo, WriteAttempt attempt, Button button)
     {
-        if (IsSecondPress() || !_closing.Add(todo.Id))
+        if (IsSecondPress(todo.Id) || !_closing.Add(todo.Id))
         {
             return;
         }
@@ -368,12 +393,12 @@ public sealed class TodayPage : UserControl
 
         if (closed is null)
         {
-            Ui.GiveFocusBack(_doneButtons.Find(shown => todo.Id.Equals(shown.Tag)), method); // the one of this point, also when the list was drawn anew meanwhile
             return;
         }
 
         _closed[todo.Id] = Math.Max(closed.Revision, todo.Revision);
-        _pressed = AppClock.UtcNow;
+        _unfocused = null;
+        NoteMove(todo.Id, isByKeyboard: method is not null);
         Show();
         _answer.Ask(); // the next point moves up
         if (method is { } how)
@@ -384,15 +409,25 @@ public sealed class TodayPage : UserControl
     }
 
     /// <summary>
-    /// The second press of a double click, or one more for a point that has just left the list: the next point stands in its place by then, and nobody chose that one. What comes within the time of a
-    /// double click does nothing.
+    /// The second press of a double click, or one more for a point that has just left the list: another point stands in its place by then, and nobody chose that one. For the time of a double click
+    /// after the list moved, the points that moved cannot be closed; those above stand where they stood.
     /// </summary>
-    private bool IsSecondPress()
+    private bool IsSecondPress(Guid todo) => HasJustMoved() && !_moved!.Value.Above.Contains(todo);
+
+    private bool HasJustMoved() =>
+        _moved is { } moved && (AppClock.UtcNow - moved.At).Duration() < (TopLevel.GetTopLevel(this)?.PlatformSettings?.GetDoubleTapTime(PointerType.Mouse) ?? TimeSpan.FromMilliseconds(500));
+
+    /// <summary>A point leaves the list: what stood below it moves up. The keyboard moves too, to the first point, so none is left where it was.</summary>
+    private void NoteMove(Guid closed, bool isByKeyboard)
     {
-        var limit = TopLevel.GetTopLevel(this)?.PlatformSettings?.GetDoubleTapTime(PointerType.Mouse) ?? TimeSpan.FromMilliseconds(500);
-        var isSecond = _pressed is { } at && (AppClock.UtcNow - at).Duration() < limit;
-        _pressed = AppClock.UtcNow;
-        return isSecond;
+        var shown = _doneButtons.ConvertAll(button => (Guid)button.Tag!);
+        HashSet<Guid> above = isByKeyboard ? [] : [.. shown.Take(Math.Max(0, shown.IndexOf(closed)))];
+        if (HasJustMoved())
+        {
+            above.IntersectWith(_moved!.Value.Above);
+        }
+
+        _moved = (AppClock.UtcNow, above);
     }
 
     /// <summary>The ways to the pages while the server has nothing to say: the ones of this program, and while it has none those in the browser.</summary>

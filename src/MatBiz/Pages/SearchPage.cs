@@ -120,14 +120,16 @@ public sealed class SearchPage : UserControl
         Ask(isTyping: false);
     }
 
-    private void Ask(bool isTyping = true)
+    /// <param name="isTyping">More letters may follow: it waits a moment.</param>
+    /// <param name="isAsked">Enter: the server is asked although it was away a moment ago.</param>
+    private void Ask(bool isTyping = true, bool isAsked = false)
     {
         _asked?.Cancel();
         _asked = new CancellationTokenSource();
-        _search = SearchAsync(Words, isTyping, _asked.Token);
+        _search = SearchAsync(Words, isTyping, isAsked, _asked.Token);
     }
 
-    private async Task SearchAsync(string words, bool isTyping, CancellationToken ct)
+    private async Task SearchAsync(string words, bool isTyping, bool isAsked, CancellationToken ct)
     {
         try
         {
@@ -143,7 +145,7 @@ public sealed class SearchPage : UserControl
                 await Pause.WaitAsync(Typing, ct);
             }
 
-            var answer = await ShellService.SearchAsync(words, ct);
+            var answer = await ShellService.SearchAsync(words, isAsked, ct);
             ct.ThrowIfCancellationRequested();
             if (answer.Value is { } result)
             {
@@ -185,7 +187,7 @@ public sealed class SearchPage : UserControl
         var words = Words;
         if (_result.Text != words || _state == AnswerState.NotReached)
         {
-            Ask(isTyping: false);
+            Ask(isTyping: false, isAsked: true);
             var search = _search;
             await search;
             if (search != _search)
