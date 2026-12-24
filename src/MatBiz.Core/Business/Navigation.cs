@@ -187,7 +187,7 @@ public static class ClientModules
         ModuleIds.Channels => [new("channels.Menu.Channels", T("Vertriebskanäle", "Sales channels"), "store", null, "/channels")],
         ModuleIds.Payments => [new("payments.Menu.Payments", T("Zahlungen", "Payments"), "dollar", "payments.read", "/payments/Payments")],
         ModuleIds.Tax => [new("tax.Menu.Tax", T("Steuer", "Tax"), "percent", null, "/tax")],
-        ModuleIds.Reports => [new("reports.Menu.Reports", T("Auswertungen", "Reports"), "chart-column", null, "/reports")],
+        ModuleIds.Reports => [new("reports.Module.Name", T("Auswertungen", "Reports"), "bar-chart", "reports.read", "/reports")],
         _ => [],
     };
 

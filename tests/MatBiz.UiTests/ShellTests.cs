@@ -154,7 +154,7 @@ public sealed class ShellTests : IDisposable
         var window = await OpenAsync();
         window.Height = 600;
         await TestData.SettleAsync();
-        var entry = window.Menu.Find("reports.Menu.Reports") ?? window.Menu.Entries.Last(item => window.Model.Find(item.Key!)?.OpensInBrowser == true);
+        var entry = window.Menu.Find("reports.Module.Name") ?? window.Menu.Entries.Last(item => window.Model.Find(item.Key!)?.OpensInBrowser == true);
         var groups = entry.GetVisualAncestors().OfType<ScrollViewer>().First();
         Assert.True(groups.Extent.Height > groups.Viewport.Height, "the menu has to be longer than its room");
         groups.Offset = new Vector(0, groups.Extent.Height - groups.Viewport.Height);

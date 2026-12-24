@@ -41,7 +41,7 @@ public sealed class NavigationTests : IDisposable
             {"area":"Finance","title":"Finanzen","items":[
               {"key":"payments.Menu.Payments","title":"Zahlungen","href":"/payments/Payments","icon":"dollar","moduleId":"payments","badge":null,"children":[],"also":[]},
               {"key":"tax.Menu.Tax","title":"Steuer","href":"/tax","icon":"percent","moduleId":"tax","badge":null,"children":[],"also":[]},
-              {"key":"reports.Menu.Reports","title":"Auswertungen","href":"/reports","icon":"chart-column","moduleId":"reports","badge":null,"children":[],"also":[]}]}
+              {"key":"reports.Module.Name","title":"Auswertungen","href":"/reports","icon":"bar-chart","moduleId":"reports","badge":null,"children":[],"also":[]}]}
           ],
           "manage": [{"key":"settings","title":"Einstellungen","href":"/Settings","icon":"settings","moduleId":"kernel","badge":null,"children":[],"also":[]}]
         }

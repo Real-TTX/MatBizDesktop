@@ -59,7 +59,7 @@ internal static partial class SampleCompany
                 new("channels", T("Vertriebskanäle", "Sales channels"), "goods", "store", 40),
                 new("payments", T("Zahlungen & Mahnwesen", "Payments & dunning"), "finance", "dollar", 10),
                 new("tax", T("Steuer", "Tax"), "finance", "percent", 20),
-                new("reports", T("Auswertungen", "Reports"), "finance", "chart-column", 30),
+                new("reports", T("Auswertungen", "Reports"), "finance", "bar-chart", 30),
             }.Where(module => only?.Contains(module.Id) ?? (!isOther || module.Id is "contacts" or "sales" or "items")),
         ];
         return new MeDto(
