@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using System.Web;
 using MatBiz.Contracts.Client;
 using MatBiz.Contracts.Home;
+using MatBiz.Contracts.Shell;
 using MatBiz.Contracts.Todos;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
@@ -87,6 +88,9 @@ internal sealed class FakeMatBiz : HttpMessageHandler
 
     /// <summary>What <c>home</c> answers instead.</summary>
     public HomeDto? HomeInstead { get; set; }
+
+    /// <summary>What <c>menu</c> answers instead.</summary>
+    public MenuDto? MenuInstead { get; set; }
 
     /// <summary>The modules of the sample company that are on; null: all.</summary>
     public IReadOnlyCollection<string>? Modules
@@ -303,6 +307,11 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         if (path == "home" && HomeInstead is { } home)
         {
             return Text(HttpStatusCode.OK, JsonSerializer.Serialize(home, ShellJson.Default.HomeDto));
+        }
+
+        if (path == "menu" && MenuInstead is { } menu)
+        {
+            return Text(HttpStatusCode.OK, JsonSerializer.Serialize(menu, ShellJson.Default.MenuDto));
         }
 
         if (isOfShell)

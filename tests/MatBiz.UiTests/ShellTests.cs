@@ -555,16 +555,17 @@ public sealed class ShellTests : IDisposable
         WindowTests.Click(page.DoneButtons[3]);
         AppClock.Pin(AppClock.UtcNow.AddMilliseconds(100));
         WindowTests.Click(page.DoneButtons[4]);
-        await TestData.UntilAsync(() => Closings().Contains(ids[4]) && page.Rows == 4);
+        await TestData.UntilAsync(() => Closings().Contains(ids[4]) && !IsShown(ids[4]));
         held.SetResult();
         await TestData.UntilAsync(() => page.Rows == 3 && !window.IsLoading);
 
-        // the rows above the closed ones have not moved: a press there counts at once
-        AppClock.Pin(AppClock.UtcNow.AddMilliseconds(100));
+        // the rows above the closed one have not moved: a press there counts at once
+        LetTimePass();
         WindowTests.Click(page.DoneButtons[2]);
         await TestData.UntilAsync(() => page.Rows == 2 && !window.IsLoading);
+        AppClock.Pin(AppClock.UtcNow.AddMilliseconds(100));
 
-        // somebody presses the same place every 0.3 s: what is ignored does not begin the time anew
+        // then somebody presses the same place every 0.3 s: what is ignored does not begin the time anew
         WindowTests.Click(page.DoneButtons[0]);
         await TestData.UntilAsync(() => page.Rows == 1 && !window.IsLoading);
         for (var press = 0; press < 2; press++)
@@ -577,6 +578,8 @@ public sealed class ShellTests : IDisposable
         await TestData.UntilAsync(() => page.Rows == 0);
         Assert.Equal(ids.Order(), Closings().Order());
         WindowTests.Close(window);
+
+        bool IsShown(Guid id) => page.DoneButtons.Any(button => id.Equals(button.Tag));
 
         List<Guid> Closings() => [.. _biz.Calls.Where(call => call.Name.StartsWith("POST todos/", StringComparison.Ordinal)).Select(call => Guid.Parse(call.Name.Split('/')[1]))];
     }

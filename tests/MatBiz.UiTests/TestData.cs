@@ -52,6 +52,7 @@ internal sealed class TestData : IDisposable
         Session.Reset();
         CacheKinds.Reset();
         PageRegistry.Reset();
+        ShellService.Reset();
         Pause.ForTests = (time, ct) => time < TimeSpan.FromSeconds(3) ? Task.CompletedTask : Task.Delay(Timeout.Infinite, ct); // the sync goes on when a test says so (SyncNowAsync)
         AccessPolicy.UsePolicyReaderForTests(_ => false);
         AutostartService.UseInMemoryEntry(false);

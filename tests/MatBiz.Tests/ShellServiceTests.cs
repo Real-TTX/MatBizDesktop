@@ -199,6 +199,13 @@ public sealed class ShellServiceTests : SyncWorld
         Assert.Equal((AnswerState.NotReached, 0), (nothing.State, nothing.Value!.Groups.Count));
         Assert.Equal(asked, Biz.CallsOf("GET search").Count);
 
+        // somebody asks for it (Enter): this computer has hits, those are shown at once; it has none, the server is asked, and the sync hears that it is back
+        Biz.GoOnline();
+        Assert.Equal(AnswerState.NotReached, (await ShellService.SearchAsync("studio", isAsked: true)).State);
+        Assert.Equal(asked, Biz.CallsOf("GET search").Count);
+        Assert.Equal(AnswerState.Here, (await ShellService.SearchAsync("xylophon", isAsked: true)).State);
+        Assert.Equal(asked + 1, Biz.CallsOf("GET search").Count);
+
         async Task Finds(AnswerState state)
         {
             var found = await ShellService.SearchAsync("nord");
