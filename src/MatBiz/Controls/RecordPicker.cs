@@ -72,6 +72,16 @@ internal sealed class RecordPicker : AutoCompleteBox
         }
     }
 
+    /// <summary>Whoever saves while the list is still open picked nobody: from now on the field names the record its text names, or none.</summary>
+    public void Settle()
+    {
+        if (IsDropDownOpen)
+        {
+            IsDropDownOpen = false;
+            Follow();
+        }
+    }
+
     /// <summary>Picks a record as a person would (tests).</summary>
     internal void Pick(PickEntry entry)
     {

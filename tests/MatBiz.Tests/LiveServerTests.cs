@@ -179,6 +179,13 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         Assert.Contains("a search for one letter: 200 application/json count groups text; 0", talk);
         Assert.Contains(talk, line => line.StartsWith("the point closed again: 200 ", StringComparison.Ordinal) && line.EndsWith("True Done", StringComparison.Ordinal));
         Assert.Contains("a point nobody has: 404 application/problem+json not_found", talk);
+        Assert.Contains("an action it does not have: 422 action_not_allowed at action, in current False", talk);
+        Assert.Contains("cancelled without a reason: 422 required at reason, in current False", talk);
+        Assert.Contains("the copy has an id False, its line False, a currency True, a day of supply False", talk);
+        Assert.Contains("a bill of an order nobody confirmed: 422 source_not_issued at Sources, in current False", talk);
+        Assert.Contains("open: 4 -2", talk);
+        Assert.Contains("its lines: Item 3 at 20.00 from one True Text 0 at 0.00 from one False Item -1 at 5.00 from one True", talk.Select(line => line.Replace(',', '.')));
+        Assert.Contains("now: Gross 23.80 0.00 5.00 kept 7.00 kept 29.75", talk.Select(line => line.Replace(',', '.')));
     }
 
     /// <summary>Signs in as the program does; the person signs in at the server when needed, compares the code and decides. What goes wrong in the browser ends the sign-in and fails the test.</summary>
@@ -427,7 +434,50 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await PartAsync("cancelled without a reason", "POST", invoicePath + "/actions/cancel", new JsonObject { ["revision"] = invoice["revision"]!.GetValue<long>() });
         var credit = await PartAsync("a credit note", "POST", invoicePath + "/counter", new JsonObject { ["id"] = Guid.NewGuid().ToString("D"), ["lines"] = new JsonArray(new JsonObject { ["lineId"] = invoice["lines"]![0]!["id"]!.GetValue<string>(), ["quantity"] = 1 }) });
         lines.Add($"{credit["typeId"]} {credit["kind"]} {credit["phase"]}, {credit["totals"]?["net"]?.GetValue<decimal>():0.00}");
+        await PartAsync("the invoice cancelled while its credit note is a draft", "POST", invoicePath + "/actions/cancel", new JsonObject { ["revision"] = invoice["revision"]!.GetValue<long>(), ["reason"] = "Wrong" });
+        await PartAsync("a credit note of more than is left", "POST", invoicePath + "/counter", new JsonObject { ["lines"] = new JsonArray(new JsonObject { ["lineId"] = invoice["lines"]![0]!["id"]!.GetValue<string>(), ["quantity"] = 3 }) });
         await PartAsync("the credit note deleted", "DELETE", $"invoicing/credit-notes/{credit["id"]}", new JsonObject { ["revision"] = credit["revision"]!.GetValue<long>() });
+        await PartAsync("cancelled with too many words", "POST", invoicePath + "/actions/cancel", new JsonObject { ["revision"] = invoice["revision"]!.GetValue<long>(), ["reason"] = new string('x', 1001) });
+        await PartAsync("a second order from the quote", "POST", quotePath + "/order", new JsonObject { ["id"] = Guid.NewGuid().ToString("D") });
+
+        // a copy has no ids of its own
+        var copy = await PartAsync("what a copy starts with", "POST", "sales/quotes/prepare", new JsonObject { ["copyOf"] = quote["id"]!.GetValue<string>() });
+        lines.Add($"the copy has an id {copy["id"] is not null}, its line {copy["lines"]?[0]?["id"] is not null}, a currency {copy["currency"] is not null}, a day of supply {copy["supplyDate"] is not null}");
+        await PartAsync("a copy of another type", "POST", "sales/orders/prepare", new JsonObject { ["copyOf"] = quote["id"]!.GetValue<string>() });
+
+        // an order with an agreed price and a deduction becomes a bill in parts
+        var goods = Guid.NewGuid().ToString("D");
+        await PartAsync("an item with a price", "POST", "items", new JsonObject { ["id"] = goods, ["name"] = "The talk of the tests", ["salesPrice"] = 25, ["priceMode"] = "Net" });
+        var deal = await PartAsync("an order with a deduction", "POST", "sales/orders", new JsonObject
+        {
+            ["id"] = Guid.NewGuid().ToString("D"), ["contactId"] = customer.Split('/')[1], ["contact"] = prepared["contact"]!.DeepClone(), ["billingAddress"] = prepared["billingAddress"]!.DeepClone(),
+            ["lines"] = new JsonArray(new JsonObject { ["kind"] = "Item", ["itemId"] = goods, ["name"] = "Goods", ["quantity"] = 4, ["unitPrice"] = 20 }, new JsonObject { ["kind"] = "Text", ["name"] = "A text" },
+                new JsonObject { ["kind"] = "Item", ["name"] = "Deduction", ["quantity"] = -2, ["unitPrice"] = 5 }),
+        });
+        var dealPath = $"sales/orders/{deal["id"]}";
+        JsonObject From(params (int Line, int Quantity)[] parts) => new()
+        {
+            ["id"] = Guid.NewGuid().ToString("D"), ["sources"] = new JsonArray(deal["id"]!.GetValue<string>()),
+            ["lines"] = new JsonArray([.. parts.Select(wanted => new JsonObject { ["lineId"] = deal["lines"]![wanted.Line]!["id"]!.GetValue<string>(), ["quantity"] = wanted.Quantity })]),
+        };
+        await PartAsync("a bill of an order nobody confirmed", "POST", "invoicing/invoices/from", From((0, 1)));
+        deal = await PartAsync("the order with a deduction confirmed", "POST", dealPath + "/actions/confirm", new JsonObject { ["revision"] = deal["revision"]!.GetValue<long>() });
+        open = await PartAsync("what is open of it", "GET", dealPath + "/open-quantities?target=invoicing.invoice");
+        lines.Add($"open: {string.Join(' ', open.AsArray().Select(line => $"{line!["open"]!.GetValue<decimal>():0}"))}");
+        await PartAsync("what is open for nothing there is", "GET", dealPath + "/open-quantities?target=nothing");
+        await PartAsync("less than nothing of a line", "POST", "invoicing/invoices/from", From((0, -1)));
+        await PartAsync("a line twice", "POST", "invoicing/invoices/from", From((0, 1), (0, 1)));
+        await PartAsync("too much of a deduction", "POST", "invoicing/invoices/from", From((2, 3)));
+        var bill = await PartAsync("a bill with a part of the deduction", "POST", "invoicing/invoices/from", From((0, 3), (2, 1)));
+        lines.Add($"its lines: {string.Join(' ', bill["lines"]!.AsArray().Select(line => $"{line!["kind"]} {line["quantity"]!.GetValue<decimal>():0} at {line["unitPrice"]!.GetValue<decimal>():0.00} from one {line["sourceLineId"] is not null}"))}");
+        await PartAsync("the order cancelled after its bill", "POST", dealPath + "/actions/cancel", new JsonObject { ["revision"] = deal["revision"]!.GetValue<long>(), ["reason"] = "Wrong" });
+
+        // the prices the other way: what was agreed is converted, a price somebody typed keeps its number and is named
+        var typed = JsonSerializer.SerializeToNode(DocumentService.InputOf(bill.Deserialize(DocumentJson.Default.DocumentDto)!), DocumentJson.Default.DocumentInput)!;
+        typed["lines"]!.AsArray().Add(new JsonObject { ["kind"] = "Item", ["itemId"] = goods, ["name"] = "Typed", ["quantity"] = 1, ["unitPrice"] = 7 });
+        typed["lines"]!.AsArray().Add(new JsonObject { ["kind"] = "Item", ["itemId"] = goods, ["name"] = "By the list", ["quantity"] = 1, ["unitPrice"] = 25 });
+        var turned = await PartAsync("the prices of the bill gross", "POST", "invoicing/invoices/price-mode", new JsonObject { ["input"] = typed.DeepClone(), ["priceMode"] = "Gross" });
+        lines.Add($"now: {turned["input"]?["priceMode"]} {string.Join(' ', turned["input"]!["lines"]!.AsArray().Select(line => $"{line!["unitPrice"]!.GetValue<decimal>():0.00}{(turned["kept"]!.AsArray().Any(kept => kept!.GetValue<string>() == line["id"]?.GetValue<string>()) ? " kept" : "")}"))}");
         await PartAsync("a document nobody has", "GET", $"sales/orders/{Guid.NewGuid():D}");
 
         var (contact, item) = ($"contacts/{Guid.NewGuid():D}", $"items/{Guid.NewGuid():D}");

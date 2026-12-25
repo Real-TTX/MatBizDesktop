@@ -64,7 +64,7 @@ internal sealed partial class DocumentForm
     /// <summary>The buttons for the state the document has now.</summary>
     private void ShowActions()
     {
-        var known = Record is null ? "" : string.Join('|', [Record.State, Record.Kind.ToString(), .. Record.Actions.Select(action => action.Action), .. SuccessorsOf(Record).Select(next => next.Type), CanCredit(Record).ToString(), CanCopy.ToString()]);
+        var known = Record is null ? "" : string.Join('|', [Record.State, Record.Kind.ToString(), .. Record.Actions.Select(action => action.Action), .. DocumentService.SuccessorsOf(Record).Select(next => next.Type), CanCredit(Record).ToString(), CanCopy.ToString()]);
         if (known == _shownActions)
         {
             return;
@@ -94,7 +94,7 @@ internal sealed partial class DocumentForm
                 button => ActAsync(button, action));
         }
 
-        foreach (var next in SuccessorsOf(document))
+        foreach (var next in DocumentService.SuccessorsOf(document))
         {
             var target = DocumentKinds.Of(next.Type);
             Add(actions, next.Type, target.Icon, next.Action is null ? target.Name() : F("{0} anlegen", "Create {0}", CoreName(target)), document.Actions.Any(action => action.Effect == DocumentEffect.Issue) ? null : "MatButton.Primary",
@@ -134,10 +134,7 @@ internal sealed partial class DocumentForm
         ToolTip.SetTip(SendButton, Record is { Phase: DocumentPhase.Draft } ? T("Ein Entwurf lässt sich erst senden, wenn er ausgestellt ist.", "A draft can be sent once it is issued.") : null);
     }
 
-    private IEnumerable<DocumentSuccessor> SuccessorsOf(DocumentDto document) =>
-        _type.Successors.Where(next => next.From.Contains(document.State) && DocumentKinds.Find(next.Type) is { } target && Session.HasModule(target.Module) && Session.Can(target.WriteRight));
-
-    private bool CanCredit(DocumentDto document) => _type.CounterType is not null && document is { Phase: DocumentPhase.Issued, Kind: DocumentKind.Regular } && Session.Can(_type.IssueRight);
+    private bool CanCredit(DocumentDto document) => document is { Phase: DocumentPhase.Issued, Kind: DocumentKind.Regular } && DocumentService.CanCredit(document.TypeId);
 
     private bool CanCopy => _type.NewText is not null && Session.Can(_type.WriteRight);
 
@@ -159,39 +156,59 @@ internal sealed partial class DocumentForm
             return;
         }
 
-        var (word, reason) = (WordOf(action), (string?)null);
+        var (word, reason, asksReason) = (WordOf(action), (string?)null, action.RequiresReason || action.OffersReason);
         var title = $"{DocumentService.NameOf(document.TypeId, document.Kind)} {document.Number}".Trim();
-        if (action.RequiresReason || action.OffersReason)
-        {
-            var message = action.Effect == DocumentEffect.Counter ? T("Der Server stellt dazu gleich eine Stornorechnung aus.", "The server issues a cancellation invoice for it at once.")
-                : action.RequiresReason ? T("Der Beleg bleibt erhalten und gilt nicht mehr.", "The document stays and no longer counts.")
-                : T("Ein Grund hilft beim nächsten Angebot.", "A reason helps with the next quote.");
-            reason = await AskTextDialog.AskAsync(Ui.WindowOf(this), $"{title}: {word}?", message, action.RequiresReason ? T("Grund *", "Reason *") : T("Grund", "Reason"), word, action.RequiresReason, TakesBack(action));
-            if (reason is null)
-            {
-                return;
-            }
-        }
-        else if (action.Effect != DocumentEffect.None && !await ConfirmDialog.AskAsync(Ui.WindowOf(this), $"{title}: {word}?",
+        if (!asksReason && action.Effect != DocumentEffect.None && !await ConfirmDialog.AskAsync(Ui.WindowOf(this), $"{title}: {word}?",
             T("Danach lässt sich der Beleg nicht mehr ändern.", "The document can’t be changed after that."), word, isDestructive: TakesBack(action), icon: TakesBack(action) ? "x-circle" : "lock"))
         {
             return;
         }
 
-        if (await RunAsync(button, () => action.Effect == DocumentEffect.Counter
-            ? DocumentService.CancelAsync(document.TypeId, document.Id, reason ?? "", document.Revision, AttemptFor(action.Action))
-            : DocumentService.RunAsync(document.TypeId, document.Id, action.Action, document.Revision, reason, AttemptFor(action.Action))))
+        string? wrong = null;
+        do
         {
-            _attempts.Remove(action.Action);
-            var now = Record ?? document;
-            Page.Message.Show(action.Effect switch
+            if (asksReason)
             {
-                DocumentEffect.Issue when now.Number is { } number && number != document.Number => F("Ausgestellt als {0}.", "Issued as {0}.", number),
-                DocumentEffect.Counter => T("Storniert, die Stornorechnung ist ausgestellt.", "Cancelled, the cancellation invoice is issued."),
-                _ => F("Jetzt: {0}.", "Now: {0}.", DocumentService.LookOf(now.TypeId, now.State, now.StateLabel, isSent: false).Name),
-            }, MatInfoSeverity.Success);
-            _answer.Ask(isOther: true); // what came of it stands in the chain
+                var message = action.Effect == DocumentEffect.Counter ? T("Der Server stellt dazu gleich eine Stornorechnung aus.", "The server issues a cancellation invoice for it at once.")
+                    : action.RequiresReason ? T("Der Beleg bleibt erhalten und gilt nicht mehr.", "The document stays and no longer counts.")
+                    : T("Ein Grund hilft beim nächsten Angebot.", "A reason helps with the next quote.");
+                reason = await AskTextDialog.AskAsync(Ui.WindowOf(this), $"{title}: {word}?", message, action.RequiresReason ? T("Grund *", "Reason *") : T("Grund", "Reason"), word, action.RequiresReason, TakesBack(action), reason, wrong);
+                if (reason is null)
+                {
+                    return;
+                }
+            }
+
+            wrong = null;
+            var isDone = await RunAsync(button, async () =>
+            {
+                try
+                {
+                    await (action.Effect == DocumentEffect.Counter
+                        ? DocumentService.CancelAsync(document.TypeId, document.Id, reason ?? "", document.Revision, AttemptFor(action.Action))
+                        : DocumentService.RunAsync(document.TypeId, document.Id, action.Action, document.Revision, reason, AttemptFor(action.Action)));
+                }
+                catch (BusinessException exception) when (asksReason && exception is not ConflictException && string.Equals(exception.Field, "reason", StringComparison.OrdinalIgnoreCase))
+                {
+                    wrong = exception.Message; // it belongs to the question, so that is asked once more, with what was typed
+                }
+            });
+            if (!isDone)
+            {
+                return;
+            }
         }
+        while (wrong is not null);
+
+        _attempts.Remove(action.Action);
+        var now = Record ?? document;
+        Page.Message.Show(action.Effect switch
+        {
+            DocumentEffect.Issue when now.Number is { } number && number != document.Number => F("Ausgestellt als {0}.", "Issued as {0}.", number),
+            DocumentEffect.Counter => T("Storniert, die Stornorechnung ist ausgestellt.", "Cancelled, the cancellation invoice is issued."),
+            _ => F("Jetzt: {0}.", "Now: {0}.", DocumentService.LookOf(now.TypeId, now.State, now.StateLabel, isSent: false).Name),
+        }, MatInfoSeverity.Success);
+        _answer.Ask(isOther: true); // what came of it stands in the chain
     }
 
     /// <summary>What the server would refuse the issue for, at its field; of a line with the line chosen.</summary>

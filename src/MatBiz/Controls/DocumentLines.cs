@@ -3,6 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
+using Avalonia.VisualTree;
 using MatBiz.Contracts.Documents;
 using MatBiz.Core.Business;
 using MatBiz.Domain.Documents;
@@ -24,8 +25,6 @@ internal sealed record LineRow(DocumentLineInput Line, int Position, decimal? Pe
 /// </summary>
 internal sealed class DocumentLines : UserControl
 {
-    /// <summary>From this width on every value has a column of its own.</summary>
-    internal const double WidthForAll = 660;
 
     private readonly ContentControl _place = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly MatActionBar _actions;
@@ -34,6 +33,9 @@ internal sealed class DocumentLines : UserControl
     private bool _isWide = true;
     private bool _canChange;
     private bool _canAdd;
+    private bool _isShown;
+    private string? _currency; // the one in the table
+    private bool _isInLetters; // a currency without a sign ("12.345,67 CHF") takes more room
 
     public DocumentLines()
     {
@@ -57,7 +59,7 @@ internal sealed class DocumentLines : UserControl
         Content = new StackPanel { Children = { _place, _actions } };
         SizeChanged += (_, e) =>
         {
-            if (e.NewSize.Width > 0 && e.NewSize.Width >= WidthForAll != _isWide)
+            if (e.NewSize.Width > 0 && IsWide(e.NewSize.Width) != _isWide)
             {
                 _isWide = !_isWide;
                 Ui.Post(Rebuild); // the page is just being laid out
@@ -97,7 +99,10 @@ internal sealed class DocumentLines : UserControl
 
     internal bool ShowsTax => _showsTax;
 
-    /// <summary>What the document has.</summary>
+    /// <summary>
+    /// What the document has. The same as before draws nothing: a sync calls this every few seconds, and somebody may be reading further down. Other rows leave the page where it is scrolled to, but
+    /// for a line that is chosen anew.
+    /// </summary>
     /// <param name="rows">The lines.</param>
     /// <param name="showsTax">A rate stands on the document.</param>
     /// <param name="canChange">Lines can be moved, deleted and changed.</param>
@@ -105,15 +110,31 @@ internal sealed class DocumentLines : UserControl
     /// <param name="chosen">The line to choose; null: the one from before.</param>
     public void Show(IReadOnlyList<LineRow> rows, bool showsTax, bool canChange, bool canAdd, Guid? chosen = null)
     {
-        (_rows, _canChange, _canAdd) = (rows, canChange, canAdd);
-        if (showsTax != _showsTax)
+        var (currency, before) = (Currency ?? Session.Company?.Currency, Table.SelectedItem?.Id);
+        var isSameTable = showsTax == _showsTax && currency == _currency;
+        if (_isShown && isSameTable && (canChange, canAdd) == (_canChange, _canAdd) && (chosen is null || chosen == before) && rows.SequenceEqual(_rows))
         {
-            _showsTax = showsTax;
-            Table = Build(chosen ?? Table.SelectedItem?.Id);
+            return;
+        }
+
+        var scroll = this.FindAncestorOfType<ScrollViewer>();
+        var place = scroll?.Offset;
+        (_rows, _canChange, _canAdd, _showsTax, _currency, _isShown) = (rows, canChange, canAdd, showsTax, currency, true);
+        if (isSameTable)
+        {
+            Fill(Table, chosen);
         }
         else
         {
-            Fill(Table, chosen);
+            _isInLetters = Formats.Money(0, currency).Any(char.IsLetter);
+            _isWide = Bounds.Width > 0 ? IsWide(Bounds.Width) : _isWide;
+            Table = Build(chosen ?? before);
+        }
+
+        if (scroll is not null && chosen is null)
+        {
+            UpdateLayout(); // the table has its new height, and the chosen row was brought into view
+            scroll.Offset = place!.Value;
         }
 
         foreach (var button in new[] { UpButton, DownButton, RemoveButton })
@@ -146,6 +167,9 @@ internal sealed class DocumentLines : UserControl
         return button;
     }
 
+    /// <summary>From this width on every value has a column of its own.</summary>
+    private bool IsWide(double width) => width >= (_isInLetters ? 700 : 660);
+
     private void Rebuild() => Table = Build(Table.SelectedItem?.Id);
 
     private MatTable<LineRow> Build(Guid? chosen = null)
@@ -153,11 +177,12 @@ internal sealed class DocumentLines : UserControl
         var table = new MatTable<LineRow>(T("Positionen", "Lines")) { MinHeight = 120, EmptyText = T("Noch keine Positionen", "No lines yet") };
         table.AddColumn(T("Pos.", "No."), "30", row => MatTable.TextCell(row.Position.ToString(System.Globalization.CultureInfo.CurrentCulture), "Mat.TextMuted"));
         table.AddColumn(T("Artikel", "Item"), "*", row => MatTable.TwoLineCell(row.Line.Name ?? "", string.Join(" · ", new[] { row.Line.ItemNumber, FirstLine(row.Line.Description) }.Where(word => !string.IsNullOrWhiteSpace(word)))));
+        var (priceWidth, amountWidth) = _isInLetters ? ("116", "120") : ("96", "104");
         if (_isWide)
         {
             table.AddColumn(T("Menge", "Quantity"), "62", row => Number(row, Formats.Quantity(row.Line.Quantity)), alignRight: true);
             table.AddColumn(T("Einheit", "Unit"), "80", row => MatTable.TextCell(row.IsText ? "" : row.Line.Unit ?? "", "Mat.TextMuted"));
-            table.AddColumn(T("Einzelpreis", "Unit price"), "92", row => Number(row, Price(row)), alignRight: true);
+            table.AddColumn(T("Einzelpreis", "Unit price"), priceWidth, row => Number(row, Price(row)), alignRight: true);
             table.AddColumn(T("Rabatt", "Discount"), "58", row => Number(row, row.Line.DiscountPercent == 0 ? "–" : Formats.Quantity(row.Line.DiscountPercent) + " %"), alignRight: true);
             if (_showsTax)
             {
@@ -167,10 +192,10 @@ internal sealed class DocumentLines : UserControl
         else
         {
             table.AddColumn(T("Menge", "Quantity"), "74", row => Two(row, Formats.Quantity(row.Line.Quantity), row.Line.Unit), alignRight: true);
-            table.AddColumn(T("Einzelpreis", "Unit price"), "92", row => Two(row, Price(row), row.Line.DiscountPercent == 0 ? null : F("− {0} %", "− {0}%", Formats.Quantity(row.Line.DiscountPercent))), alignRight: true);
+            table.AddColumn(T("Einzelpreis", "Unit price"), priceWidth, row => Two(row, Price(row), row.Line.DiscountPercent == 0 ? null : F("− {0} %", "− {0}%", Formats.Quantity(row.Line.DiscountPercent))), alignRight: true);
         }
 
-        table.AddColumn(T("Gesamt", "Total"), "104", row => row.IsText ? new Panel() : MatTable.NumberCell(Formats.Money(row.Amount, Currency ?? Session.Company?.Currency), isStrong: true), alignRight: true);
+        table.AddColumn(T("Gesamt", "Total"), amountWidth, row => row.IsText ? new Panel() : MatTable.NumberCell(Formats.Money(row.Amount, _currency), isStrong: true), alignRight: true);
         table.List.ItemsPanel = new Avalonia.Controls.Templates.FuncTemplate<Panel?>(() => new StackPanel()); // the tab scrolls, not the table: a list that saves its rows would never come to rest there
         table.ItemActivated += (_, _) => OpenChosen();
         table.SelectionChanged += (_, _) => Refresh();
@@ -199,7 +224,7 @@ internal sealed class DocumentLines : UserControl
 
     private void Fill(MatTable<LineRow> table, Guid? chosen) => table.SetItems(_rows, row => row.Id, selectFirst: true, preferredKey: chosen);
 
-    private string Price(LineRow row) => Formats.Money(row.Line.UnitPrice, Currency ?? Session.Company?.Currency);
+    private string Price(LineRow row) => Formats.Money(row.Line.UnitPrice, _currency);
 
     private static string? FirstLine(string? text) => text?.Split('\n')[0].Trim();
 

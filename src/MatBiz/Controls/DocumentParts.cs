@@ -152,6 +152,10 @@ internal static class DocumentParts
 
     public static string NameOf(EInvoiceFormat format) => format == EInvoiceFormat.XRechnung ? "XRechnung" : "ZUGFeRD";
 
+    /// <summary>Where the e-invoice of an issued document is: ZUGFeRD stands inside the PDF, an XRechnung is a file of its own.</summary>
+    public static string PlaceOf(EInvoiceFormat format) => format == EInvoiceFormat.XRechnung ? T("XRechnung als eigene Datei", "XRechnung as a separate file")
+        : F("{0} eingebettet", "{0} embedded", NameOf(format));
+
     /// <summary>A lock and the sentence that the document is final.</summary>
     public static Control FinalNote(DocumentDto document)
     {

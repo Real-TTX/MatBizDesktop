@@ -43,6 +43,30 @@ internal sealed class AddressBox : StackPanel
         ChoiceBox.Set(Country, Countries.All, address?.Country, "–");
     }
 
+    /// <summary>Another address, only where it differs: a field that says the same already is not written, somebody may be typing in it.</summary>
+    public void Take(DocumentAddressDto? address)
+    {
+        var shown = Read();
+        _address = address;
+        Put(NameBox, shown?.Name, address?.Name);
+        Put(Addition, shown?.NameLine2, address?.NameLine2);
+        Put(Street, shown?.Street, address?.Street);
+        Put(PostalCode, shown?.PostalCode, address?.PostalCode);
+        Put(City, shown?.City, address?.City);
+        if (shown?.Country != address?.Country)
+        {
+            ChoiceBox.Set(Country, Countries.All, address?.Country, "–");
+        }
+
+        static void Put(TextBox box, string? before, string? now)
+        {
+            if (before != now)
+            {
+                box.Text = now;
+            }
+        }
+    }
+
     /// <summary>The address as it stands there; null: none at all.</summary>
     public DocumentAddressDto? Read()
     {

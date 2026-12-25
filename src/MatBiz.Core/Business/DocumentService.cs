@@ -48,6 +48,9 @@ public sealed record DocumentSums(DocumentTotals Totals, CashDiscount? CashDisco
 /// <summary>A picture of a page of a document.</summary>
 public sealed record DocumentSheet(byte[] Image, int Page, int Pages);
 
+/// <summary>The pictures of the pages of a document. <paramref name="Pages"/> is how many it has: more than there are pictures when the server does not draw them all.</summary>
+public sealed record DocumentSheets(IReadOnlyList<byte[]> Images, int Pages);
+
 /// <summary>The PDF of a document. <paramref name="IsKept"/>: it is on this computer and can be read without the server.</summary>
 public sealed record DocumentPdf(byte[] Content, string FileName, bool IsKept);
 
@@ -224,30 +227,9 @@ public static class DocumentService
     {
         var known = DocumentKinds.Of(type);
         WriteAccess.Demand(known.WriteRight, attempt ?? new WriteAttempt());
-        return await AskAsync($"{known.Path}/prepare", new PrepareInput(contact, CopyOf: copyOf), DocumentJson.Default.PrepareInput, DocumentJson.Default.DocumentInput, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>The input with everything another contact brings: its name, its addresses, its tax case, its terms and its language. What was typed beside that stays.</summary>
-    public static async Task<DocumentInput> WithContactAsync(string type, DocumentInput input, Guid? contact, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(input);
-        if (contact == input.ContactId)
-        {
-            return input;
-        }
-
-        if (contact is not { } chosen)
-        {
-            return input with { ContactId = null, Contact = null, BillingAddress = null, ShippingAddress = null, TaxCase = null, BuyerReference = null };
-        }
-
-        var its = await NewAsync(type, chosen, ct: ct).ConfigureAwait(false);
-        return input with
-        {
-            ContactId = its.ContactId, Contact = its.Contact, BillingAddress = its.BillingAddress, ShippingAddress = its.ShippingAddress, TaxCase = its.TaxCase, ExemptionReason = null,
-            Language = its.Language, PaymentTermDays = its.PaymentTermDays, CashDiscountPercent = its.CashDiscountPercent, CashDiscountDays = its.CashDiscountDays, DueDate = null,
-            BuyerReference = its.BuyerReference, EInvoiceFormat = its.EInvoiceFormat,
-        };
+        var start = await AskAsync($"{known.Path}/prepare", new PrepareInput(contact, CopyOf: copyOf), DocumentJson.Default.PrepareInput, DocumentJson.Default.DocumentInput, ct).ConfigureAwait(false);
+        // the lines of a copy come without ids; the server keeps the ones given here, and the pages tell the lines apart by them
+        return start with { Lines = [.. (start.Lines ?? []).Select(line => line.Id is null ? line with { Id = Guid.CreateVersion7() } : line)] };
     }
 
     /// <summary>A document as the server wants it back: with everything it holds, also what no page here shows (<see cref="DocumentInput.Fields"/>, the extensions of a line). What is left out would be cleared.</summary>
@@ -362,20 +344,23 @@ public static class DocumentService
 
     /// <summary>
     /// What an item costs in a document: its price for the quantity, the group of the customer and the day of the document (<see cref="ItemService.PriceFor(Contracts.Items.ItemDto,
-    /// IEnumerable{Contracts.Items.ItemPriceDto}, decimal, string?, DateOnly)"/>), net or gross as the document is written. Null: it has none.
+    /// IEnumerable{Contracts.Items.ItemPriceDto}, decimal, string?, DateOnly)"/>), net or gross as the document is written. As at the server the rate is the domestic one of the item on that day,
+    /// whatever the tax case of the document: who sells for 119 gross at home sells for 100 net abroad. Null: it has none.
     /// </summary>
     public static decimal? PriceFor(DocumentInput input, Contracts.Items.ItemDto item, IEnumerable<Contracts.Items.ItemPriceDto> tiers, decimal quantity)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(item);
         var group = input.ContactId is { } contact && ContactService.Find(contact) is { } customer ? customer.PriceGroup ?? customer.Group : null;
-        if (ItemService.PriceFor(item, tiers, quantity, group, input.DocumentDate ?? AppClock.Today) is not { } price)
+        var day = input.DocumentDate ?? AppClock.Today;
+        if (ItemService.PriceFor(item, tiers, quantity, group, day) is not { } price)
         {
             return null;
         }
 
         return item.PriceMode == input.PriceMode ? price
-            : DecisionOf(input, new DocumentLineInput { RateClass = item.RateClass }) is { } decision ? Domain.Items.ItemMath.Convert(price, item.PriceMode, input.PriceMode, decision.SelfAssessed ? 0 : decision.Percent)
+            : TaxEngine.Decide(Profile, TaxCaseKeys.Taxable, string.IsNullOrWhiteSpace(item.RateClass) ? TaxRateClasses.Standard : item.RateClass, day, null).Value is { } domestic
+                ? Domain.Items.ItemMath.Convert(price, item.PriceMode, input.PriceMode, domestic.Percent)
             : null;
     }
 
@@ -528,9 +513,26 @@ public static class DocumentService
     public static Task<DocumentDto> CreditAsync(string type, Guid id, IReadOnlyList<CounterLineInput>? lines, WriteAttempt attempt, CancellationToken ct = default)
     {
         var known = DocumentKinds.Of(type);
+        var counter = DocumentKinds.Of(known.CounterType ?? type);
         WriteAccess.Demand(known.IssueRight, attempt);
-        return Records.CreateAtAsync<DocumentDto>($"{known.Path}/{id:D}/counter", RecordInput.Of(new CounterInput(lines), DocumentJson.Default.CounterInput), attempt,
-            DocumentKinds.Of(known.CounterType ?? type).FullType, ct);
+        WriteAccess.Demand(counter.WriteRight, attempt);
+        return Records.CreateAtAsync<DocumentDto>($"{known.Path}/{id:D}/counter", RecordInput.Of(new CounterInput(lines), DocumentJson.Default.CounterInput), attempt, counter.FullType, ct);
+    }
+
+    /// <summary>The person may take back a part of an issued document of this type: it needs the right to issue one and to write the document that takes it back.</summary>
+    public static bool CanCredit(string type) =>
+        DocumentKinds.Of(type) is { CounterType: { } counter } known && Session.Can(known.IssueRight) && Session.Can(DocumentKinds.Of(counter).WriteRight);
+
+    /// <summary>
+    /// What a document can become now, by its state and by what the person may do. The new one opens afterwards, so it has to be readable; and an order from a quote nobody answered accepts the quote,
+    /// which takes the right to write quotes.
+    /// </summary>
+    public static IReadOnlyList<DocumentSuccessor> SuccessorsOf(DocumentDto document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var known = DocumentKinds.Of(document.TypeId);
+        return [.. known.Successors.Where(next => next.From.Contains(document.State) && DocumentKinds.Find(next.Type) is { IsReadable: true } target && Session.Can(target.WriteRight)
+            && (next.Action is null || document.State != QuoteStates.Sent || Session.Can(known.WriteRight)))];
     }
 
     // ---------------------------------------------------------------------------------------------------------------- the paper
@@ -611,40 +613,44 @@ public static class DocumentService
         return new ServerAnswer<DocumentSheet>(AnswerState.Here, new DocumentSheet(image, page, pages ?? 1));
     }
 
-    /// <summary>The pictures of all pages, for the screen.</summary>
-    public static async Task<ServerAnswer<IReadOnlyList<byte[]>>> PagesAsync(Guid id, CancellationToken ct = default) => await AllPagesAsync(page => PreviewAsync(id, page, ct)).ConfigureAwait(false);
+    /// <summary>The pictures of all pages, for the screen; of a very long document the first ones (<see cref="DocumentSheets.Pages"/> says how many there are).</summary>
+    public static async Task<ServerAnswer<DocumentSheets>> PagesAsync(Guid id, CancellationToken ct = default) => await AllPagesAsync(page => PreviewAsync(id, page, ct)).ConfigureAwait(false);
 
     /// <summary>The pictures of all pages for a printer; they are not kept.</summary>
-    internal static async Task<ServerAnswer<IReadOnlyList<byte[]>>> PrintPagesAsync(Guid id, CancellationToken ct = default)
+    /// <exception cref="BusinessException">It has more pages than the server draws: a part of a document must not come out as if it were all of it.</exception>
+    internal static async Task<ServerAnswer<DocumentSheets>> PrintPagesAsync(Guid id, CancellationToken ct = default)
     {
         if (RowOf(id) is not { } row || DocumentKinds.Find(row.TypeId) is not { } type)
         {
-            return new ServerAnswer<IReadOnlyList<byte[]>>(AnswerState.Missing);
+            return new ServerAnswer<DocumentSheets>(AnswerState.Missing);
         }
 
         return await AllPagesAsync(async page =>
         {
             var (state, image, _, pages) = await FileAsync(PreviewPath(type, id, page, PrintDpi), ct).ConfigureAwait(false);
-            return image is null ? new ServerAnswer<DocumentSheet>(state) : new ServerAnswer<DocumentSheet>(AnswerState.Here, new DocumentSheet(image, page, pages ?? 1));
+            return pages > MostPages ? throw new BusinessException(F("Der Beleg hat {0} Seiten, druck ihn aus der PDF-Datei.", "The document has {0} pages, print it from the PDF file.", pages))
+                : image is null ? new ServerAnswer<DocumentSheet>(state)
+                : new ServerAnswer<DocumentSheet>(AnswerState.Here, new DocumentSheet(image, page, pages ?? 1));
         }).ConfigureAwait(false);
     }
 
-    private static async Task<ServerAnswer<IReadOnlyList<byte[]>>> AllPagesAsync(Func<int, Task<ServerAnswer<DocumentSheet>>> ask)
+    private static async Task<ServerAnswer<DocumentSheets>> AllPagesAsync(Func<int, Task<ServerAnswer<DocumentSheet>>> ask)
     {
         var images = new List<byte[]>();
-        for (var (page, pages) = (1, 1); page <= Math.Min(pages, MostPages); page++)
+        var pages = 1;
+        for (var page = 1; page <= Math.Min(pages, MostPages); page++)
         {
             var answer = await ask(page).ConfigureAwait(false);
             if (answer.Value is not { } picture)
             {
-                return new ServerAnswer<IReadOnlyList<byte[]>>(answer.State); // half a document looks like a whole one
+                return new ServerAnswer<DocumentSheets>(answer.State); // half a document looks like a whole one
             }
 
             images.Add(picture.Image);
             pages = picture.Pages;
         }
 
-        return new ServerAnswer<IReadOnlyList<byte[]>>(AnswerState.Here, images);
+        return new ServerAnswer<DocumentSheets>(AnswerState.Here, new DocumentSheets(images, pages));
     }
 
     private static string PreviewPath(DocumentTypeInfo type, Guid id, int page, int dpi) => $"{type.Path}/{id:D}/preview?page={page}&dpi={dpi}";

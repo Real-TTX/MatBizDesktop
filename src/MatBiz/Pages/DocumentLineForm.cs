@@ -40,6 +40,7 @@ internal sealed class DocumentLineForm : FormPage
     private IReadOnlyList<ItemPriceDto> _tiers = [];
     private Task _taking = Task.CompletedTask;
     private decimal? _listPrice; // what the item costs by its prices: while the field shows that, it follows the quantity
+    private string? _itsName; // the name the item brought: words typed in its place take the place of that name too
     private bool _isFilling;
     private bool _goesOn;
 
@@ -132,10 +133,26 @@ internal sealed class DocumentLineForm : FormPage
     /// <summary>The line takes a part of another document back: what it stands for is that of the original, only how many can be another number.</summary>
     private bool IsCounter => _document.Kind != DocumentKind.Regular && _line.SourceLineId is not null;
 
+    /// <summary>The words in the field of the item, and its prices when they are still on their way.</summary>
+    protected override async Task<bool> SettleInputAsync()
+    {
+        _item?.Settle();
+        TakeWords();
+        while (!_taking.IsCompleted) // another item may be picked meanwhile
+        {
+            await _taking;
+        }
+
+        return true;
+    }
+
     protected override async Task SaveAsync()
     {
-        TakeWords();
-        await _taking; // the prices of the item are on their way
+        if (_item is { ChosenId: null } && !string.IsNullOrWhiteSpace(_item.Text))
+        {
+            throw new BusinessException(T("Wähle den Artikel aus der Liste.", "Choose the item from the list."), "itemId"); // the line has a name of its own, so these words would be lost
+        }
+
         var line = Read();
         FieldProblem.Demand(DocumentService.ProblemsOf(line));
         var input = DocumentService.InputOf(_document);
@@ -192,7 +209,7 @@ internal sealed class DocumentLineForm : FormPage
         }
 
         Fields.Clear();
-        Fill(isKnown ? _line.Id : null);
+        Fill(IsThere ? _line.Id : null); // a new line may be there too: its first try did arrive
         Refresh();
     }
 
@@ -232,8 +249,6 @@ internal sealed class DocumentLineForm : FormPage
             return;
         }
 
-        TakeWords(); // before the save looks at what is typed: afterwards it would count as typed meanwhile
-        await _taking;
         _goesOn = true;
         try
         {
@@ -254,6 +269,7 @@ internal sealed class DocumentLineForm : FormPage
         Page.Title = known is null ? _kind == DocumentLineKind.Text ? T("Neuer Text", "New text") : T("Neue Position", "New line") : F("Position {0}", "Line {0}", place);
         Page.Subtitle = string.Join(" · ", new[] { $"{DocumentService.NameOf(_document.TypeId, _document.Kind)} {_document.Number ?? T("(Entwurf)", "(draft)")}", _document.Contact?.Name }.Where(word => !string.IsNullOrWhiteSpace(word)));
         _tiers = [];
+        _itsName = _line.ItemId is null ? null : _line.Name;
         _name.Text = _line.Name;
         _description.Text = _line.Description;
         if (_item is not null)
@@ -287,14 +303,17 @@ internal sealed class DocumentLineForm : FormPage
     /// <summary>What was typed instead of an item is the name of the line.</summary>
     private void TakeWords()
     {
-        if (_item is { ChosenId: null } && !string.IsNullOrWhiteSpace(_item.Text) && string.IsNullOrWhiteSpace(_name.Text))
+        if (_item is { ChosenId: null } && !string.IsNullOrWhiteSpace(_item.Text) && DocumentAnswers.TakesWords(_name.Text, _itsName))
         {
-            _name.Text = _item.Text.Trim();
+            (_name.Text, _itsName) = (_item.Text.Trim(), null);
             _item.Set(null, null);
         }
     }
 
-    /// <summary>Another item brings its words, its unit, its rate and its price; how many and the discount stay the person's.</summary>
+    /// <summary>
+    /// Another item brings its words, its unit, its rate and its price at once; how many and the discount stay the person's. Its prices for quantities and groups come a moment later and only change
+    /// the price, when nobody typed one meanwhile.
+    /// </summary>
     private async Task TakeItemAsync()
     {
         if (_item?.ChosenId is not { } id || ItemService.Find(id) is not { } item)
@@ -304,22 +323,50 @@ internal sealed class DocumentLineForm : FormPage
             return;
         }
 
-        (_name.Text, _description.Text) = (item.Name, item.ShortDescription);
+        (_name.Text, _description.Text, _itsName) = (item.Name, item.ShortDescription, item.Name);
         ChoiceBox.Set(_unit, Lookups.Units().Select(unit => new ChoiceEntry(unit.Label, unit.Label)), UnitOf(item), "–");
         ChoiceBox.Set(_rateClass, ItemService.RateClasses(item.RateClass).Select(rate => new ChoiceEntry(rate.Key, rate.Name)), item.RateClass);
         _tiers = [];
-        ShowListPrice(item);
-        await KnowPricesAsync(item);
-        if (_item.ChosenId == id && (_listPrice is null || Formats.ReadNumber(_price.Text) == _listPrice))
+        if (DocumentAnswers.IsAgreed(_line, id))
+        {
+            _listPrice = null;
+            ShowPrice(_line.UnitPrice); // back at the item it was agreed for
+        }
+        else
         {
             ShowListPrice(item);
+        }
+
+        await KnowPricesAsync(item);
+        if (_item.ChosenId != id || DocumentAnswers.IsAgreed(_line, id))
+        {
+            return;
+        }
+
+        if (DocumentAnswers.FollowsList(string.IsNullOrWhiteSpace(_price.Text), Formats.ReadNumber(_price.Text), _listPrice))
+        {
+            ShowListPrice(item);
+        }
+        else
+        {
+            _listPrice = PriceOf(item); // the price somebody typed stays, and the note names this one
+            Calculate();
         }
     }
 
     private void ShowListPrice(ItemDto item)
     {
         _listPrice = PriceOf(item);
-        _price.Text = _listPrice is { } price ? Formats.Number(price, 2) : "";
+        ShowPrice(_listPrice);
+    }
+
+    private void ShowPrice(decimal? price)
+    {
+        if (price is null || Formats.ReadNumber(_price.Text) != price) // the same in other digits may be what somebody is just typing
+        {
+            _price.Text = price is { } known ? Formats.Number(known, 2) : "";
+        }
+
         Calculate();
     }
 
@@ -346,7 +393,7 @@ internal sealed class DocumentLineForm : FormPage
 
     private void FollowQuantity()
     {
-        if (!_isFilling && _listPrice is { } before && Formats.ReadNumber(_price.Text) == before && _item?.ChosenId is { } id && ItemService.Find(id) is { } item && !IsCounter)
+        if (!_isFilling && _listPrice is { } before && Formats.ReadNumber(_price.Text) == before && _item?.ChosenId is { } id && ItemService.Find(id) is { } item && !DocumentAnswers.IsAgreed(_line, id))
         {
             ShowListPrice(item);
         }

@@ -152,7 +152,7 @@ internal sealed class DocumentDetail : UserControl
 
         if (_document is { EInvoiceFormat: not EInvoiceFormat.None and var format, Phase: not DocumentPhase.Draft })
         {
-            words.Children.Add(Small(F("{0} eingebettet", "{0} embedded", DocumentParts.NameOf(format))));
+            words.Children.Add(Small(DocumentParts.PlaceOf(format)));
         }
 
         var button = Ui.Button("eye", T("Vorschau", "Preview"));

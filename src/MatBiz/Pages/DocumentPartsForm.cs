@@ -10,7 +10,7 @@ namespace MatBiz.Pages;
 
 /// <summary>
 /// How much of each line goes into the next document: an order becomes its invoice in one or in several parts, and a credit note takes back all of an invoice or a part of it. The fields begin with all
-/// that is still open, so "Speichern" alone takes the whole. What comes of it is a draft and opens.
+/// that is still open, so "Speichern" alone takes the whole. What comes of it is a draft and opens. A deduction (a line whose quantity is below zero) is asked for by its size and says that it is one.
 /// </summary>
 internal sealed class DocumentPartsForm : FormPage
 {
@@ -22,6 +22,7 @@ internal sealed class DocumentPartsForm : FormPage
     private readonly FreshAnswer _answer;
     private readonly List<(Guid Line, decimal Open, TextBox Box)> _parts = [];
     private DocumentDto? _made;
+    private string? _unsaid; // the credit note is there, but its reason could not be written on it
 
     /// <param name="document">The document it comes from.</param>
     /// <param name="target">The type of the new one; null: a credit note.</param>
@@ -51,7 +52,8 @@ internal sealed class DocumentPartsForm : FormPage
 
     protected override bool IsThere => false;
 
-    protected override string? ReasonNotToSave => _parts.Count == 0 && !_answer.IsAsking && _isKnown ? T("Hier ist nichts mehr offen.", "Nothing is left open here.") : null;
+    protected override string? ReasonNotToSave => _target is null && !DocumentService.CanCredit(_document.TypeId) ? WriteAccess.NoRight
+        : _parts.Count == 0 && !_answer.IsAsking && _isKnown ? T("Hier ist nichts mehr offen.", "Nothing is left open here.") : null;
 
     private bool _isKnown;
 
@@ -63,13 +65,14 @@ internal sealed class DocumentPartsForm : FormPage
             var isWhole = true;
             foreach (var (line, open, box) in _parts)
             {
-                var quantity = NumberIn(box, FieldOf(line)) ?? 0;
-                if (quantity < 0 || quantity > open)
+                var typed = NumberIn(box, FieldOf(line)) ?? 0;
+                var quantity = open < 0 ? Math.Abs(typed) : typed; // the server knows which way a deduction goes, with or without the minus
+                if (quantity < 0 || quantity > Math.Abs(open))
                 {
-                    throw new BusinessException(F("Offen sind noch {0}.", "Only {0} are left open.", Formats.Quantity(open)), FieldOf(line));
+                    throw new BusinessException(F("Offen sind noch {0}.", "Only {0} are left open.", Formats.Quantity(Math.Abs(open))), FieldOf(line));
                 }
 
-                isWhole &= quantity == open;
+                isWhole &= quantity == Math.Abs(open);
                 if (quantity > 0)
                 {
                     parts.Add((line, quantity));
@@ -91,7 +94,15 @@ internal sealed class DocumentPartsForm : FormPage
         {
             // the server takes no reason for a credit note: it stands on the paper, where the customer reads it
             var input = DocumentService.InputOf(_made);
-            _made = await DocumentService.SaveDraftAsync(_made.TypeId, _made.Id, input with { IntroText = string.IsNullOrWhiteSpace(input.IntroText) ? reason : $"{input.IntroText}\n{reason}" }, _made.Revision, new WriteAttempt());
+            try
+            {
+                _made = await DocumentService.SaveDraftAsync(_made.TypeId, _made.Id, input with { IntroText = string.IsNullOrWhiteSpace(input.IntroText) ? reason : $"{input.IntroText}\n{reason}" }, _made.Revision, new WriteAttempt());
+            }
+            catch (BusinessException)
+            {
+                // the credit note is made, and pressed again it would not get another try: the person writes the reason where it belongs
+                _unsaid = F("Der Grund fehlt noch in der Einleitung: {0}", "The reason is still missing in the introduction: {0}", reason);
+            }
         }
     }
 
@@ -99,7 +110,7 @@ internal sealed class DocumentPartsForm : FormPage
     {
         if (_made is { } made)
         {
-            DocumentPages.Replace(this, made);
+            DocumentPages.Replace(this, made, _unsaid);
         }
     }
 
@@ -124,13 +135,14 @@ internal sealed class DocumentPartsForm : FormPage
 
         Page.Message.Hide();
         _isKnown = true;
-        foreach (var part in open.Where(part => part.Open > 0))
+        foreach (var part in open.Where(part => part.Open != 0))
         {
             var line = _document.Lines.FirstOrDefault(known => known.Id == part.LineId);
-            var box = Input(new TextBox { Text = Formats.Number(part.Open), Width = 160, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left });
+            var (left, all) = (Formats.Quantity(Math.Abs(part.Open)), Formats.Quantity(Math.Abs(part.Quantity)));
+            var box = Input(new TextBox { Text = Formats.Number(Math.Abs(part.Open)), Width = 160, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left });
             _parts.Add((part.LineId, part.Open, box));
-            var hint = part.Open == part.Quantity ? F("offen: {0} {1}", "open: {0} {1}", Formats.Quantity(part.Open), line?.Unit ?? "") : F("offen: {0} von {1} {2}", "open: {0} of {1} {2}", Formats.Quantity(part.Open), Formats.Quantity(part.Quantity), line?.Unit ?? "");
-            _rows.Children.Add(Fields.Add(FieldOf(part.LineId), part.Name, box, hint.Trim()));
+            var hint = (part.Open == part.Quantity ? F("offen: {0} {1}", "open: {0} {1}", left, line?.Unit ?? "") : F("offen: {0} von {1} {2}", "open: {0} of {1} {2}", left, all, line?.Unit ?? "")).Trim();
+            _rows.Children.Add(Fields.Add(FieldOf(part.LineId), part.Name, box, part.Open < 0 ? F("Abzug, {0}", "Deduction, {0}", hint) : hint));
         }
 
         if (_target is null && _parts.Count > 0)

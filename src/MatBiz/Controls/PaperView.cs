@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using MatBiz.Core.Business;
 using MatBiz.Core.Models;
 using MatDesktop;
 
@@ -30,13 +31,19 @@ internal sealed class PaperView : UserControl
     /// <summary>The largest width of a page.</summary>
     public double PageWidth { get; set; } = 760;
 
-    public int PageCount => _pages.Children.Count;
+    public int PageCount { get; private set; }
+
+    /// <summary>The line below the last page of a document that has more of them than are drawn; null: these are all.</summary>
+    internal string? More => (_pages.Children.LastOrDefault() as TextBlock)?.Text;
 
     /// <summary>What it says in place of pages; null: the pages are there.</summary>
     internal string? Message => _message.IsVisible ? _message.Text : null;
 
-    /// <summary>Shows the pages <paramref name="ask"/> brings; a later call wins over one that is still on its way. The pages from before stay until the new ones are there.</summary>
-    public async Task ShowAsync(Func<Task<ServerAnswer<IReadOnlyList<byte[]>>>> ask)
+    /// <summary>
+    /// Shows the pages <paramref name="ask"/> brings; a later call wins over one that is still on its way. The pages from before stay until the new ones are there. Says what came of it; null: a later
+    /// call did win.
+    /// </summary>
+    public async Task<AnswerState?> ShowAsync(Func<Task<ServerAnswer<DocumentSheets>>> ask)
     {
         ArgumentNullException.ThrowIfNull(ask);
         var ticket = ++_asked;
@@ -48,30 +55,38 @@ internal sealed class PaperView : UserControl
         var answer = await ask();
         if (ticket != _asked)
         {
-            return;
+            return null;
         }
 
-        if (answer.Value is not { } pages)
+        if (answer.Value is not { } sheets)
         {
             Clear();
             Say(answer.State == AnswerState.Missing ? T("Der Server hat keine Vorschau.", "The server has no preview.") : T("Die Vorschau braucht den Server.", "The preview needs the server."));
-            return;
+            return answer.State;
         }
 
         Clear();
-        foreach (var page in pages.Select(Picture).OfType<Bitmap>())
+        foreach (var page in sheets.Images.Select(Picture).OfType<Bitmap>())
         {
             _pages.Children.Add(Sheet(page, PageWidth));
         }
 
-        if (_pages.Children.Count == 0)
+        PageCount = _pages.Children.Count;
+        if (PageCount == 0)
         {
             Say(T("Die Vorschau lässt sich nicht anzeigen.", "The preview can’t be shown."));
         }
+        else if (sheets.Pages > sheets.Images.Count)
+        {
+            _pages.Children.Add(new TextBlock { Text = T("Weitere Seiten stehen in der PDF-Datei.", "More pages are in the PDF file."), HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap }.Themed("MatText.Muted"));
+        }
+
+        return answer.State;
     }
 
     public void Clear()
     {
+        PageCount = 0;
         _pages.Children.Clear();
         _message.IsVisible = false;
     }

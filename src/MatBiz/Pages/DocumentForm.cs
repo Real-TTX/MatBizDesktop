@@ -72,12 +72,18 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
     private DocumentInput? _start;
     private IReadOnlyList<PaymentTermDto>? _terms;
     private DocumentChainDto? _chain;
-    private Task _taking = Task.CompletedTask;
+    private Task _taking = Task.CompletedTask; // what the chosen customer brings
+    private Task<bool> _pricing = Task.FromResult(true); // the prices the other way; false: they stayed as they were
+    private long _asked; // counts the questions about the customer: only the answer to the last one counts
+    private long _pricesAsked;
+    private (Guid Contact, DocumentInput Before)? _open; // the customer whose answer is missing, and the document when it was chosen
     private string? _refusal;
+    private string? _keptPrices; // to be said once the document is saved
     private bool _isFilling = true;
     private bool _isAnswered;
     private bool _wantsFocus;
-    private bool _isShowingPaper;
+    private int _papers; // so many answers for the preview are on their way
+    private bool _isPaperAway; // nobody answered: it is asked for again as soon as the server is there
     private Guid? _savedLine; // the page of a line saved it: it is chosen as soon as the document that has it is shown
     private long _shownPaper = -1;
 
@@ -176,7 +182,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         _answer = new FreshAnswer(this, LoadAsync);
     }
 
-    internal override bool IsLoading => base.IsLoading || _answer.IsAsking || !_taking.IsCompleted || _isShowingPaper;
+    internal override bool IsLoading => base.IsLoading || _answer.IsAsking || !_taking.IsCompleted || !_pricing.IsCompleted || _papers > 0;
 
     internal TabControl Tabs { get; }
 
@@ -195,6 +201,17 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
     internal TextBox ClosingBox => _closing;
 
     internal TextBox DiscountBox => _discountPercent;
+
+    internal TextBox IntroBox => _intro;
+
+    internal TextBox BuyerReferenceBox => _buyerReference;
+
+    internal TextBox TermDaysBox => _termDays;
+
+    internal CalendarDatePicker DueBox => _dueDate;
+
+    /// <summary>What stands beside the buttons of the preview (tests).</summary>
+    internal string PreviewNote => _previewNote.Text ?? "";
 
     internal ComboBox PriceModeChoice => _priceMode;
 
@@ -302,9 +319,42 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         ShowPaper();
     }
 
+    protected override async Task<bool> SettleInputAsync()
+    {
+        var wasConverting = !_pricing.IsCompleted;
+        _contact.Settle();
+        await AnsweredAsync();
+        if (_refusal is not null)
+        {
+            _taking = TakeContactAsync(); // the server did not answer then, now it may
+            await AnsweredAsync();
+        }
+
+        return !wasConverting || await _pricing;
+
+        async Task AnsweredAsync()
+        {
+            while (!_taking.IsCompleted || !_pricing.IsCompleted) // another customer may be chosen meanwhile
+            {
+                await Task.WhenAll(_taking, _pricing);
+            }
+        }
+    }
+
+    protected override void SaySaved()
+    {
+        if (_keptPrices is { } kept)
+        {
+            _keptPrices = null;
+            Page.Message.Show(kept, MatInfoSeverity.Warning);
+            return;
+        }
+
+        base.SaySaved();
+    }
+
     protected override async Task<DocumentDto> SendAsync(Guid? id, long revision)
     {
-        await _taking; // the addresses of the customer are on their way
         if (_refusal is { } refusal)
         {
             throw new BusinessException(refusal, "contactId");
@@ -324,7 +374,8 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
     }
 
     protected override (string Title, string Message) QuestionBeforeDeleting(DocumentDto record) =>
-        (T("Entwurf löschen?", "Delete the draft?"), T("Der Entwurf hat noch keine Nummer und fehlt danach nirgends.", "The draft has no number yet and leaves no gap."));
+        (T("Entwurf löschen?", "Delete the draft?"), record.Number is { } number ? F("Die Nummer {0} wird nicht wieder vergeben.", "The number {0} is not given out again.", number)
+            : T("Der Entwurf hat noch keine Nummer und fehlt danach nirgends.", "The draft has no number yet and leaves no gap."));
 
     protected override Task<DocumentDto?> DeleteAsync(DocumentDto record, WriteAttempt attempt, Action<string> said) =>
         DocumentService.DeleteDraftAsync(_type.Type, record.Id, record.Revision, attempt);
@@ -333,11 +384,13 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
     {
         base.Refresh();
         SaveButton.IsVisible = SaveButton.IsVisible && IsDraft;
-        DeleteButton.IsVisible = DeleteButton.IsVisible && Record is { Phase: DocumentPhase.Draft, Number: null };
+        DeleteButton.IsVisible = DeleteButton.IsVisible && IsDraft;
         if (_side is not null) // the frame asks once before the parts are made
         {
             Calculate();
+            ShowActions(); // the person may have other rights by now
             RefreshActions();
+            AskPaperAgain();
         }
     }
 
@@ -424,7 +477,9 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
     {
         _isFilling = true;
         _base = input;
-        _refusal = null;
+        (_refusal, _open) = (null, null);
+        _asked++; // an answer that is still on its way was for the document from before
+        _pricesAsked++;
         _contact.Set(input.ContactId, input.Contact?.Name);
         _billing.Show(input.BillingAddress);
         _shipping.Show(input.ShippingAddress);
@@ -434,15 +489,64 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
             picker.SelectedDate = day?.ToDateTime(TimeOnly.MinValue);
         }
 
-        ChoiceBox.Set(_taxCase, DocumentService.TaxCases(input.TaxCase).Select(taxCase => new ChoiceEntry(taxCase.Key, taxCase.Name)), input.TaxCase, input.TaxCase is null ? T("Wie beim Kunden üblich", "As usual for the customer") : null);
+        ShowTaxCase(input);
         _exemption.Text = input.ExemptionReason;
         (_termDays.Text, _cashPercent.Text, _cashDays.Text) = (Formats.Number(input.PaymentTermDays), NumberOf(input.CashDiscountPercent), NumberOf(input.CashDiscountDays));
         (_discountPercent.Text, _discountAmount.Text, _discountLabel.Text) = (NumberOf(input.DiscountPercent ?? 0), input.DiscountAmount is { } amount and not 0 ? Formats.Number(amount, 2) : "", input.DiscountLabel);
         (_reference.Text, _subject.Text, _intro.Text, _closing.Text, _buyerReference.Text) = (input.Reference, input.Subject, input.IntroText, input.ClosingText, input.BuyerReference);
-        ChoiceBox.Set(_format, ChoiceBox.Of(format => format == EInvoiceFormat.None ? T("Keine", "None") : DocumentParts.NameOf(format), EInvoiceFormat.None, EInvoiceFormat.Zugferd, EInvoiceFormat.XRechnung),
-            input.EInvoiceFormat?.ToString(), input.EInvoiceFormat is null ? CompanyDefault : null);
+        ShowFormat(input);
         ChoiceBox.Set(_priceMode, ChoiceBox.Of(mode => mode == PriceMode.Gross ? T("Brutto", "Gross") : T("Netto", "Net"), PriceMode.Net, PriceMode.Gross), input.PriceMode.ToString());
         ShowTerms();
+        _isFilling = false;
+        Calculate();
+    }
+
+    private void ShowTaxCase(DocumentInput input) => ChoiceBox.Set(_taxCase, DocumentService.TaxCases(input.TaxCase).Select(taxCase => new ChoiceEntry(taxCase.Key, taxCase.Name)), input.TaxCase,
+        input.TaxCase is null ? T("Wie beim Kunden üblich", "As usual for the customer") : null);
+
+    private void ShowFormat(DocumentInput input) => ChoiceBox.Set(_format, ChoiceBox.Of(format => format == EInvoiceFormat.None ? T("Keine", "None") : DocumentParts.NameOf(format), EInvoiceFormat.None, EInvoiceFormat.Zugferd, EInvoiceFormat.XRechnung),
+        input.EInvoiceFormat?.ToString(), input.EInvoiceFormat is null ? CompanyDefault : null);
+
+    /// <summary>
+    /// What a customer brings into the fields it is about, and only where something else stands now: a field somebody types in is not written, so nothing is trimmed and the caret stays.
+    /// </summary>
+    private void PutContact(DocumentInput input, DocumentInput shown)
+    {
+        _isFilling = true;
+        _base = input;
+        _billing.Take(input.BillingAddress);
+        _shipping.Take(input.ShippingAddress);
+        if (input.DueDate != shown.DueDate)
+        {
+            _dueDate.SelectedDate = input.DueDate?.ToDateTime(TimeOnly.MinValue);
+        }
+
+        if (input.TaxCase != shown.TaxCase)
+        {
+            ShowTaxCase(input);
+        }
+
+        if (input.EInvoiceFormat != shown.EInvoiceFormat)
+        {
+            ShowFormat(input);
+        }
+
+        if (input.ExemptionReason != shown.ExemptionReason)
+        {
+            _exemption.Text = input.ExemptionReason;
+        }
+
+        if (input.BuyerReference != shown.BuyerReference)
+        {
+            _buyerReference.Text = input.BuyerReference;
+        }
+
+        if (DocumentTerms.Of(input) != DocumentTerms.Of(shown))
+        {
+            (_termDays.Text, _cashPercent.Text, _cashDays.Text) = (Formats.Number(input.PaymentTermDays), NumberOf(input.CashDiscountPercent), NumberOf(input.CashDiscountDays));
+            ShowTerms();
+        }
+
         _isFilling = false;
         Calculate();
     }
@@ -471,8 +575,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
             DiscountPercent = Number(_discountPercent, "discountPercent"), DiscountAmount = Number(_discountAmount, "discountAmount"), DiscountLabel = TextIn(_discountLabel),
             Reference = TextIn(_reference), Subject = TextIn(_subject), IntroText = TextIn(_intro), ClosingText = TextIn(_closing),
             EInvoiceFormat = !_type.HasEInvoice ? _base.EInvoiceFormat : ChoiceBox.KeyOf(_format) is null ? null : ChoiceBox.ValueOf(_format, EInvoiceFormat.None),
-            BuyerReference = _type.HasEInvoice ? TextIn(_buyerReference) : _base.BuyerReference,
-            PriceMode = ChoiceBox.ValueOf(_priceMode, _base.PriceMode),
+            BuyerReference = _type.HasEInvoice ? TextIn(_buyerReference) : _base.BuyerReference, // the price mode is the one of the prices in _base, also while the server converts them
         };
         return DocumentService.WithDeliveryDate(_type.Type, read, _type.DeliveryDateField is null ? null : Day(_deliveryDate, "deliveryDate"));
     }
@@ -509,59 +612,124 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
             + " · " + (input.PriceMode == PriceMode.Gross ? T("Preise brutto", "gross prices") : T("Preise netto", "net prices"));
     }
 
-    /// <summary>Another customer: the server says what comes with it. What was typed beside that stays; without an answer the customer from before does.</summary>
+    /// <summary>
+    /// Another customer: the server says what comes with it, and that goes onto what stands in the fields when the answer is there (<see cref="DocumentAnswers.WithContact"/>). An answer about a
+    /// customer who is not the chosen one any more is dropped, its error too. Without an answer the customer from before stays, and saving asks once more.
+    /// </summary>
     private async Task TakeContactAsync()
     {
+        var (ticket, chosen) = (++_asked, _contact.ChosenId);
         _refusal = null;
+        Fields.Find("contactId")!.Error = null;
+        if (chosen == _base.ContactId)
+        {
+            _open = null; // back at the one whose fields these are
+            return;
+        }
+
+        var before = Read(isExact: false);
+        if (chosen is not { } contact)
+        {
+            _open = null;
+            PutContact(DocumentAnswers.WithoutContact(before, UsualTerms), before);
+            return;
+        }
+
+        // asked once more, what was typed since the first time counts as typed too
+        _open = _open is { } known && known.Contact == contact ? known : (contact, before);
+        var asked = _open.Value.Before;
         try
         {
-            Page.Message.Hide();
-            var focus = _contact.IsKeyboardFocusWithin;
-            var taken = await DocumentService.WithContactAsync(_type.Type, Read(isExact: false), _contact.ChosenId);
-            var text = _contact.Text;
-            Put(taken);
-            if (taken.ContactId is null)
+            var its = await DocumentService.NewAsync(_type.Type, contact);
+            if (ticket == _asked)
             {
-                _contact.Text = text; // somebody is still typing the name of the next one
-            }
-
-            if (focus && !_contact.IsKeyboardFocusWithin)
-            {
-                _contact.Focus();
+                var now = Read(isExact: false);
+                _open = null;
+                PutContact(DocumentAnswers.WithContact(asked, now, its, UsualTerms), now);
             }
         }
-        catch (BusinessException exception)
+        catch (BusinessException exception) when (ticket == _asked)
         {
             _refusal = exception.Message;
             Fields.ShowError("contactId", exception.Message, takeFocus: false);
         }
+        catch (BusinessException)
+        {
+            // nobody wants this customer any more
+        }
     }
 
-    /// <summary>Net or gross: the server converts the prices of the lines, at the rates it knows.</summary>
-    private async void FollowPriceMode()
-    {
-        var mode = ChoiceBox.ValueOf(_priceMode, _base.PriceMode);
-        if (_isFilling || mode == _base.PriceMode)
-        {
-            return;
-        }
+    /// <summary>The terms of a document without a customer: a new one of nobody starts with them.</summary>
+    private DocumentTerms? UsualTerms => DocumentTerms.UsualOf(_terms) ?? (_start is { } start && _firstContact is null && _copyOf is null ? DocumentTerms.Of(start) : null);
 
-        if (_base.Lines.Count == 0)
+    private void FollowPriceMode()
+    {
+        if (!_isFilling)
+        {
+            _pricing = TakePriceModeAsync(ChoiceBox.ValueOf(_priceMode, _base.PriceMode));
+        }
+    }
+
+    /// <summary>
+    /// Net or gross: the server converts the prices of the lines, at the rates it knows. Its answer changes them and nothing else (<see cref="DocumentAnswers.WithPriceMode"/>), and it is dropped when
+    /// the other mode was chosen again meanwhile. False: the prices stayed as they were, and the page says why.
+    /// </summary>
+    private async Task<bool> TakePriceModeAsync(PriceMode mode)
+    {
+        var ticket = ++_pricesAsked;
+        if (mode == _base.PriceMode || _base.Lines.Count == 0)
         {
             _base = _base with { PriceMode = mode };
             Calculate();
-            return;
+            return true;
         }
 
-        var before = Read(isExact: false) with { PriceMode = _base.PriceMode };
-        var isDone = await RunAsync(SaveButton, async () =>
+        try
         {
-            var answer = await DocumentService.WithPriceModeAsync(_type.Type, before, mode);
-            Put(answer.Input);
-        });
-        if (!isDone)
+            Page.Message.Hide();
+            var answer = await DocumentService.WithPriceModeAsync(_type.Type, Read(isExact: false), mode);
+            if (ticket != _pricesAsked)
+            {
+                return true;
+            }
+
+            _base = DocumentAnswers.WithPriceMode(_base, answer.Input);
+            Calculate();
+            if (answer.Kept.Count > 0)
+            {
+                SayKept(answer.Kept);
+            }
+
+            return true;
+        }
+        catch (BusinessException exception)
         {
+            if (ticket != _pricesAsked)
+            {
+                return true;
+            }
+
+            _isFilling = true;
             ChoiceBox.Choose(_priceMode, _base.PriceMode.ToString());
+            _isFilling = false;
+            Page.Message.Show(exception.Message, MatInfoSeverity.Error);
+            return false;
+        }
+    }
+
+    /// <summary>Somebody typed these prices, or no item says what they are the other way: their number is the same and means something else now.</summary>
+    private void SayKept(IReadOnlyList<Guid> kept)
+    {
+        var text = kept.Count == 1 ? T("Prüf 1 Position: Sie behält ihren Preis.", "Check 1 line: it keeps its price.")
+            : F("Prüf {0} Positionen: Sie behalten ihren Preis.", "Check {0} lines: they keep their price.", kept.Count);
+        ShowLines(chosen: _base.Lines.FirstOrDefault(line => line.Id is { } id && kept.Contains(id))?.Id);
+        if (IsBusy)
+        {
+            _keptPrices = text; // the save that waits for this has its own word
+        }
+        else
+        {
+            Page.Message.Show(text, MatInfoSeverity.Warning);
         }
     }
 
@@ -615,6 +783,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         var (from, to) = (row.Position - 1, row.Position - 1 + by);
         (lines[from], lines[to]) = (lines[to], lines[from]);
         _base = _base with { Lines = lines };
+        ShowLines(chosen: row.Id); // it stays in sight
         Calculate();
     }
 
@@ -693,6 +862,8 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
             _chain = here;
             ShowSide();
         }
+
+        AskPaperAgain();
     }
 
     private async Task PrepareAsync(CancellationToken ct)
@@ -751,21 +922,36 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
             return;
         }
 
-        _previewNote.Text = HasUnsavedInput ? T("Speichere, damit die Vorschau deine Änderungen zeigt.", "Save to see your changes in the preview.") : IsDraft ? T("Entwurf, noch ohne Nummer", "Draft, no number yet") : "";
+        _previewNote.Text = HasUnsavedInput ? T("Speichere, damit die Vorschau deine Änderungen zeigt.", "Save to see your changes in the preview.")
+            : !IsDraft ? ""
+            : document.Number is null ? T("Entwurf, noch ohne Nummer", "Draft, no number yet") : T("Noch nicht festgeschrieben", "Not final yet");
         if (_shownPaper == document.Revision)
         {
             return;
         }
 
-        (_shownPaper, _isShowingPaper) = (document.Revision, true);
+        (_shownPaper, _isPaperAway) = (document.Revision, false);
+        _papers++;
         try
         {
-            await Paper.ShowAsync(() => DocumentService.PagesAsync(document.Id));
-            _shownPaper = Paper.Message is null ? _shownPaper : -1; // the next time it may be there
+            if (await Paper.ShowAsync(() => DocumentService.PagesAsync(document.Id)) is { } state) // else a newer question goes on
+            {
+                _isPaperAway = state == AnswerState.NotReached;
+                _shownPaper = Paper.Message is null ? _shownPaper : -1; // the next time it may be there
+            }
         }
         finally
         {
-            _isShowingPaper = false;
+            _papers--;
+        }
+    }
+
+    /// <summary>Nobody answered when the preview was wanted: it comes by itself once the server is there. That the server has none is an answer, and nobody asks again for that.</summary>
+    private void AskPaperAgain()
+    {
+        if (_isPaperAway && _papers == 0 && SyncService.Status.CanWrite)
+        {
+            ShowPaper();
         }
     }
 }

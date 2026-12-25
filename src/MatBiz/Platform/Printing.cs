@@ -38,7 +38,53 @@ internal sealed class MemoryPrinter(string? name) : IPrintSystem
 
     public bool TakesPdf { get; init; }
 
-    public void Print(PrintJob job) => Jobs.Add(job);
+    /// <summary>What goes wrong when it is given a job; null: nothing.</summary>
+    public Exception? Fault { get; init; }
+
+    public void Print(PrintJob job)
+    {
+        if (Fault is { } fault)
+        {
+            throw fault;
+        }
+
+        Jobs.Add(job);
+    }
+}
+
+/// <summary>What a page is to a printer, worked out without one: which way it lies on the sheet, and what a step that failed means.</summary>
+internal static class PrintPages
+{
+    /// <summary>ERROR_CANCELLED: the printer asked for something (a PDF printer: where the file goes), and the person closed that window.</summary>
+    internal const int Cancelled = 1223;
+
+    /// <summary>What to throw for a step the printing system refused: the end of the work when the person ended it, else a mistake.</summary>
+    public static Exception FaultOf(string step, int error) => error == Cancelled ? new OperationCanceledException($"{step} was cancelled") : new InvalidOperationException($"{step} failed (error {error})");
+
+    /// <summary>
+    /// The page lies across and the sheet stands, or the other way round: it is turned then, as every program does it, and not made small enough to fit in its width. All four in one measure. A square
+    /// one lies the same either way.
+    /// </summary>
+    public static bool NeedsTurn(double sheetWidth, double sheetHeight, double pageWidth, double pageHeight) =>
+        sheetWidth > 0 && sheetHeight > 0 && ((pageWidth > pageHeight && sheetWidth < sheetHeight) || (pageWidth < pageHeight && sheetWidth > sheetHeight));
+
+    /// <summary>The picture turned by a quarter to the right: its left edge is the upper one then. Four bytes a point, row by row.</summary>
+    public static (byte[] Pixels, PixelSize Size) Turn(byte[] pixels, PixelSize size)
+    {
+        ArgumentNullException.ThrowIfNull(pixels);
+        var from = MemoryMarshal.Cast<byte, int>(pixels);
+        var turned = new byte[pixels.Length];
+        var to = MemoryMarshal.Cast<byte, int>(turned.AsSpan());
+        for (var row = 0; row < size.Height; row++)
+        {
+            for (var column = 0; column < size.Width; column++)
+            {
+                to[(column * size.Height) + size.Height - 1 - row] = from[(row * size.Width) + column];
+            }
+        }
+
+        return (turned, new PixelSize(size.Height, size.Width));
+    }
 }
 
 /// <summary>Prints a document as the server draws it on the usual printer of the computer. Nobody is asked here: the page does that before, and names the printer.</summary>
@@ -67,7 +113,7 @@ internal static class Printing
         else
         {
             var pages = await DocumentService.PrintPagesAsync(id, ct);
-            job = new PrintJob(printer, title, pages.Value ?? throw NotHere(pages.State), null);
+            job = new PrintJob(printer, title, pages.Value?.Images ?? throw NotHere(pages.State), null);
         }
 
         try
@@ -197,7 +243,7 @@ internal sealed partial class WindowsPrinting : IPrintSystem
 
     /// <summary>
     /// A page in its own size on the paper: the picture is one of the whole sheet, and a printer begins to draw where it can. On other paper than the document was made for it becomes smaller, never
-    /// larger and never cut.
+    /// larger and never cut. A page that lies across is turned when the sheet stands.
     /// </summary>
     private static void Draw(nint device, byte[] page)
     {
@@ -209,7 +255,13 @@ internal sealed partial class WindowsPrinting : IPrintSystem
             (sheetWidth, sheetHeight, left, top) = (GetDeviceCaps(device, HorzRes), GetDeviceCaps(device, VertRes), 0, 0); // no paper but a screen or memory
         }
 
-        var (width, height) = ((double)size.Width / DocumentService.PrintDpi * GetDeviceCaps(device, LogPixelsX), (double)size.Height / DocumentService.PrintDpi * GetDeviceCaps(device, LogPixelsY));
+        var (dotsAcross, dotsDown) = (GetDeviceCaps(device, LogPixelsX), GetDeviceCaps(device, LogPixelsY)); // some printers have more of them in one direction
+        if (PrintPages.NeedsTurn((double)sheetWidth / Math.Max(1, dotsAcross), (double)sheetHeight / Math.Max(1, dotsDown), size.Width, size.Height))
+        {
+            (pixels, size) = PrintPages.Turn(pixels, size);
+        }
+
+        var (width, height) = ((double)size.Width / DocumentService.PrintDpi * dotsAcross, (double)size.Height / DocumentService.PrintDpi * dotsDown);
         var scale = Math.Min(1, Math.Min((sheetWidth + 1) / width, (sheetHeight + 1) / height));
         var header = new BitmapInfoHeader { Size = Marshal.SizeOf<BitmapInfoHeader>(), Width = size.Width, Height = -size.Height, Planes = 1, BitCount = 32 }; // a negative height: the first row is the top
         _ = SetStretchBltMode(device, Halftone);
@@ -249,7 +301,7 @@ internal sealed partial class WindowsPrinting : IPrintSystem
     {
         if (!isDone)
         {
-            throw new InvalidOperationException($"{step} failed (error {Marshal.GetLastPInvokeError()})");
+            throw PrintPages.FaultOf(step, Marshal.GetLastPInvokeError());
         }
     }
 

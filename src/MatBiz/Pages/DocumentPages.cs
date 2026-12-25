@@ -46,12 +46,20 @@ internal static class DocumentPages
     }
 
     /// <summary>Goes from a page that made a document to that document: the page itself is no place to come back to.</summary>
-    public static void Replace(Control from, DocumentDto made)
+    /// <param name="from">The page.</param>
+    /// <param name="made">The document.</param>
+    /// <param name="warning">What is still to be done there; null: nothing.</param>
+    public static void Replace(Control from, DocumentDto made, string? warning = null)
     {
         if (Ui.MainOf(from) is { } window)
         {
             window.GoBack();
-            window.Show(DocumentKinds.Of(made.TypeId).MenuKey, new DocumentForm(made.TypeId, made.Id));
+            var form = new DocumentForm(made.TypeId, made.Id);
+            window.Show(DocumentKinds.Of(made.TypeId).MenuKey, form);
+            if (warning is not null)
+            {
+                form.Page.Message.Show(warning, MatInfoSeverity.Warning);
+            }
         }
     }
 
@@ -67,7 +75,14 @@ internal static class DocumentPages
         var title = DocumentService.RowOf(id) is { } row ? DocumentService.TitleOf(row) : T("Beleg", "Document");
         if (await ConfirmDialog.AskAsync(Ui.WindowOf(page), F("„{0}“ drucken?", "Print “{0}”?", title), F("Der Beleg geht an „{0}“.", "The document goes to “{0}”.", printer), T("Drucken", "Print"), icon: "print"))
         {
-            await PageActions.RunAsync(page, () => Printing.PrintDocumentAsync(id), F("An „{0}“ gesendet.", "Sent to “{0}”.", printer), button: button);
+            try
+            {
+                await PageActions.RunAsync(page, () => Printing.PrintDocumentAsync(id), F("An „{0}“ gesendet.", "Sent to “{0}”.", printer), button: button);
+            }
+            catch (OperationCanceledException)
+            {
+                // the printer asked where to put the file, and the person thought better of it: nothing went wrong and nothing was sent
+            }
         }
     }
 

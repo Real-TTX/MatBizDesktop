@@ -14,6 +14,7 @@ using MatBiz.Core.Infrastructure;
 using MatBiz.Domain;
 using MatBiz.Domain.Documents;
 using MatBiz.Domain.Items;
+using MatBiz.Domain.Tax;
 
 namespace MatBiz.Tests;
 
@@ -141,18 +142,19 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
         {
             ("GET", []) => Ok(Seen(known.Document)),
             ("PUT", []) => Change(known, body!),
-            ("DELETE", []) => Changed(known, body) ?? (known.Document.Phase != DocumentPhase.Draft ? FakeAnswer.Refused("document_issued") : Remove(id)),
+            ("DELETE", []) => Without(type, "write") ?? Changed(known, body) ?? (known.Document.Phase != DocumentPhase.Draft ? FakeAnswer.Refused("document_issued") : Remove(id)),
             ("GET", ["chain"]) => Ok(SampleCompany.ChainOf(id, _documents.Values), DocumentJson.Default.DocumentChainDto),
             ("GET", ["balance"]) => Ok(SampleCompany.BalanceOf(known.Document, known.Paid), DocumentJson.Default.InvoiceBalanceDto),
-            ("GET", ["open-quantities"]) => Ok(OpenOf(known.Document, HttpUtility.ParseQueryString(query)["target"]!), DocumentJson.Default.ListDocumentOpenQuantity),
+            ("GET", ["open-quantities"]) => HttpUtility.ParseQueryString(query)["target"] is DocumentKinds.Quote or DocumentKinds.Order or DocumentKinds.Invoice or DocumentKinds.CreditNote
+                ? Ok(OpenOf(known.Document, HttpUtility.ParseQueryString(query)["target"]!), DocumentJson.Default.ListDocumentOpenQuantity) : new FakeAnswer(HttpStatusCode.NotFound, null, ApiCodes.NotFound, "target"),
             ("POST", ["order"]) => Order(known, body!.Deserialize(DocumentJson.Default.QuoteToOrderInput)!),
-            ("POST", ["counter"]) => Counter(known.Document, body!.Deserialize(DocumentJson.Default.CounterInput)!, isDraft: true),
+            ("POST", ["counter"]) => type is DocumentKinds.Quote or DocumentKinds.Order ? FakeAnswer.Refused("counter_not_supported") : Counter(known.Document, body!.Deserialize(DocumentJson.Default.CounterInput)!, isDraft: true),
             ("POST", ["actions", var action]) => Act(known, action, body!),
             _ => FakeAnswer.NotFound,
         };
     }
 
-    private static string? TypeOf(string path) => path.Split('/') switch
+    internal static string? TypeOf(string path) => path.Split('/') switch
     {
         ["sales", "quotes", ..] => DocumentKinds.Quote,
         ["sales", "orders", ..] => DocumentKinds.Order,
@@ -169,15 +171,24 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
         var number = before?.Number ?? (type is DocumentKinds.Quote or DocumentKinds.Order || SampleCompany.PhaseOf(type, state) != DocumentPhase.Draft
             ? string.Create(CultureInfo.InvariantCulture, $"{type switch { DocumentKinds.Quote => "AN", DocumentKinds.Order => "AU", DocumentKinds.Invoice => "RE", _ => "GS" }}-2026-{_numbers[type]++:0000}")
             : null);
-        return SampleCompany.DocumentOf(type, id, input, number, state, (before?.Revision ?? 0) + 1, before?.LastSentDate, before, kind ?? before?.Kind, counterOf);
+        var known = string.IsNullOrWhiteSpace(input.BuyerReference) ? input with { BuyerReference = input.Contact?.BuyerReference } : input;
+        return SampleCompany.DocumentOf(type, id, known, number, state, (before?.Revision ?? 0) + 1, before?.LastSentDate, before, kind ?? before?.Kind, counterOf);
     }
+
+    internal static string RightOf(string type, string what) => $"{type switch { DocumentKinds.Quote => "sales.quotes", DocumentKinds.Order => "sales.orders", _ => "invoicing" }}.{what}";
+
+    /// <summary>What fixes a document or takes one back needs the right to issue, any other step the one to write.</summary>
+    private static string RightFor(string type, DocumentActionDto action) => RightOf(type, action.Effect is DocumentEffect.Issue or DocumentEffect.Counter ? "issue" : "write");
+
+    /// <summary>The refusal of somebody who lacks a right; null: they have it.</summary>
+    private FakeAnswer? Without(string type, string what) => Has(RightOf(type, what)) ? null : new FakeAnswer(HttpStatusCode.Forbidden, null, ApiCodes.Forbidden);
 
     private DocumentDto InState(DocumentDto document, string state, string? reason = null) =>
         Make(document.TypeId, document.Id, DocumentService.InputOf(document) with { DocumentDate = document.DocumentDate }, state, document) with { StateReason = reason ?? document.StateReason };
 
     private DocumentDto Seen(DocumentDto document) => document with
     {
-        Actions = [.. document.Actions.Where(_ => Has(document.TypeId switch { DocumentKinds.Quote => "sales.quotes.issue", DocumentKinds.Order => "sales.orders.issue", _ => "invoicing.issue" }))],
+        Actions = [.. document.Actions.Where(action => Has(RightFor(document.TypeId, action)))],
     };
 
     private SampleDocument Store(SampleDocument known)
@@ -205,52 +216,132 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
         return Ok(new PageResult<InvoiceListItem>([.. all.Skip((page - 1) * size).Take(size).Select(known => SampleCompany.RowOf(known.Document, known.Paid))], all.Count, all.Count, page, size), DocumentJson.Default.PageResultInvoiceListItem);
     }
 
+    /// <summary>
+    /// What a new one starts with. The server leaves out what it fills in when the document is saved (currency, language, the buyer reference of the customer) and gives no line an id: the days and
+    /// the ids of the one that was copied belong to that one.
+    /// </summary>
     private FakeAnswer Prepare(string type, PrepareInput wanted)
     {
+        if (Without(type, "write") is { } refused)
+        {
+            return refused;
+        }
+
         if (wanted.CopyOf is { } copyOf)
         {
-            return !_documents.TryGetValue(copyOf, out var known) ? FakeAnswer.NotFound : Ok(DocumentService.InputOf(known.Document) with
+            if (!_documents.TryGetValue(copyOf, out var known) || known.Document.TypeId != type)
             {
-                Id = null, Revision = null, DocumentDate = AppClock.Today, DueDate = null, SupplyDate = null,
-                Lines = [.. known.Document.Lines.Select(line => DocumentService.LineInputOf(line) with { Id = Guid.NewGuid(), SourceLineId = null })],
+                return FakeAnswer.NotFound;
+            }
+
+            var input = DocumentService.InputOf(known.Document);
+            return Ok(input with
+            {
+                Id = null, Revision = null, DocumentDate = AppClock.Today, DueDate = null, SupplyDate = null, SupplyDateTo = null, Stated = null,
+                BuyerReference = input.BuyerReference == input.Contact?.BuyerReference ? null : input.BuyerReference,
+                ValidUntil = input.ValidUntil is { } until ? AppClock.Today.AddDays(Math.Max(0, until.DayNumber - known.Document.DocumentDate.DayNumber)) : null,
+                Fields = input.Fields?.Where(field => field.Key != SalesDocuments.DeliveryDate).ToDictionary(),
+                Lines = [.. input.Lines.Select(line => line with { Id = null, SourceLineId = null, StatedAmount = null })],
             }, DocumentJson.Default.DocumentInput);
         }
 
         var empty = new DocumentInput
         {
-            DocumentDate = AppClock.Today, Currency = "EUR", PaymentTermDays = 14, Language = "de", SupplyDate = type == DocumentKinds.Invoice ? AppClock.Today : null,
+            DocumentDate = AppClock.Today, PaymentTermDays = SampleCompany.PaymentTerms().Single(term => term.IsDefault).NetDays,
             ValidUntil = type == DocumentKinds.Quote ? AppClock.Today.AddDays(30) : null, IntroText = "vielen Dank für dein Vertrauen.",
         };
-        return wanted.ContactId is not { } contact ? Ok(empty, DocumentJson.Default.DocumentInput)
-            : modules.Contacts.FirstOrDefault(known => known.Id == contact) is not { } customer ? new FakeAnswer(HttpStatusCode.NotFound, null, ApiCodes.NotFound, "ContactId")
-            : Ok(SampleCompany.InputFor(customer, modules.AddressesOf(contact)) with { SupplyDate = empty.SupplyDate, ValidUntil = empty.ValidUntil, IntroText = empty.IntroText }, DocumentJson.Default.DocumentInput);
+        if (wanted.ContactId is not { } contact)
+        {
+            return Ok(empty, DocumentJson.Default.DocumentInput);
+        }
+
+        if (modules.Contacts.FirstOrDefault(known => known.Id == contact) is not { } customer)
+        {
+            return new FakeAnswer(HttpStatusCode.NotFound, null, ApiCodes.NotFound, "ContactId");
+        }
+
+        var its = SampleCompany.InputFor(customer, modules.AddressesOf(contact));
+        return Ok(its with
+        {
+            Currency = null, BuyerReference = null, ValidUntil = empty.ValidUntil, IntroText = empty.IntroText, ShippingAddress = its.ShippingAddress == its.BillingAddress ? null : its.ShippingAddress,
+            TaxCase = its.TaxCase ?? TaxEngine.Suggest(TaxProfiles.Find("DE")!, new TaxSituation(TaxDirection.Output, false, "DE123456788", false, customer.Country ?? "DE", customer.IsBusiness, customer.VatId, SupplyKind.Goods)),
+            EInvoiceFormat = type == DocumentKinds.Invoice ? FormatFor(its.Contact, null) : null,
+        }, DocumentJson.Default.DocumentInput);
     }
 
-    private static PriceModeResult Switch(PriceModeInput wanted) => new(wanted.Input with
+    /// <summary>An authority has a buyer reference and wants an XRechnung, a company gets ZUGFeRD, anybody else none.</summary>
+    private static EInvoiceFormat FormatFor(DocumentPartyDto? party, string? reference) =>
+        !string.IsNullOrWhiteSpace(reference ?? party?.BuyerReference) ? EInvoiceFormat.XRechnung : party?.IsBusiness == true ? EInvoiceFormat.Zugferd : EInvoiceFormat.None;
+
+    /// <summary>
+    /// The prices the other way: an agreed one is converted at the rate of its line, one that is the price of its item becomes the price the item has the other way, and any other keeps its number:
+    /// the answer names those lines.
+    /// </summary>
+    private PriceModeResult Switch(PriceModeInput wanted)
     {
-        PriceMode = wanted.PriceMode,
-        Lines = [.. wanted.Input.Lines.Select(line => line.Kind == DocumentLineKind.Text ? line : line with
+        var (asked, kept) = (wanted.Input, new List<Guid>());
+        if (asked.PriceMode == wanted.PriceMode)
         {
-            UnitPrice = ItemMath.Convert(line.UnitPrice, wanted.Input.PriceMode, wanted.PriceMode, DocumentService.PercentOf(wanted.Input, line) ?? 0),
-        })],
-    }, []);
+            return new PriceModeResult(asked, []);
+        }
+
+        return new PriceModeResult(asked with { PriceMode = wanted.PriceMode, Lines = [.. asked.Lines.Select(line => Turned(line with { Id = line.Id ?? Guid.NewGuid() }))] }, kept);
+
+        DocumentLineInput Turned(DocumentLineInput line)
+        {
+            if (line.Kind == DocumentLineKind.Text)
+            {
+                return line;
+            }
+
+            if (asked.Id is not null && line is { SourceLineId: { } source, ItemId: not null } && _documents.Values.SelectMany(known => known.Document.Lines).Any(agreed => agreed.Id == source && agreed.ItemId == line.ItemId)
+                && DocumentService.PercentOf(asked, line) is { } percent)
+            {
+                return line with { UnitPrice = ItemMath.Convert(line.UnitPrice, asked.PriceMode, wanted.PriceMode, percent) };
+            }
+
+            var quantity = line.Quantity == 0 ? 1 : Math.Abs(line.Quantity);
+            if (modules.Items.FirstOrDefault(item => item.Id == line.ItemId) is { } known && modules.PricesOf(known.Id) is var tiers && DocumentService.PriceFor(asked, known, tiers, quantity) == line.UnitPrice
+                && DocumentService.PriceFor(asked with { PriceMode = wanted.PriceMode }, known, tiers, quantity) is { } price)
+            {
+                return line with { UnitPrice = price };
+            }
+
+            kept.Add(line.Id!.Value);
+            return line;
+        }
+    }
 
     private FakeAnswer Create(string type, DocumentInput input)
     {
         var id = input.Id ?? Guid.NewGuid();
-        return _documents.TryGetValue(id, out var there) ? Ok(Seen(there.Document)) // the same create once more
+        return Without(type, "write") is { } refused ? refused
+            : _documents.TryGetValue(id, out var there) ? Ok(Seen(there.Document)) // the same create once more
             : _deleted.Contains(id) ? new FakeAnswer(HttpStatusCode.Conflict, null, "id_taken")
             : Wrong(input) ?? Ok(Seen(Store(new SampleDocument(Make(type, id, input, FirstOf(type), null))).Document), isNew: true);
     }
 
     private FakeAnswer Change(SampleDocument known, JsonObject body)
     {
-        if (Changed(known, body) is { } conflict)
+        if ((Without(known.Document.TypeId, "write") ?? Changed(known, body)) is { } refused)
         {
-            return conflict;
+            return refused;
         }
 
         var input = body.Deserialize(DocumentJson.Default.DocumentInput)!;
+        if (known.Document.CounterOfId is not null)
+        {
+            // it takes back what the original says: only how many and the words can be others
+            var own = DocumentService.InputOf(known.Document);
+            input = input with
+            {
+                ContactId = own.ContactId, Contact = own.Contact, BillingAddress = own.BillingAddress, ShippingAddress = own.ShippingAddress, Currency = own.Currency, PriceMode = own.PriceMode,
+                TaxCase = own.TaxCase, DiscountPercent = own.DiscountPercent, DiscountAmount = own.DiscountAmount,
+                Lines = [.. input.Lines.Select(line => own.Lines.FirstOrDefault(there => there.Id == line.Id) is { SourceLineId: not null } there
+                    ? there with { Quantity = line.Quantity, Name = line.Name, Description = line.Description } : line)],
+            };
+        }
+
         return known.Document.Phase != DocumentPhase.Draft ? FakeAnswer.Refused("document_issued")
             : Wrong(input) ?? Ok(Seen(Store(known with { Document = Make(known.Document.TypeId, known.Document.Id, input, known.Document.State, known.Document) }).Document));
     }
@@ -273,25 +364,49 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
         }
 
         var document = known.Document;
-        if (Seen(document).Actions.FirstOrDefault(offered => offered.Action == action) is not { } offered)
+        if (document.Actions.FirstOrDefault(offered => offered.Action == action) is not { } offered)
         {
-            return FakeAnswer.Refused("action_not_allowed");
+            return FakeAnswer.Refused("action_not_allowed", "action");
         }
 
-        var reason = body["reason"]?.GetValue<string>();
-        if (offered.RequiresReason && string.IsNullOrWhiteSpace(reason))
+        if (!Has(RightFor(document.TypeId, offered)))
         {
-            return FakeAnswer.Refused("required", "Reason");
+            return new FakeAnswer(HttpStatusCode.Forbidden, null, ApiCodes.Forbidden);
         }
 
-        if (offered.Effect == DocumentEffect.Issue && document.Problems.Any(problem => problem.Blocking))
+        // a reason nobody asked for is not kept
+        var reason = offered.RequiresReason || offered.OffersReason ? body["reason"]?.GetValue<string>().Trim() : null;
+        if (offered.RequiresReason && string.IsNullOrEmpty(reason))
         {
-            return FakeAnswer.Refused("document_problems");
+            return FakeAnswer.Refused("required", "reason");
+        }
+
+        if (reason is { Length: > 1000 })
+        {
+            return FakeAnswer.Refused("too_long", "reason");
+        }
+
+        if (offered.Effect == DocumentEffect.Issue && document.Problems.FirstOrDefault(problem => problem.Blocking) is { } problem)
+        {
+            return FakeAnswer.Refused("document_problems", problem.Field);
+        }
+
+        if (offered.Effect == DocumentEffect.Cancel && _documents.Values.Any(other => other.From == document.Id))
+        {
+            return FakeAnswer.Refused("has_successors");
         }
 
         if (offered.Effect == DocumentEffect.Counter)
         {
-            _ = Counter(document, new CounterInput(), isDraft: false);
+            if (_documents.Values.Any(other => other.Document.CounterOfId == document.Id && other.Document.Phase == DocumentPhase.Draft))
+            {
+                return FakeAnswer.Refused("counter_drafts");
+            }
+
+            if (Counter(document, new CounterInput(), isDraft: false) is { Code: not null } refused)
+            {
+                return refused;
+            }
         }
 
         var state = action switch
@@ -304,18 +419,51 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
             InvoiceActions.Cancel => InvoiceStates.Cancelled,
             _ => InvoiceStates.Issued,
         };
-        return Ok(Store(known with { Document = InState(document, state, reason) }).Document);
+        var done = Store(known with { Document = InState(document, state, reason) }).Document;
+        if (done is { CounterOfId: { } original, Phase: DocumentPhase.Issued } && _documents.TryGetValue(original, out var whole) && whole.Document.Phase == DocumentPhase.Issued
+            && whole.Document.Lines.Where(line => line.Kind == DocumentLineKind.Item).All(line => StillThere(line, withDrafts: false) == 0))
+        {
+            Store(whole with { Document = InState(whole.Document, InvoiceStates.Cancelled) }); // nothing is left of it
+        }
+
+        return Ok(Seen(done));
     }
 
     private FakeAnswer Order(SampleDocument quote, QuoteToOrderInput wanted)
     {
+        if ((Without(DocumentKinds.Order, "write") ?? Without(DocumentKinds.Order, "read")) is { } refused)
+        {
+            return refused;
+        }
+
+        if (wanted.Id is { } chosen && _documents.TryGetValue(chosen, out var there))
+        {
+            return Ok(Seen(there.Document));
+        }
+
         if (quote.Document.State is not (QuoteStates.Sent or QuoteStates.Accepted))
         {
             return FakeAnswer.Refused("quote_not_sent");
         }
 
+        var open = OpenOf(quote.Document, DocumentKinds.Order);
+        if (open.All(line => line.Open == 0))
+        {
+            return FakeAnswer.Refused("nothing_open");
+        }
+
+        if (Taken(wanted.Lines?.Select(line => (line.LineId, line.Quantity)), open).Refused is { } wrong)
+        {
+            return wrong;
+        }
+
         if (quote.Document.State == QuoteStates.Sent)
         {
+            if (Without(DocumentKinds.Quote, "write") is { } silent)
+            {
+                return silent; // an order accepts the quote nobody answered
+            }
+
             Store(quote with { Document = InState(quote.Document, QuoteStates.Accepted) });
         }
 
@@ -324,9 +472,14 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
 
     private FakeAnswer Successor(string type, Guid source, IReadOnlyList<SuccessorLineInput>? wanted, Guid? id)
     {
+        if (Without(type, "write") is { } refused)
+        {
+            return refused;
+        }
+
         if (id is { } chosen && _documents.TryGetValue(chosen, out var there))
         {
-            return Ok(there.Document);
+            return Ok(Seen(there.Document));
         }
 
         if (!_documents.TryGetValue(source, out var from))
@@ -334,28 +487,83 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
             return FakeAnswer.NotFound;
         }
 
-        if (from.Document.Phase == DocumentPhase.Draft)
+        if ((type, from.Document.TypeId) is not ((DocumentKinds.Order, DocumentKinds.Quote) or (DocumentKinds.Invoice, DocumentKinds.Order)))
         {
-            return FakeAnswer.Refused("source_not_issued");
+            return FakeAnswer.Refused("predecessor_not_allowed", "Sources");
         }
 
-        var open = OpenOf(from.Document, type).ToDictionary(line => line.LineId, line => line.Open);
-        var taken = wanted?.ToDictionary(line => line.LineId, line => line.Quantity) ?? open;
-        if (taken.Values.All(quantity => quantity <= 0) || taken.Any(line => line.Value > open.GetValueOrDefault(line.Key)))
+        if (from.Document is not { Phase: DocumentPhase.Issued, Kind: DocumentKind.Regular })
         {
-            return FakeAnswer.Refused("quantity_exceeds_open", "Lines");
+            return FakeAnswer.Refused("source_not_issued", "Sources");
         }
 
+        var (taken, wrong) = Taken(wanted?.Select(line => (line.LineId, line.Quantity)), OpenOf(from.Document, type));
+        if (wrong is not null)
+        {
+            return wrong;
+        }
+
+        // the texts between the lines come along with every part; a day of supply only from a source that has one
         var input = DocumentService.InputOf(from.Document) with
         {
-            DocumentDate = AppClock.Today, SupplyDate = type == DocumentKinds.Invoice ? AppClock.Today : null, ValidUntil = null, Reference = from.Document.Number,
-            Lines = [.. from.Document.Lines.Where(line => taken.GetValueOrDefault(line.Id) > 0).Select(line => DocumentService.LineInputOf(line) with { Id = Guid.NewGuid(), SourceLineId = line.Id, Quantity = taken[line.Id] })],
+            DocumentDate = AppClock.Today, DueDate = null, ValidUntil = null, EInvoiceFormat = type == DocumentKinds.Invoice ? FormatFor(from.Document.Contact, from.Document.BuyerReference) : null,
+            Fields = from.Document.Fields.Where(field => field.Key != SalesDocuments.DeliveryDate).ToDictionary(), Lines = LinesOf(from.Document, taken, hasTexts: true, sign: 1),
         };
-        return Ok(Store(new SampleDocument(Make(type, id ?? Guid.NewGuid(), input, FirstOf(type), null), From: source)).Document, isNew: true);
+        return Ok(Seen(Store(new SampleDocument(Make(type, id ?? Guid.NewGuid(), input, FirstOf(type), null), From: source)).Document), isNew: true);
     }
+
+    /// <summary>
+    /// How much of which line, each once and with the sign of its line: of a deduction 1 and −1 are the same one piece. Without lines all that is open. A line nobody has, one named twice and a
+    /// quantity of nothing are mistakes of the caller.
+    /// </summary>
+    private static (Dictionary<Guid, decimal> Taken, FakeAnswer? Refused) Taken(IEnumerable<(Guid Line, decimal Quantity)>? wanted, IReadOnlyList<DocumentOpenQuantity> open)
+    {
+        var taken = new Dictionary<Guid, decimal>();
+        if (wanted?.ToList() is not { Count: > 0 } named)
+        {
+            taken = open.Where(line => line.Open != 0).ToDictionary(line => line.LineId, line => line.Open);
+            return (taken, taken.Count == 0 ? FakeAnswer.Refused("quantity_exceeds_open", "Lines") : null);
+        }
+
+        foreach (var (id, quantity) in named)
+        {
+            if (open.FirstOrDefault(known => known.LineId == id) is not { } line || taken.ContainsKey(id) || quantity == 0 || (quantity < 0 && line.Quantity >= 0))
+            {
+                return (taken, FakeAnswer.Refused(ApiCodes.Invalid, "Lines"));
+            }
+
+            if (Math.Abs(quantity) > Math.Abs(line.Open))
+            {
+                return (taken, FakeAnswer.Refused("quantity_exceeds_open", "Lines"));
+            }
+
+            taken[id] = line.Quantity < 0 ? -Math.Abs(quantity) : quantity;
+        }
+
+        return (taken, null);
+    }
+
+    private static List<DocumentLineInput> LinesOf(DocumentDto from, Dictionary<Guid, decimal> taken, bool hasTexts, int sign) =>
+    [
+        .. from.Lines.Where(line => line.Kind == DocumentLineKind.Text ? hasTexts : taken.ContainsKey(line.Id)).Select(line => DocumentService.LineInputOf(line) with
+        {
+            Id = Guid.NewGuid(), SourceLineId = line.Kind == DocumentLineKind.Text ? null : line.Id, Quantity = line.Kind == DocumentLineKind.Text ? 0 : sign * taken[line.Id],
+        }),
+    ];
+
+    /// <summary>What the credit notes left of a line of an invoice.</summary>
+    private decimal StillThere(DocumentLineDto line, bool withDrafts) => line.Quantity + _documents.Values.Select(known => known.Document)
+        .Where(counter => counter.CounterOfId is not null && (counter.Phase == DocumentPhase.Issued || (withDrafts && counter.Phase == DocumentPhase.Draft)))
+        .SelectMany(counter => counter.Lines).Where(taken => taken.SourceLineId == line.Id).Sum(taken => taken.Quantity);
 
     private List<DocumentOpenQuantity> OpenOf(DocumentDto document, string target)
     {
+        if (target == DocumentKinds.CreditNote)
+        {
+            return [.. document.Lines.Where(line => line.Kind == DocumentLineKind.Item).Select(line => (Line: line, Issued: StillThere(line, withDrafts: false), Open: StillThere(line, withDrafts: true)))
+                .Select(left => new DocumentOpenQuantity(left.Line.Id, left.Line.Name, left.Line.Quantity, left.Line.Quantity - left.Issued, left.Issued - left.Open, left.Open))];
+        }
+
         var after = _documents.Values.Where(known => known.From == document.Id && known.Document.TypeId == target && known.Document.Phase != DocumentPhase.Cancelled).Select(known => known.Document).ToList();
         decimal Of(DocumentLineDto line, bool isDraft) => after.Where(next => next.Phase == DocumentPhase.Draft == isDraft).SelectMany(next => next.Lines).Where(next => next.SourceLineId == line.Id).Sum(next => next.Quantity);
         return [.. document.Lines.Where(line => line.Kind == DocumentLineKind.Item).Select(line =>
@@ -364,29 +572,36 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
 
     private FakeAnswer Counter(DocumentDto document, CounterInput wanted, bool isDraft)
     {
-        if (wanted.Id is { } chosen && _documents.TryGetValue(chosen, out var there))
+        // the person needs both rights; the one who cancels an invoice only the one to issue
+        if (isDraft && (Without(document.TypeId, "issue") ?? Without(DocumentKinds.CreditNote, "write")) is { } refused)
         {
-            return Ok(there.Document);
+            return refused;
         }
 
-        if (document.TypeId != DocumentKinds.Invoice || document.Phase != DocumentPhase.Issued)
+        if (wanted.Id is { } chosen && _documents.TryGetValue(chosen, out var there))
+        {
+            return Ok(Seen(there.Document));
+        }
+
+        if (document is not { TypeId: DocumentKinds.Invoice, Phase: DocumentPhase.Issued, Kind: DocumentKind.Regular })
         {
             return FakeAnswer.Refused("counter_not_allowed");
         }
 
-        var taken = wanted.Lines?.ToDictionary(line => line.LineId, line => line.Quantity) ?? document.Lines.ToDictionary(line => line.Id, line => line.Quantity);
-        if (taken.Any(line => line.Value > document.Lines.First(known => known.Id == line.Key).Quantity))
+        var (taken, wrong) = Taken(wanted.Lines?.Select(line => (line.LineId, line.Quantity)), OpenOf(document, DocumentKinds.CreditNote));
+        if (wrong is not null)
         {
-            return FakeAnswer.Refused("quantity_exceeds_open", "Lines");
+            return wrong;
         }
 
+        var isPart = wanted.Lines is { Count: > 0 };
         var input = DocumentService.InputOf(document) with
         {
-            DocumentDate = AppClock.Today, Reference = document.Number,
-            Lines = [.. document.Lines.Where(line => taken.GetValueOrDefault(line.Id) > 0).Select(line => DocumentService.LineInputOf(line) with { Id = Guid.NewGuid(), SourceLineId = line.Id, Quantity = -taken[line.Id] })],
+            DocumentDate = AppClock.Today, DueDate = null, SupplyDate = document.SupplyDate ?? document.DocumentDate, Reference = document.Number, DiscountAmount = null,
+            Lines = LinesOf(document, taken, hasTexts: !isPart, sign: -1),
         };
-        var made = Make(DocumentKinds.CreditNote, wanted.Id ?? Guid.NewGuid(), input, isDraft ? InvoiceStates.Draft : InvoiceStates.Issued, null, wanted.Lines is null ? DocumentKind.Cancellation : DocumentKind.Correction, document.Id);
-        return Ok(Store(new SampleDocument(made, From: document.Id)).Document, isNew: true);
+        var made = Make(DocumentKinds.CreditNote, wanted.Id ?? Guid.NewGuid(), input, isDraft ? InvoiceStates.Draft : InvoiceStates.Issued, null, isPart ? DocumentKind.Correction : DocumentKind.Cancellation, document.Id);
+        return Ok(Seen(Store(new SampleDocument(made, From: document.Id)).Document), isNew: true);
     }
 
     private static JsonNode Json(DocumentDto document) => JsonSerializer.SerializeToNode(document, DocumentJson.Default.DocumentDto)!;

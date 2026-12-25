@@ -11,6 +11,7 @@ namespace MatBiz.Controls;
 internal sealed class TotalsBox : UserControl
 {
     private readonly StackPanel _rows = new() { Spacing = 6 };
+    private string? _shown; // what stands there, in one text: the same again draws nothing
 
     public TotalsBox() => Content = _rows;
 
@@ -40,6 +41,14 @@ internal sealed class TotalsBox : UserControl
 
         lines.Add((sums.ShowsTax ? T("Gesamt brutto", "Gross total") : T("Gesamt", "Total"), Money(totals.Gross)));
         (Lines, Notes) = (lines, sums.Notes);
+        var early = sums.CashDiscount is { } sooner ? F("Mit Skonto bis {0}: {1}", "With cash discount until {0}: {1}", Formats.Date(sooner.Until), Money(sooner.Payable)) : null;
+        var shown = string.Join('\n', [.. lines.Select(line => $"{line.Label}\t{line.Value}"), early ?? "", .. sums.Notes]);
+        if (shown == _shown)
+        {
+            return;
+        }
+
+        _shown = shown;
         _rows.Children.Clear();
         for (var index = 0; index < lines.Count; index++)
         {
@@ -57,9 +66,9 @@ internal sealed class TotalsBox : UserControl
             _rows.Children.Add(row);
         }
 
-        if (sums.CashDiscount is { } early)
+        if (early is not null)
         {
-            _rows.Children.Add(Small(F("Mit Skonto bis {0}: {1}", "With cash discount until {0}: {1}", Formats.Date(early.Until), Money(early.Payable))));
+            _rows.Children.Add(Small(early));
         }
 
         foreach (var note in sums.Notes)

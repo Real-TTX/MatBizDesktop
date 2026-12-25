@@ -37,6 +37,9 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
     /// <summary>Draws a page of a document (the program does it, this library has no paper): the document, the page, the dots per inch.</summary>
     public static Func<DocumentDto, int, int, byte[]>? Paper { get; set; }
 
+    /// <summary>How many pages a document has; one when nobody says otherwise.</summary>
+    internal static Func<DocumentDto, int>? PaperPages { get; set; }
+
     /// <summary>The answer to a question about a company as JSON; null: there is no such thing.</summary>
     public string? Answer(string method, string path, string query, Guid? company)
     {
@@ -93,7 +96,7 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
         }
         else
         {
-            answer.Headers.Add("X-Page-Count", "1");
+            answer.Headers.Add("X-Page-Count", (PaperPages?.Invoke(document) ?? 1).ToString(CultureInfo.InvariantCulture));
         }
 
         return answer;

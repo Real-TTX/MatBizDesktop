@@ -155,6 +155,12 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     /// <summary>Sends what is typed; the answer is kept for <see cref="OnSaved"/>. Whatever it throws is shown at its place.</summary>
     protected abstract Task SaveAsync();
 
+    /// <summary>
+    /// Waits for the answers of the server that still change what is typed (what a customer or an item brings): they belong to what is saved. "Speichern" runs already, so nothing else begins
+    /// meanwhile. False: one of them needs the person first, the page says why, and nothing is saved.
+    /// </summary>
+    protected virtual Task<bool> SettleInputAsync() => Task.FromResult(true);
+
     /// <summary>The server has it. <paramref name="isUntouched"/>: nothing was typed while it was on its way, so the form can be filled with the answer.</summary>
     protected abstract void OnSaved(bool isUntouched);
 
@@ -239,11 +245,14 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
         }
 
         _isBusy = true;
-        var sent = Signature();
-        var isSaved = false;
+        var (sent, isSaved) = ("", false);
         try
         {
-            isSaved = await PageActions.RunAsync(Page, SaveAsync, fields: Fields, button: SaveButton, conflict: Conflict, reload: ReloadAsync);
+            if (await SettleInputAsync())
+            {
+                sent = Signature(); // from here on something typed is typed meanwhile
+                isSaved = await PageActions.RunAsync(Page, SaveAsync, fields: Fields, button: SaveButton, conflict: Conflict, reload: ReloadAsync);
+            }
         }
         finally
         {

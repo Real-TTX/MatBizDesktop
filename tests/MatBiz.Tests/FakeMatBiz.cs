@@ -80,6 +80,9 @@ internal sealed class FakeMatBiz : HttpMessageHandler
     /// <summary>The code of <see cref="Trouble"/>; null: it is no answer of MatBiz but the page of a proxy before it.</summary>
     public string? TroubleCode { get; set; } = "trouble";
 
+    /// <summary>The field <see cref="Trouble"/> names.</summary>
+    public string? TroubleField { get; set; }
+
     /// <summary>So many of the next changes are done, but their answers never arrive: the program waits until it gives up.</summary>
     public int LostAnswers { get; set; }
 
@@ -274,7 +277,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
 
         if (Trouble is { } trouble && (TroubleOnly is null || $"{method} {path}".StartsWith(TroubleOnly, StringComparison.Ordinal)))
         {
-            var answer = TroubleCode is { } code ? Error(trouble, code) : new HttpResponseMessage(trouble) { Content = new StringContent("<html>Not here</html>", Encoding.UTF8, "text/html") };
+            var answer = TroubleCode is { } code ? Error(trouble, code, field: TroubleField) : new HttpResponseMessage(trouble) { Content = new StringContent("<html>Not here</html>", Encoding.UTF8, "text/html") };
             answer.Headers.RetryAfter = RetryAfter is { } time ? new System.Net.Http.Headers.RetryConditionHeaderValue(time) : null;
             return answer;
         }
@@ -305,6 +308,16 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         if (wanted is not null && Companies.All(choice => choice.Id != wanted))
         {
             return Error(HttpStatusCode.Forbidden, ApiCodes.CompanyForbidden);
+        }
+
+        if (FakeDocuments.TypeOf(path) is { } type && Modules?.Contains(type.Split('.')[0]) == false)
+        {
+            return Error(HttpStatusCode.NotFound, ApiCodes.ModuleOff);
+        }
+
+        if (method == HttpMethod.Get && FakeDocuments.TypeOf(path) is { } read && !IsReadable(read))
+        {
+            return Error(HttpStatusCode.Forbidden, ApiCodes.Forbidden);
         }
 
         if (Records(wanted ?? LastCompany).Picture(path) is { } picture)
@@ -386,13 +399,18 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         if (path == "changes")
         {
             var since = HttpUtility.ParseQueryString(query)["since"];
-            var changes = ChangesInstead?.Invoke(since) ?? notes.Changes(since, PageSize, string.Join(',', MoreModules) + (notes.Modules.NewItem.UsesPurchasePrices ? "" : ",no-purchase-prices"));
+            var access = string.Join(',', [.. MoreModules, .. Modules is { } on ? on.Prepend("only") : [], .. Rights is { } rights ? rights.Prepend("rights") : []]); // other modules or rights: everything anew
+            var changes = ChangesInstead?.Invoke(since) ?? notes.Changes(since, PageSize, access + (notes.Modules.NewItem.UsesPurchasePrices ? "" : ",no-purchase-prices"));
+            changes = changes with { Changes = [.. changes.Changes.Where(entry => entry.Type != "kernel.document" || entry.Deleted || IsReadable(notes.Modules.Documents.Find(entry.Id).TypeId))] };
             return Text(HttpStatusCode.OK, JsonSerializer.Serialize(changes, MatBizJson.Default.ChangesDto));
         }
 
         var (status, answer, code, field) = notes.Answer(method, path, body, idempotencyKey, query);
         return code is null ? Text(status, answer?.ToJsonString()) : Error(status, code, field: field, current: answer);
     }
+
+    /// <summary>The stream leaves out the documents the person may not read, without a word about them.</summary>
+    private bool IsReadable(string type) => Modules?.Contains(type.Split('.')[0]) != false && Rights?.Contains(FakeDocuments.RightOf(type, "read")) != false;
 
     private static HttpResponseMessage Text(HttpStatusCode status, string? json) => json is null
         ? new HttpResponseMessage(status)

@@ -82,9 +82,12 @@ internal abstract class RecordForm<T> : FormPage
             Take(Record);
         }
 
-        Page.Message.Show(CoreLanguage.T("Gespeichert.", "Saved."), MatInfoSeverity.Success);
+        SaySaved();
         Saved?.Invoke(_id!.Value);
     }
+
+    /// <summary>What the page says once the server has it.</summary>
+    protected virtual void SaySaved() => Page.Message.Show(CoreLanguage.T("Gespeichert.", "Saved."), MatInfoSeverity.Success);
 
     protected sealed override Task ReloadAsync(ConflictException conflict)
     {
