@@ -105,6 +105,11 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     /// <summary>A reason of the record itself not to save it (it is locked); null: there is none.</summary>
     protected virtual string? ReasonNotToSave => null;
 
+    /// <summary>
+    /// The fields can only be read while they are on their way. For a form that begins anew afterwards or goes on to the next record: what somebody typed meanwhile would belong to neither of the two.
+    /// </summary>
+    protected virtual bool HoldsInput => false;
+
     /// <summary>The open company is the one this form was made in.</summary>
     protected bool IsAtHome => !IsForeign;
 
@@ -251,7 +256,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
             if (await SettleInputAsync())
             {
                 sent = Signature(); // from here on something typed is typed meanwhile
-                isSaved = await PageActions.RunAsync(Page, SaveAsync, fields: Fields, button: SaveButton, conflict: Conflict, reload: ReloadAsync);
+                isSaved = await PageActions.RunAsync(Page, HoldsInput ? SaveHeldAsync : SaveAsync, fields: Fields, button: SaveButton, conflict: Conflict, reload: ReloadAsync);
             }
         }
         finally
@@ -269,6 +274,44 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
         FollowRecords(); // what came while it was on its way
         Refresh();
         return isSaved;
+    }
+
+    /// <summary>Saves while nothing can be typed. The fields are free again before an error is shown at one of them.</summary>
+    private async Task SaveHeldAsync()
+    {
+        var held = _inputs.Select(input => input.Control).Where(control => control switch
+        {
+            TextBox box => !box.IsReadOnly, // it keeps the keyboard
+            ComboBox or CalendarDatePicker or RecordPicker or Avalonia.Controls.Primitives.ToggleButton => control.IsEnabled,
+            _ => false,
+        }).ToList();
+        var focused = held.FirstOrDefault(control => control is not TextBox && control.IsKeyboardFocusWithin);
+        var how = focused?.FocusWithin();
+        Hold(true);
+        try
+        {
+            await SaveAsync();
+        }
+        finally
+        {
+            Hold(false);
+            Ui.GiveFocusBack(focused, how);
+        }
+
+        void Hold(bool isHeld)
+        {
+            foreach (var control in held)
+            {
+                if (control is TextBox box)
+                {
+                    box.IsReadOnly = isHeld;
+                }
+                else
+                {
+                    control.IsEnabled = !isHeld;
+                }
+            }
+        }
     }
 
     /// <summary>

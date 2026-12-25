@@ -51,14 +51,14 @@ internal static class Ui
     public static KeyModifiersName CommandKey => OperatingSystem.IsMacOS() ? new("⌘", KeyModifiers.Meta) : new(T("Strg", "Ctrl"), KeyModifiers.Control);
 
     /// <summary>
-    /// Gives the keyboard back to a button that was switched off while it worked: such a one loses it, and Tab would start at the top of the window. Nothing happens when the person is somewhere
-    /// else by now. <paramref name="how"/> is what <c>FocusWithin</c> said before; null: the button did not have it.
+    /// Gives the keyboard back to a control that was switched off while something ran: such a one loses it, and Tab would start at the top of the window. Nothing happens when the person is somewhere
+    /// else by now. <paramref name="how"/> is what <c>FocusWithin</c> said before; null: the control did not have it.
     /// </summary>
-    public static void GiveFocusBack(Button? button, NavigationMethod? how)
+    public static void GiveFocusBack(Control? control, NavigationMethod? how)
     {
-        if (how is { } method && button is not null && TopLevel.GetTopLevel(button) is { } window && window.FocusManager?.GetFocusedElement() is null or TopLevel)
+        if (how is { } method && control is not null && TopLevel.GetTopLevel(control) is { } window && window.FocusManager?.GetFocusedElement() is null or TopLevel)
         {
-            button.Focus(method);
+            control.Focus(method);
         }
     }
 

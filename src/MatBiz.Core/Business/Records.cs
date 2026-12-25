@@ -182,8 +182,13 @@ public static class Records
         async Task<TAnswer> RunAsync(bool isAgain)
         {
             var run = Writable(attempt);
+            if (method == HttpMethod.Post && madeAt is null && attempt.Open is { } before && before.DeviceKeyId != run.DeviceKeyId)
+            {
+                throw AskToLook(run, attempt); // the server would take the same call for a new one, for it knows its key only together with the device key
+            }
+
             var id = attempt.NewId;
-            var call = attempt.CallFor(method, path, RecordInput.Body(input, madeAt is null ? null : id, null));
+            var call = attempt.CallFor(method, path, RecordInput.Body(input, madeAt is null ? null : id, null), run.DeviceKeyId);
             JsonElement answer;
             try
             {
@@ -191,9 +196,7 @@ public static class Records
                 {
                     if (madeAt is null)
                     {
-                        attempt.StartAnew(); // the person has read it now
-                        run.Wake();
-                        throw new BusinessException(T("Der erste Versuch blieb ohne Antwort. Sieh nach, ob er angekommen ist, bevor du es noch einmal machst.", "The first try got no answer. Check whether it arrived before you do it again."));
+                        throw AskToLook(run, attempt);
                     }
 
                     if (await IsThereAsync(run, $"{madeAt}/{id:D}", ct).ConfigureAwait(false))
@@ -240,6 +243,14 @@ public static class Records
                 return null;
             }
         }
+    }
+
+    /// <summary>Nobody can tell whether the first try was done: the person looks. What they send afterwards is another call, for they have read it then.</summary>
+    private static BusinessException AskToLook(SyncRun run, WriteAttempt attempt)
+    {
+        attempt.StartAnew();
+        run.Wake();
+        return new BusinessException(T("Der erste Versuch blieb ohne Antwort. Sieh nach, ob er angekommen ist, bevor du es noch einmal machst.", "The first try got no answer. Check whether it arrived before you do it again."));
     }
 
     /// <summary>The server has something at this path.</summary>
@@ -435,7 +446,7 @@ public static class Records
                         pause = InProgressPauses[waits++];
                         break;
                     case ChangeOutcome.Refused when wasOpen && isAskedAnew:
-                        call = attempt.CallFor(call.Method, call.Path, call.Body);
+                        call = attempt.CallFor(call.Method, call.Path, call.Body, call.DeviceKeyId);
                         continue;
                     default:
                         throw;

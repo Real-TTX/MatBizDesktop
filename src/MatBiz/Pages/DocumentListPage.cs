@@ -71,7 +71,7 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         };
         ToolTip.SetTip(PrintButton, Shortcuts.Name("P"));
         PrintButton.IsVisible = Type.HasPrices; // it is printed from the pictures of its pages, and of the others there are none
-        ReceiveButton.IsVisible = ProposalButton.IsVisible = Type.IsPurchase;
+        ReceiveButton.IsVisible = Type.IsPurchase;
         ReceiveButton.Click += (_, _) =>
         {
             if (List.Table.SelectedItem is { } row)
@@ -266,6 +266,7 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         NewButton.IsEnabled = WriteAccess.Has(Type.WriteRight);
         PdfButton.IsEnabled = PrintButton.IsEnabled = chosen is not null && !_isBusy;
         ReceiveButton.IsEnabled = chosen is not null && PurchasingService.IsExpected(chosen) && WriteAccess.Has(PurchasingService.ReceiveRight);
+        ProposalButton.IsVisible = Type.IsPurchase && Session.HasModule(StockService.Module); // it looks at the reorder levels
         SendButton.IsVisible = Type.CanBeSent;
         SendButton.IsEnabled = DocumentService.SendUrlOf(chosen) is not null;
         ToolTip.SetShowOnDisabled(SendButton, true);

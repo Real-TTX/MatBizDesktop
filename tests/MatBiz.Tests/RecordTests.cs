@@ -178,11 +178,13 @@ public sealed class RecordTests : SyncWorld
         await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
         await SignIn(connection.Id);
         Assert.True(await SyncService.SyncNowAsync());
-        foreach (var form in forms)
+        foreach (var form in forms.Where((_, at) => at != 2))
         {
             await form();
         }
 
+        // a new key: the server does not know the save any more whose answer got lost, and the revision keeps it from being done twice
+        await Assert.ThrowsAsync<ConflictException>(forms[2]);
         Assert.Equal(["Drei", "Eins, geändert", "Nie gesendet", "Ohne Antwort"], Notes.All.Select(note => note.Title).Order());
         Assert.Equal(["Drei", "Eins, geändert", "Nie gesendet", "Ohne Antwort"], Titles());
         Assert.True(Notes.Find(untouched.Id)!.IsDone);

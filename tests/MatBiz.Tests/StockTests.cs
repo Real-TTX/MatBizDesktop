@@ -105,6 +105,65 @@ public sealed class StockTests : SyncWorld
     }
 
     [Fact]
+    public async Task After_a_new_sign_in_an_unanswered_booking_is_looked_for_before_it_is_booked_again()
+    {
+        var connection = await Open();
+        var attempt = new WriteAttempt();
+        decimal OnHand() => Data.Places.Single(place => place.Item == SampleStock.Belt && place.Location == SampleStock.Workshop).OnHand;
+        Biz.LostAnswers = 2; // also the one of the second try the client makes by itself
+        await Refused(() => StockService.BookAsync(Booking(3), attempt));
+        Assert.Equal(13, OnHand());
+
+        // "Neu verbinden": the server knows the key of a call only together with the device key, so it would book once more
+        await SignIn(connection.Id);
+        Assert.True(await SyncService.SyncNowAsync());
+        var calls = Biz.CallsOf(Bookings).Count;
+        Assert.Contains("ohne Antwort", (await Refused(() => StockService.BookAsync(Booking(3), attempt))).Message, StringComparison.Ordinal);
+        Assert.Equal((calls, 13m), (Biz.CallsOf(Bookings).Count, OnHand()));
+
+        // the person has read it, and wants it all the same
+        await StockService.BookAsync(Booking(3), attempt);
+        Assert.Equal(16, OnHand());
+    }
+
+    [Fact]
+    public async Task An_item_nobody_counts_any_more_is_not_low()
+    {
+        await Open();
+        var before = StockService.CountLow();
+        Assert.True(StockService.LevelOf(SampleStock.Cable)!.IsLow);
+        Biz.Records().Store(Biz.Records().Items.First(item => item.Id == SampleStock.Cable) with { TracksStock = false });
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.False(ItemService.Find(SampleStock.Cable)!.TracksStock);
+        Assert.True(StockService.LevelOf(SampleStock.Cable)!.IsLow); // the server sends the item only
+        Assert.Equal(before - 1, StockService.CountLow());
+        Assert.DoesNotContain(StockService.Levels(), row => row.ItemId == SampleStock.Cable);
+    }
+
+    [Fact]
+    public async Task A_location_that_was_renamed_has_its_new_name_everywhere()
+    {
+        await Open();
+        Biz.Records().ChangeStock(stock => stock.Rename(SampleStock.Workshop, "Lager 2"));
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal("Lager 2", At(SampleStock.Belt, SampleStock.Workshop).LocationName);
+        var stocktake = StocktakeService.Find(SampleStock.PostedStocktake)!;
+        Assert.Equal("Lager 2", StockService.NameOfLocation(stocktake.LocationId, stocktake.LocationName));
+        Assert.Equal("Früher", StockService.NameOfLocation(Guid.NewGuid(), "Früher")); // one this computer does not have
+    }
+
+    [Fact]
+    public async Task What_is_on_order_is_read_to_the_last_page()
+    {
+        await Open();
+        Data.LargestPage = 1;
+        Assert.Equal(AnswerState.Here, await StockService.RefreshSummaryAsync());
+        var ordered = StockService.Levels(new StockFilter(Show: StockShow.Ordered)).Select(row => row.ItemId).ToHashSet();
+        Assert.True(ordered.SetEquals([SampleStock.Belt, SampleStock.Cable, SampleCompany.IdOf(SampleCompany.Preamplifier)]));
+        Assert.True(Biz.CallsOf("GET stock/levels").Count >= 3);
+    }
+
+    [Fact]
     public async Task A_refusal_below_zero_shows_at_the_quantity()
     {
         await Open();

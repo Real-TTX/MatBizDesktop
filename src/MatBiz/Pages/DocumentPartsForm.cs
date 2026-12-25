@@ -58,6 +58,9 @@ internal sealed class DocumentPartsForm : FormPage
 
     private bool _isKnown;
 
+    /// <summary>Whether more may be delivered than was ordered is a setting of the company, so the server decides it. Of an invoice or a credit note there is never more.</summary>
+    private bool MayBeMore => _target == DocumentKinds.Delivery;
+
     protected override async Task SaveAsync()
     {
         if (_made is null && _delivery is null)
@@ -68,7 +71,7 @@ internal sealed class DocumentPartsForm : FormPage
             {
                 var typed = NumberIn(box, FieldOf(line)) ?? 0;
                 var quantity = open < 0 ? Math.Abs(typed) : typed; // the server knows which way a deduction goes, with or without the minus
-                if (quantity < 0 || quantity > Math.Abs(open))
+                if (quantity < 0 || (quantity > Math.Abs(open) && !MayBeMore))
                 {
                     throw new BusinessException(F("Offen sind noch {0}.", "Only {0} are left open.", Formats.Quantity(Math.Abs(open))), FieldOf(line));
                 }
@@ -88,7 +91,16 @@ internal sealed class DocumentPartsForm : FormPage
             // all of it without naming the lines: the server also takes the texts between them then
             if (_target == DocumentKinds.Delivery)
             {
-                _delivery = (await DeliveryService.CreateAsync(_document.Id, isWhole ? null : [.. parts.Select(part => new SuccessorLineInput(part.Line, part.Quantity))], Attempt)).Id;
+                try
+                {
+                    _delivery = (await DeliveryService.CreateAsync(_document.Id, isWhole ? null : [.. parts.Select(part => new SuccessorLineInput(part.Line, part.Quantity))], Attempt)).Id;
+                }
+                catch (BusinessException exception) when (exception is not ConflictException && string.Equals(exception.Field, "lines", StringComparison.OrdinalIgnoreCase)
+                    && parts.FirstOrDefault(part => part.Quantity > Math.Abs(_parts.First(known => known.Line == part.Line).Open)) is { Quantity: > 0 } tooMuch)
+                {
+                    throw new BusinessException(exception.Message, FieldOf(tooMuch.Line)); // the server names no line: it is the first one with more than is open
+                }
+
                 return;
             }
 
@@ -153,7 +165,13 @@ internal sealed class DocumentPartsForm : FormPage
             var box = Input(new TextBox { Text = Formats.Number(Math.Abs(part.Open)), Width = 160, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left });
             _parts.Add((part.LineId, part.Open, box));
             var hint = (part.Open == part.Quantity ? F("offen: {0} {1}", "open: {0} {1}", left, line?.Unit ?? "") : F("offen: {0} von {1} {2}", "open: {0} of {1} {2}", left, all, line?.Unit ?? "")).Trim();
-            _rows.Children.Add(Fields.Add(FieldOf(part.LineId), part.Name, box, part.Open < 0 ? F("Abzug, {0}", "Deduction, {0}", hint) : hint));
+            var field = Fields.Add(FieldOf(part.LineId), part.Name, box, part.Open < 0 ? F("Abzug, {0}", "Deduction, {0}", hint) : hint);
+            if (MayBeMore)
+            {
+                box.TextChanged += (_, _) => field.Hint = hint + ReceiptParts.MoreThan(Math.Abs(part.Open), box);
+            }
+
+            _rows.Children.Add(field);
         }
 
         if (_target is null && _parts.Count > 0)

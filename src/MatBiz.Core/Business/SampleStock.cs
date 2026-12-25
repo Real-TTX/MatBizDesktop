@@ -80,6 +80,9 @@ internal sealed class SampleStock
     /// <summary>The module purchasing is on.</summary>
     public bool HasPurchasing { get; set; } = true;
 
+    /// <summary>The most rows one answer has, whatever was asked for.</summary>
+    public int LargestPage { get; set; } = 200;
+
     // ---------------------------------------------------------------------------------------------------------------- what follows from it
 
     public StockLevelDto LevelOf(Guid item)
@@ -397,10 +400,10 @@ internal sealed class SampleStock
         }
     }
 
-    private static PageResult<T> Page<T>(IEnumerable<T> rows, Func<string, string?> valueOf)
+    private PageResult<T> Page<T>(IEnumerable<T> rows, Func<string, string?> valueOf)
     {
         var all = rows.ToList();
-        var (page, size) = (int.Parse(valueOf("page") ?? "1", CultureInfo.InvariantCulture), int.Parse(valueOf("pageSize") ?? "25", CultureInfo.InvariantCulture));
+        var (page, size) = (int.Parse(valueOf("page") ?? "1", CultureInfo.InvariantCulture), Math.Min(LargestPage, int.Parse(valueOf("pageSize") ?? "25", CultureInfo.InvariantCulture)));
         return new PageResult<T>([.. all.Skip((page - 1) * size).Take(size)], all.Count, all.Count, page, size);
     }
 

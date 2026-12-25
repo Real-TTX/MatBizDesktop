@@ -98,7 +98,7 @@ internal sealed class ItemStock : UserControl
         var isOther = item != _item;
         _item = item;
         var level = item is { } id ? StockService.LevelOf(id) : null;
-        Places.SetItems(level?.Locations ?? [], place => place.LocationId, selectFirst: false);
+        Places.SetItems([.. (level?.Locations ?? []).Select(place => place with { Name = StockService.NameOfLocation(place.LocationId, place.Name) })], place => place.LocationId, selectFirst: false);
         var unit = level?.Unit ?? "";
         _sum.Text = level is null ? "" : string.Join(" · ", new[]
         {

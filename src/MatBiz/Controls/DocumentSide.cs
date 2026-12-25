@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using MatBiz.Contracts.Documents;
+using MatBiz.Contracts.Sales;
 using MatBiz.Core.Business;
 using MatBiz.Domain.Documents;
 using MatDesktop;
@@ -60,7 +61,8 @@ internal sealed class DocumentSide : UserControl
             _cards.Children.Add(Card(T("Das fehlt noch", "Still missing"), list));
         }
 
-        StockCard = type.Type == DocumentKinds.Order && document?.Phase != DocumentPhase.Cancelled && StockService.IsReadable ? StockOf(input) : null;
+        StockCard = type.Type == DocumentKinds.Order && document?.Phase != DocumentPhase.Cancelled && document?.State is not (OrderStates.Delivered or OrderStates.Completed) && StockService.IsReadable
+            ? StockOf(input, document?.State) : null; // nothing is wanted any more of one that is delivered
         if (StockCard is { Count: > 0 } goods)
         {
             _cards.Children.Add(Card(T("Lager", "Stock"), Goods(goods, document?.Phase == DocumentPhase.Issued)));
@@ -85,15 +87,23 @@ internal sealed class DocumentSide : UserControl
         return Ui.Card(new StackPanel { Spacing = 10, Children = { heading, content } }, new Thickness(16));
     }
 
-    /// <summary>What the cache knows of the goods in the lines: an item in two lines is one entry.</summary>
-    private static List<(string Name, decimal Available, decimal Reserved, bool IsShort)> StockOf(DocumentInput input) =>
+    /// <summary>
+    /// What the cache knows of the goods in the lines: an item in two lines is one entry. A confirmed order holds its goods, and what it holds is not available any more: it is enough when that and
+    /// the rest cover the lines. How much of an order in part delivered is still to go only the server knows; then it is short when more is held than there is.
+    /// </summary>
+    private static List<(string Name, decimal Available, decimal Reserved, bool IsShort)> StockOf(DocumentInput input, string? state) =>
     [
         .. (input.Lines ?? []).Where(line => line.ItemId is not null).GroupBy(line => line.ItemId!.Value).Select(lines => (Item: ItemService.Find(lines.Key), Wanted: lines.Sum(line => line.Quantity)))
             .Where(line => StockService.IsTracked(line.Item)).Select(line =>
             {
                 var level = StockService.LevelOf(line.Item!.Id);
-                var available = level?.Available ?? 0;
-                return (line.Item.Name, available, Math.Min(line.Wanted, level?.Reserved ?? 0), available < line.Wanted);
+                var (available, held) = (level?.Available ?? 0, Math.Min(line.Wanted, level?.Reserved ?? 0));
+                return (line.Item.Name, available, held, state switch
+                {
+                    OrderStates.Confirmed => available + held < line.Wanted,
+                    OrderStates.PartlyDelivered => available < 0,
+                    _ => available < line.Wanted,
+                });
             }),
     ];
 

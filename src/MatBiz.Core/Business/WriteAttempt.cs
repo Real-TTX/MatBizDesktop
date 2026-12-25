@@ -24,6 +24,9 @@ internal sealed record WriteCall(HttpMethod Method, string Path, string Body)
 {
     public string Key { get; } = Guid.NewGuid().ToString("D");
 
+    /// <summary>The device key it was made with: the server knows <see cref="Key"/> only together with that one.</summary>
+    public Guid DeviceKeyId { get; init; }
+
     public bool Says(HttpMethod method, string path, string body) => (Method, Path, Body) == (method, path, body);
 }
 
@@ -56,13 +59,13 @@ public sealed class WriteAttempt
     internal bool BelongsTo(SyncRun run) => run.ConnectionId == _connection && run.CompanyId == _company;
 
     /// <summary>The call with these words: the open one once more, the one that is on its way when somebody pressed twice, or a new one.</summary>
-    internal WriteCall CallFor(HttpMethod method, string path, string body)
+    internal WriteCall CallFor(HttpMethod method, string path, string body, Guid deviceKeyId = default)
     {
         lock (_gate)
         {
             return Open is { } open && open.Says(method, path, body) ? open
                 : _sent is { } sent && sent.Says(method, path, body) ? sent
-                : _sent = new WriteCall(method, path, body);
+                : _sent = new WriteCall(method, path, body) { DeviceKeyId = deviceKeyId };
         }
     }
 

@@ -189,20 +189,19 @@ internal sealed class DeliveryForm : RecordForm<DeliveryDto>
             return;
         }
 
-        var hasStock = Session.HasModule(StockService.Module);
-        string? reason = null;
+        string? reason = null; // whether the goods leave the stock is a setting of the company, so the question does not promise it
         if (isIssue)
         {
-            if (!await ConfirmDialog.AskAsync(Ui.WindowOf(this), T("Lieferschein ausstellen?", "Issue the delivery note?"), hasStock ? T("Die Ware verlässt damit das Lager.", "The goods leave the stock with it.")
-                : T("Danach lässt sich der Beleg nicht mehr ändern.", "The document can’t be changed after that."), T("Ausstellen", "Issue"), icon: "lock"))
+            if (!await ConfirmDialog.AskAsync(Ui.WindowOf(this), T("Lieferschein ausstellen?", "Issue the delivery note?"), T("Danach lässt sich der Beleg nicht mehr ändern.", "The document can’t be changed after that."),
+                T("Ausstellen", "Issue"), icon: "lock"))
             {
                 return;
             }
         }
         else
         {
-            reason = await AskTextDialog.AskAsync(Ui.WindowOf(this), F("Lieferschein {0} stornieren?", "Cancel delivery note {0}?", delivery.Number ?? ""), hasStock ? T("Die Ware kommt zurück ins Lager.", "The goods come back into the stock.")
-                : T("Der Beleg bleibt erhalten und gilt nicht mehr.", "The document stays and no longer counts."), T("Grund *", "Reason *"), T("Stornieren", "Cancel document"), true, true, null, null);
+            reason = await AskTextDialog.AskAsync(Ui.WindowOf(this), F("Lieferschein {0} stornieren?", "Cancel delivery note {0}?", delivery.Number ?? ""), T("Der Beleg bleibt erhalten und gilt nicht mehr.", "The document stays and no longer counts."),
+                T("Grund *", "Reason *"), T("Stornieren", "Cancel document"), true, true, null, null);
             if (reason is null)
             {
                 return;

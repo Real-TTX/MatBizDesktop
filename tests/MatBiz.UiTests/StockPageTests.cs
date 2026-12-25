@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using MatBiz.Contracts.Items;
 using MatBiz.Contracts.Stock;
@@ -41,6 +42,13 @@ public sealed class StockPageTests : RecordWorld
         WindowTests.Click(button);
         await SettledAsync(window);
         return Assert.IsType<T>(window.CurrentPage);
+    }
+
+    private static async Task<StocktakeForm> OpenStocktakeAsync(MainWindow window)
+    {
+        window.OpenRecord(StocktakeService.Type, SampleStock.OpenStocktake);
+        await SettledAsync(window);
+        return Assert.IsType<StocktakeForm>(window.CurrentPage);
     }
 
     private static void Choose(ComboBox box, Guid key) => box.SelectedItem = box.Items.OfType<ChoiceEntry>().Single(entry => entry.Key == key.ToString("D"));
@@ -118,7 +126,15 @@ public sealed class StockPageTests : RecordWorld
         Assert.Equal([-1m, -1m, 2.5m, -2.5m, 4m, 2.5m], journal.Table.List.Items.OfType<MovementDto>().Take(6).Select(row => row.Quantity));
         journal.KindChoice.SelectedIndex = 3;
         await TestData.UntilAsync(() => !journal.IsLoading);
-        Assert.All(journal.Table.List.Items.OfType<MovementDto>(), row => Assert.Equal(StockMovementKind.Transfer, row.Kind));
+        Assert.All(journal.Table.List.Items.OfType<MovementDto>(), row => Assert.Equal((StockMovementKind.Transfer, StockService.LocationType), (row.Kind, row.ReferenceType)));
+        journal.Table.SelectedItem = journal.Table.List.Items.OfType<MovementDto>().First();
+        await SettledAsync(window);
+        Assert.False(journal.OpenButton.IsEnabled); // it refers to the other location, which is no document
+        journal.KindChoice.SelectedIndex = 1;
+        await TestData.UntilAsync(() => !journal.IsLoading);
+        journal.Table.SelectedItem = journal.Table.List.Items.OfType<MovementDto>().First(row => row.ReferenceId is not null);
+        await SettledAsync(window);
+        Assert.True(journal.OpenButton.IsEnabled);
         WindowTests.Close(window);
     }
 
@@ -160,6 +176,91 @@ public sealed class StockPageTests : RecordWorld
         await SettledAsync(window);
         Assert.False(form.CountButton.IsVisible || form.AddButton.IsVisible || form.PostButton.IsVisible || form.DiscardButton.IsVisible || form.OneButton.IsVisible);
         await TestData.UntilAsync(() => Row(SampleStock.Cable, SampleStock.MainStore).OnHand == 7);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task While_a_booking_runs_nothing_can_be_typed()
+    {
+        var window = await OpenAsync();
+        var stock = await StockAsync(window);
+        stock.List.Table.SelectedItem = Row(SampleStock.Belt, SampleStock.Workshop);
+        var receipt = await ClickToAsync<StockBookingForm>(window, stock.ReceiptButton);
+        receipt.Quantity.Text = "5";
+        var hold = Biz.HoldCall("POST stock/bookings");
+        WindowTests.Click(receipt.NextButton);
+        await TestData.UntilAsync(() => Biz.CallsOf("POST stock/bookings").Count == 1);
+        Assert.False(receipt.Item.IsEnabled || receipt.LocationChoice.IsEnabled);
+        Assert.True(receipt.Quantity.IsReadOnly && receipt.NoteBox.IsReadOnly && receipt.Quantity.IsKeyboardFocusWithin);
+        window.KeyTextInput("0");
+        await TestData.SettleAsync(2);
+        Assert.Equal("5", receipt.Quantity.Text); // it would belong neither to this booking nor to the next one
+
+        hold.SetResult();
+        await TestData.UntilAsync(() => receipt.Item.ChosenId is null);
+        await SettledAsync(window);
+        Assert.True(receipt.Item.IsEnabled && receipt.LocationChoice.IsEnabled && receipt.Item.IsKeyboardFocusWithin);
+        Assert.False(receipt.Quantity.IsReadOnly || receipt.HasUnsavedInput);
+        Assert.Contains("+5 ", receipt.Page.Message.Text, StringComparison.Ordinal);
+
+        // an error leaves them free too
+        receipt.Item.Pick(new PickEntry(SampleStock.Belt, "Plattenspieler-Riemen Typ B", ""));
+        receipt.Quantity.Text = "viele";
+        WindowTests.Click(receipt.NextButton);
+        await TestData.UntilAsync(() => receipt.Fields.Find("quantity")!.Error is not null);
+        Assert.True(receipt.Item.IsEnabled && !receipt.Quantity.IsReadOnly && receipt.Quantity.IsKeyboardFocusWithin);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task What_is_typed_while_a_count_is_saved_changes_neither_this_item_nor_the_next()
+    {
+        var window = await OpenAsync();
+        var form = await OpenStocktakeAsync(window);
+        var count = await ClickToAsync<StocktakeCountForm>(window, form.CountButton);
+        var title = count.Page.Title;
+        window.KeyTextInput("1");
+        var name = $"PUT stock/stocktakes/{SampleStock.OpenStocktake:D}";
+        var hold = Biz.HoldCall(name);
+        WindowTests.Click(count.NextButton);
+        await TestData.UntilAsync(() => Biz.CallsOf(name).Count == 1);
+        window.KeyTextInput("7"); // already the next one on the shelf
+        await TestData.SettleAsync(2);
+        Assert.Equal((true, "1"), (count.CountedBox.IsReadOnly, count.CountedBox.Text));
+
+        hold.SetResult();
+        await TestData.UntilAsync(() => count.Page.Title != title);
+        await SettledAsync(window);
+        Assert.Same(count, window.CurrentPage);
+        Assert.False(count.CountedBox.IsReadOnly || count.HasUnsavedInput);
+        Assert.True(string.IsNullOrEmpty(count.CountedBox.Text) && count.CountedBox.IsKeyboardFocusWithin);
+        Assert.Equal(1, StocktakeService.Find(SampleStock.OpenStocktake)!.Items.Single(line => line.ItemId == SampleCompany.IdOf(52)).Counted);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_number_of_somebody_else_never_comes_into_the_field_a_person_types_in()
+    {
+        var window = await OpenAsync();
+        var form = await OpenStocktakeAsync(window);
+        var count = await ClickToAsync<StocktakeCountForm>(window, form.CountButton);
+        var item = SampleCompany.IdOf(52);
+        Assert.True(count.CountedBox.IsKeyboardFocusWithin);
+        Biz.Records().ChangeStock(stock => stock.CountedBySomebody(SampleStock.OpenStocktake, item, 5));
+        Assert.True(await SyncService.SyncNowAsync());
+        await TestData.UntilAsync(() => count.DifferenceLine?.EndsWith(", schon gezählt: 5", StringComparison.Ordinal) == true);
+        Assert.True(string.IsNullOrEmpty(count.CountedBox.Text));
+
+        // nothing typed takes nothing back
+        WindowTests.Click(count.SaveButton);
+        await TestData.UntilAsync(() => count.Fields.Find("counted")!.Error is not null);
+        Assert.Equal(5, StocktakeService.Find(SampleStock.OpenStocktake)!.Items.Single(line => line.ItemId == item).Counted);
+
+        window.KeyTextInput("7");
+        await TestData.SettleAsync(2);
+        Assert.Equal("7", count.CountedBox.Text); // and not 57
+        WindowTests.Click(count.NextButton);
+        await TestData.UntilAsync(() => StocktakeService.Find(SampleStock.OpenStocktake)!.Items.Single(line => line.ItemId == item).Counted == 7);
         WindowTests.Close(window);
     }
 
@@ -244,8 +345,47 @@ public sealed class StockPageTests : RecordWorld
             var stock = await StockAsync(window);
             Assert.False(stock.HasOrdered);
         }
+        else
+        {
+            var purchases = await ShowAsync<DocumentListPage>(window, DocumentKinds.PurchasesKey);
+            Assert.True(purchases.ReceiveButton.IsVisible);
+            Assert.False(purchases.ProposalButton.IsVisible); // it looks at the reorder levels
+        }
 
         Assert.DoesNotContain(Biz.Calls, call => call.Name.Contains(off + "/", StringComparison.Ordinal));
+        WindowTests.Close(window);
+    }
+}
+
+/// <summary>A company that has the module and no location yet: its first receipt makes one.</summary>
+public sealed class FirstStockTests : RecordWorld
+{
+    [AvaloniaFact]
+    public async Task The_second_booking_of_a_company_has_the_location_the_first_one_made()
+    {
+        var window = await OpenAsync();
+        Assert.Empty(StockService.Locations());
+        var stock = await ShowAsync<StockPage>(window, StockService.MenuKey);
+        stock.ReceiptButton.Focus();
+        WindowTests.Click(stock.ReceiptButton);
+        await SettledAsync(window);
+        var receipt = Assert.IsType<StockBookingForm>(window.CurrentPage);
+        Assert.False(receipt.Fields.Find("locationId")!.IsVisible);
+        Assert.NotNull(receipt.Page.Subtitle);
+        receipt.Item.Pick(new PickEntry(SampleStock.Belt, "Plattenspieler-Riemen Typ B", ""));
+        receipt.Quantity.Text = "5";
+        WindowTests.Click(receipt.NextButton);
+        await TestData.UntilAsync(() => StockService.Locations().Count == 1 && receipt.Fields.Find("locationId")!.IsVisible);
+        await SettledAsync(window);
+        Assert.Null(receipt.Page.Subtitle);
+        Assert.False(receipt.HasUnsavedInput);
+        Assert.Equal(StockService.Locations()[0].Id, StockPages.LocationIn(receipt.LocationChoice));
+
+        receipt.Item.Pick(new PickEntry(SampleStock.Cable, "Lautsprecherkabel", ""));
+        receipt.Quantity.Text = "3";
+        WindowTests.Click(receipt.SaveButton);
+        await TestData.UntilAsync(() => window.CurrentPage is StockPage);
+        await TestData.UntilAsync(() => StockService.LevelOf(SampleStock.Cable)?.OnHand == 3 && StockService.LevelOf(SampleStock.Belt)?.OnHand == 5);
         WindowTests.Close(window);
     }
 }

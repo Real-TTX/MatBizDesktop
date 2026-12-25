@@ -28,7 +28,7 @@ internal sealed class FakeStock(FakeNotes stream, FakeModules modules)
     /// <summary>What a line of the stream is about: the record the server sends with it.</summary>
     private readonly Dictionary<Guid, Guid> _items = [];
 
-    public SampleStock Data { get; private set; } = new(isEmpty: true);
+    public SampleStock Data { get; private set; } = new(isEmpty: true) { Items = () => modules.Items, Documents = () => modules.Documents.All };
 
     /// <summary>The company allows that more comes in or goes out than was ordered (<c>purchasing.allowOverDelivery</c>, <c>sales.delivery.allowOver</c>).</summary>
     public bool AllowsMoreThanOpen { get; set; }
@@ -77,6 +77,21 @@ internal sealed class FakeStock(FakeNotes stream, FakeModules modules)
         {
             stream.Log("kernel.document", delivery.Id, delivery.Revision, isDeleted: false);
         }
+    }
+
+    /// <summary>Somebody renames a location: the stream names the location and none of the stocks there.</summary>
+    public void Rename(Guid location, string name)
+    {
+        var at = Data.Locations.FindIndex(known => known.Id == location);
+        Data.Locations[at] = Data.Locations[at] with { Name = name, Revision = Data.Locations[at].Revision + 1 };
+        stream.Log(StockService.LocationType, location, Data.Locations[at].Revision, isDeleted: false);
+    }
+
+    /// <summary>Somebody else counts an item of a stocktake.</summary>
+    public void CountedBySomebody(Guid stocktake, Guid item, decimal counted)
+    {
+        var known = Data.Stocktakes[stocktake];
+        Store(known with { Items = [.. known.Items.Select(line => line.ItemId == item ? line with { Counted = counted, Difference = counted - line.Expected } : line)], Revision = known.Revision + 1 });
     }
 
     /// <summary>A record for the stream; null: it is none of these.</summary>

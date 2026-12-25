@@ -61,6 +61,8 @@ internal abstract class StockBookPage : FormPage
 
     protected override bool IsThere => false;
 
+    protected override bool HoldsInput => true;
+
     /// <summary>The keyboard goes on at the first field that is still empty.</summary>
     public override void TakeFocus(NavigationMethod method)
     {
@@ -172,6 +174,7 @@ internal sealed class StockBookingForm : StockBookPage
     private readonly ComboBox _location;
     private readonly TextBox _cost;
     private readonly CalendarDatePicker _day;
+    private readonly MatFormField _place;
     private readonly MatFormField _quantityField;
 
     /// <param name="isReceipt">They come in.</param>
@@ -187,13 +190,13 @@ internal sealed class StockBookingForm : StockBookPage
         _day = Input(DateInput.New());
         StockPages.SetLocations(_location, location);
         _location.SelectionChanged += (_, _) => Calculate();
-        var place = Fields.Add("locationId", T("Lagerort", "Location"), _location);
-        place.IsVisible = StockService.Locations().Count > 0;
+        _place = Fields.Add("locationId", T("Lagerort", "Location"), _location);
+        _place.IsVisible = StockService.Locations().Count > 0;
         _quantityField = Fields.Add("quantity", T("Menge *", "Quantity *"), Quantity);
         var cost = Fields.Add("unitCost", T("Einstand je Einheit", "Cost per unit"), _cost, T("Leer lassen, wenn sich der Durchschnitt nicht ändern soll.", "Leave it empty if the average should not change."));
         cost.IsVisible = isReceipt && ItemService.SeesPurchasePrices;
-        Page.Subtitle = place.IsVisible ? null : T("Der erste Zugang legt das Hauptlager an.", "The first receipt creates the main location.");
-        Show(Rows(ItemField, MatFormFields.Pair(_quantityField, place), MatFormFields.Pair(Fields.Add("movementDate", T("Datum", "Date"), _day, T("leer: heute", "empty: today")), cost), Fields.Add("note", T("Bemerkung", "Note"), NoteBox)));
+        Page.Subtitle = _place.IsVisible ? null : T("Der erste Zugang legt das Hauptlager an.", "The first receipt creates the main location.");
+        Show(Rows(ItemField, MatFormFields.Pair(_quantityField, _place), MatFormFields.Pair(Fields.Add("movementDate", T("Datum", "Date"), _day, T("leer: heute", "empty: today")), cost), Fields.Add("note", T("Bemerkung", "Note"), NoteBox)));
         MarkClean();
         Calculate();
     }
@@ -205,8 +208,15 @@ internal sealed class StockBookingForm : StockBookPage
     /// <summary>The line below the quantity (tests).</summary>
     internal string? OnHandLine => _quantityField.Hint;
 
+    protected override void OnRecordsChanged()
+    {
+        FollowLocations();
+        base.OnRecordsChanged();
+    }
+
     protected override Task<MovementDto> BookAsync()
     {
+        FollowLocations();
         var item = ChosenItem();
         var quantity = NumberIn(Quantity, "quantity");
         if (quantity < 0)
@@ -222,6 +232,23 @@ internal sealed class StockBookingForm : StockBookPage
     }
 
     protected override void Clear() => _cost.Text = "";
+
+    /// <summary>The first receipt of a company made its main location: from then on a booking names one, so the field is there too.</summary>
+    private void FollowLocations()
+    {
+        if (_place.IsVisible || StockService.Locations().Count == 0)
+        {
+            return;
+        }
+
+        var wasUntouched = !HasUnsavedInput;
+        StockPages.SetLocations(_location, null);
+        (_place.IsVisible, Page.Subtitle) = (true, null);
+        if (wasUntouched)
+        {
+            MarkClean();
+        }
+    }
 
     protected override void Calculate()
     {

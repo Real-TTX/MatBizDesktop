@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using MatBiz.Contracts.Documents;
 using MatBiz.Contracts.Invoicing;
+using MatBiz.Contracts.Purchasing;
 using MatBiz.Contracts.Sales;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
@@ -35,8 +36,11 @@ internal sealed partial class DocumentForm
     internal Button? ActionButton(string key) => _actionButtons.GetValueOrDefault(key);
 
     /// <summary>The word on the button; the page already says what kind of document it is.</summary>
-    private string WordOf(DocumentActionDto action) => _type.IsPurchase ? action.Label : action.Action switch
+    private string WordOf(DocumentActionDto action) => action.Action switch
     {
+        PurchaseOrderActions.Place when _type.IsPurchase => T("Bestellen", "Place order"),
+        PurchaseOrderActions.Cancel when _type.IsPurchase => Record?.State == PurchaseOrderStates.PartiallyReceived ? T("Rest stornieren", "Cancel the rest") : T("Bestellung stornieren", "Cancel order"),
+        _ when _type.IsPurchase => action.Label,
         InvoiceActions.Issue => T("Ausstellen", "Issue"),
         OrderActions.Confirm => T("Bestätigen", "Confirm"),
         OrderActions.Complete => T("Abschließen", "Complete"),

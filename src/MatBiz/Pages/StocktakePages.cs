@@ -15,13 +15,13 @@ internal sealed class StocktakesPage : RecordListPage<StocktakeDto>
 {
     public StocktakesPage()
         : base(T("Inventuren", "Stocktakes"), new MatEntryList<StocktakeDto>(T("Lagerort suchen", "Search location"), T("Inventuren", "Stocktakes"), StocktakeService.List,
-            (stocktake, search) => SearchWords.Match(search, stocktake.LocationName), stocktake => stocktake.Id), T("Neue Inventur", "New stocktake"), StockService.BookRight, StockService.BookRight)
+            (stocktake, search) => SearchWords.Match(search, StockService.NameOfLocation(stocktake.LocationId, stocktake.LocationName)), stocktake => stocktake.Id), T("Neue Inventur", "New stocktake"), StockService.BookRight, StockService.BookRight)
     {
         EditButton.Content = new MatIconLabel { Icon = "eye", Text = T("Öffnen", "Open") };
         DeleteButton.Content = new MatIconLabel { Icon = "trash", Text = T("Verwerfen", "Discard") };
         List.Table.SelectionChanged += (_, _) => FollowState();
         List.Table
-            .AddColumn(T("Lagerort", "Location"), "*", stocktake => MatTable.TextCell(stocktake.LocationName, isStrong: true))
+            .AddColumn(T("Lagerort", "Location"), "*", stocktake => MatTable.TextCell(StockService.NameOfLocation(stocktake.LocationId, stocktake.LocationName), isStrong: true))
             .AddColumn(T("Datum", "Date"), "100", stocktake => BizCells.Date(stocktake.CountDate))
             .AddColumn(T("Gezählt", "Counted"), "140", stocktake => MatTable.TextCell(F("{0} von {1}", "{0} of {1}", stocktake.Counted, stocktake.Lines)))
             .AddColumn(T("Abweichungen", "Differences"), "120", stocktake => BizCells.Quantity(stocktake.Differences), alignRight: true)
@@ -219,7 +219,7 @@ internal sealed class StocktakeForm : FormPage
     private void Fill()
     {
         _stocktake = StocktakeService.Find(_id);
-        Page.Title = _stocktake is null ? T("Diese Inventur ist nicht hier", "This stocktake is not here") : F("Inventur {0}", "Stocktake {0}", _stocktake.LocationName);
+        Page.Title = _stocktake is null ? T("Diese Inventur ist nicht hier", "This stocktake is not here") : F("Inventur {0}", "Stocktake {0}", StockService.NameOfLocation(_stocktake.LocationId, _stocktake.LocationName));
         Page.Subtitle = _stocktake is null ? null : F("vom {0} · {1} von {2} gezählt", "of {0} · {1} of {2} counted", Formats.Date(_stocktake.CountDate), _stocktake.Counted, _stocktake.Lines)
             + (_stocktake.Differences == 1 ? T(" · 1 Abweichung", " · 1 difference") : _stocktake.Differences > 1 ? F(" · {0} Abweichungen", " · {0} differences", _stocktake.Differences) : "");
         _pill.Content = _stocktake is null ? null : Pill(_stocktake);
@@ -305,6 +305,7 @@ internal sealed class StocktakeCountForm : FormPage
     private readonly MatFormField _countedField;
     private Guid? _item;
     private StocktakeDto? _saved;
+    private decimal? _shown; // the number the field began with
     private bool _goesOn;
 
     /// <param name="stocktake">The stocktake.</param>
@@ -354,6 +355,8 @@ internal sealed class StocktakeCountForm : FormPage
 
     protected override bool IsThere => false;
 
+    protected override bool HoldsInput => true;
+
     protected override string? ReasonNotToSave => StocktakeService.Find(_stocktake) is null or { Status: StocktakeStatus.Posted } ? T("Diese Inventur ist abgeschlossen und ändert sich nicht mehr.", "This stocktake is closed and doesn’t change any more.") : null;
 
     private StocktakeLineDto? Line => StocktakeService.Find(_stocktake)?.Items.FirstOrDefault(line => line.ItemId == (_item ?? _picker?.ChosenId));
@@ -381,7 +384,7 @@ internal sealed class StocktakeCountForm : FormPage
     {
         var item = _item ?? _picker?.ChosenId ?? throw new BusinessException(T("Wähle den Artikel aus der Liste.", "Choose the item from the list."), "itemId");
         var counted = NumberIn(_counted, "counted");
-        if (counted is null && (_goesOn || _picker is not null))
+        if (counted is null && (_goesOn || _picker is not null || _shown is null)) // an empty field takes a number back: only the one that stood there
         {
             throw new BusinessException(T("Gib ein, wie viele du gezählt hast.", "Enter how many you counted."), "counted");
         }
@@ -397,11 +400,6 @@ internal sealed class StocktakeCountForm : FormPage
         var next = StocktakeService.NextOf(_saved!, _last);
         if (_goesOn && next is not null && _picker is null)
         {
-            if (!isUntouched)
-            {
-                return; // somebody typed on: it is still this item
-            }
-
             _item = next.ItemId;
             Fill();
             Ui.Post(() => TakeFocus(NavigationMethod.Tab));
@@ -424,12 +422,16 @@ internal sealed class StocktakeCountForm : FormPage
 
     protected override void OnRecordsChanged()
     {
-        if (!HasUnsavedInput && _picker is null)
+        // several people count at once: the number of another one never comes into a field somebody is typing in, the hint names it
+        if (!HasUnsavedInput && _picker is null && !_counted.IsKeyboardFocusWithin)
         {
             Fill();
         }
-
-        Calculate();
+        else
+        {
+            ShowHead();
+            Calculate();
+        }
     }
 
     protected override void Refresh()
@@ -461,20 +463,28 @@ internal sealed class StocktakeCountForm : FormPage
 
     private void Fill()
     {
+        ShowHead();
+        _shown = Line?.Counted;
+        _counted.Text = Formats.Number(_shown);
+        MarkClean();
+        Calculate();
+    }
+
+    private void ShowHead()
+    {
         var stocktake = StocktakeService.Find(_stocktake);
         var line = Line;
         Page.Title = _picker is not null ? T("Artikel ergänzen", "Add an item") : line?.ItemName ?? "";
-        Page.Subtitle = string.Join(" · ", new[] { line?.ItemNumber, stocktake is null ? null : F("Inventur {0}", "Stocktake {0}", stocktake.LocationName),
+        Page.Subtitle = string.Join(" · ", new[] { line?.ItemNumber, stocktake is null ? null : F("Inventur {0}", "Stocktake {0}", StockService.NameOfLocation(stocktake.LocationId, stocktake.LocationName)),
             stocktake is null ? null : F("{0} von {1} gezählt", "{0} of {1} counted", stocktake.Counted, stocktake.Lines) }.Where(word => !string.IsNullOrWhiteSpace(word)));
-        _counted.Text = Formats.Number(line?.Counted);
-        MarkClean();
-        Calculate();
     }
 
     private void Calculate()
     {
         var line = Line;
+        var typed = Formats.ReadNumber(_counted.Text);
         _countedField.Hint = line is null ? null : F("erwartet {0} {1}", "expected {0} {1}", Formats.Quantity(line.Expected), line.Unit).TrimEnd()
-            + (Formats.ReadNumber(_counted.Text) is { } counted ? F(", Abweichung {0}", ", difference {0}", StockPages.Signed(counted - line.Expected)) : "");
+            + (typed is { } counted ? F(", Abweichung {0}", ", difference {0}", StockPages.Signed(counted - line.Expected)) : "")
+            + (line.Counted is { } there && there != typed ? F(", schon gezählt: {0}", ", already counted: {0}", Formats.Quantity(there)) : "");
     }
 }

@@ -65,12 +65,15 @@ internal sealed partial class SyncRun
 
     public SyncRun(ServerAccess access, CacheOwner owner)
     {
-        (Client, _owner, _host) = (access.Client, owner, access.Host);
+        (Client, DeviceKeyId, _owner, _host) = (access.Client, access.KeyId, owner, access.Host);
         Tables = CacheKinds.All.ToDictionary(kind => kind, kind => kind.NewTable());
         Status = new SyncStatus(SyncState.Syncing, _host);
     }
 
     public MatBizClient Client { get; }
+
+    /// <summary>Which device key it asks with: "Neu verbinden" brings another one for the same connection.</summary>
+    public Guid DeviceKeyId { get; }
 
     public Guid ConnectionId => _owner.ConnectionId;
 

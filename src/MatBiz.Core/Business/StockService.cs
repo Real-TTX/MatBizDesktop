@@ -156,7 +156,21 @@ public static class StockService
     public static bool IsTracked(ItemDto? item) => item is { Kind: ItemKind.Goods, TracksStock: true };
 
     /// <summary>The items below their reorder level: the count at the menu entry.</summary>
-    public static int CountLow() => IsReadable ? Cache.All<StockLevelDto>().Count(level => level is { IsLow: true, TracksStock: true }) : 0;
+    public static int CountLow()
+    {
+        var knowsItems = KnowsItems;
+        return IsReadable ? Cache.All<StockLevelDto>().Count(level => level.IsLow && IsCounted(level, knowsItems ? Cache.Find<ItemDto>(level.ItemId) : null, knowsItems)) : 0;
+    }
+
+    /// <summary>The name of a location as it is now: the server does not send a stock or a stocktake again because its location was renamed.</summary>
+    /// <param name="id">The location.</param>
+    /// <param name="known">The name that came with the record: for a location this computer does not have.</param>
+    public static string NameOfLocation(Guid id, string known) => Cache.Find<LocationDto>(id)?.Name ?? known;
+
+    private static bool KnowsItems => Session.Can(ItemService.ReadRight) && CacheKinds.Of<ItemDto>(null).Any();
+
+    /// <summary>The stock still keeps count of the item: when it is deleted or its count is switched off, the server says so of the item only, and its last level stays here.</summary>
+    private static bool IsCounted(StockLevelDto level, ItemDto? item, bool knowsItems) => knowsItems ? IsTracked(item) : level.TracksStock;
 
     /// <summary>The address of the server's page of the stock.</summary>
     public static string? WebUrl => ShellService.WebUrlOf("/stock");
@@ -179,13 +193,20 @@ public static class StockService
         IReadOnlyList<StockOnOrder> onOrder = [];
         if (PurchasingService.IsReadable)
         {
-            var ordered = await ShellService.AskAsync("stock/levels?show=ordered&pageSize=200", StockJson.Default.PageResultStockRowDto, ct).ConfigureAwait(false);
-            if (ordered.State is AnswerState.NotReached or AnswerState.Outdated)
+            var rows = new List<StockRowDto>();
+            for (var (number, isOver) = (1, false); !isOver; number++)
             {
-                return ordered.State;
+                var ordered = await ShellService.AskAsync($"stock/levels?show=ordered&page={number}&pageSize=200", StockJson.Default.PageResultStockRowDto, ct).ConfigureAwait(false);
+                if (ordered.State is AnswerState.NotReached or AnswerState.Outdated)
+                {
+                    return ordered.State;
+                }
+
+                rows.AddRange(ordered.Value?.Items ?? []);
+                isOver = ordered.Value is not { Items.Count: > 0 } page || number * page.PageSize >= page.Matching; // the server says how long a page is
             }
 
-            onOrder = OnOrder(ordered.Value?.Items ?? []);
+            onOrder = OnOrder(rows);
         }
 
         var now = OverviewOf(figures, onOrder);
@@ -385,7 +406,7 @@ public static class StockService
 
     private static IEnumerable<StockRow> Rows()
     {
-        var knowsItems = Session.Can(ItemService.ReadRight) && CacheKinds.Of<ItemDto>(null).Any();
+        var knowsItems = KnowsItems;
         var items = knowsItems ? Cache.All<ItemDto>().ToDictionary(item => item.Id) : [];
         var onOrder = (PurchasingService.IsReadable ? Summary()?.OnOrder ?? [] : []).GroupBy(order => order.ItemId).ToDictionary(orders => orders.Key, orders => orders.First());
         var seen = new HashSet<Guid>();
@@ -393,7 +414,7 @@ public static class StockService
         {
             var item = items.GetValueOrDefault(level.ItemId);
             seen.Add(level.ItemId);
-            if (knowsItems ? !IsTracked(item) : !level.TracksStock)
+            if (!IsCounted(level, item, knowsItems))
             {
                 continue; // deleted, or nobody counts it any more
             }
@@ -402,7 +423,7 @@ public static class StockService
             var isFirst = true;
             foreach (var at in level.Locations)
             {
-                yield return WithOrder(row with { LocationId = at.LocationId, LocationName = at.Name, OnHand = at.OnHand, Reserved = at.Reserved, Available = at.Available }, isFirst);
+                yield return WithOrder(row with { LocationId = at.LocationId, LocationName = NameOfLocation(at.LocationId, at.Name), OnHand = at.OnHand, Reserved = at.Reserved, Available = at.Available }, isFirst);
                 isFirst = false;
             }
 

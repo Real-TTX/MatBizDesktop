@@ -111,7 +111,14 @@ public sealed class PurchasingPageTests : RecordWorld
         quantity.QuantityBox.Text = "11";
         WindowTests.Click(quantity.NextButton);
         await SettledAsync(window);
-        Assert.Equal("Offen sind noch 10.", quantity.Fields.Find("quantity")!.Error);
+        Assert.Equal("offen: 10 von 10 Stück, 1 mehr als offen", quantity.Fields.Find("quantity")!.Hint); // whether that may be says the server
+        Assert.Same(receipt, window.CurrentPage);
+        WindowTests.Click(receipt.SaveButton);
+        await TestData.UntilAsync(() => receipt.Page.Message.IsVisible && !receipt.IsLoading);
+        await SettledAsync(window);
+        Assert.Equal(11, receipt.QuantityOf(receipt.Lines[1].OrderLineId)); // what somebody typed stays, and its line is the chosen one
+        Assert.Equal(receipt.Lines[1].OrderLineId, receipt.Table.SelectedItem!.OrderLineId);
+        quantity = await ClickToAsync<ReceiptLineForm>(window, receipt.QuantityButton);
         quantity.QuantityBox.Text = "4";
         WindowTests.Click(quantity.NextButton);
         await SettledAsync(window);
@@ -140,6 +147,8 @@ public sealed class PurchasingPageTests : RecordWorld
         // one of them was wrong
         var page = await OpenRecordAsync<ReceiptPage>(window, PurchasingDocuments.Receipt, form.Receipts!.Items[0].Id);
         WindowTests.Click(page.ReverseButton);
+        await TestData.UntilAsync(() => AskTextDialog.Current is not null);
+        Assert.DoesNotContain("Lager", AskTextDialog.Current!.Message, StringComparison.Ordinal); // whether goods are booked is a setting of the company
         await GiveReasonAsync("Falsche Riemen");
         await TestData.UntilAsync(() => Documents.Find(DraftOrder).State == PurchaseOrderStates.PartiallyReceived);
         await SettledAsync(window);
@@ -193,6 +202,106 @@ public sealed class PurchasingPageTests : RecordWorld
     }
 
     [AvaloniaFact]
+    public async Task More_than_ordered_comes_in_and_goes_out_when_the_server_allows_it()
+    {
+        var window = await OpenAsync();
+        var order = SampleCompany.IdOf(SampleCompany.ConfirmedOrder);
+        var sales = await OpenRecordAsync<DocumentForm>(window, DocumentKinds.Order, order);
+        var parts = await ClickToAsync<DocumentPartsForm>(window, sales.ActionButton(DocumentKinds.Delivery)!);
+        await TestData.UntilAsync(() => !parts.IsLoading);
+        var line = Documents.Find(order).Lines.First(known => known.Kind == DocumentLineKind.Item);
+        var field = parts.Fields.Find(line.Id.ToString("N"))!;
+        parts.Quantities[0].Text = Formats.Number(line.Quantity + 2);
+        await TestData.UntilAsync(() => field.Hint?.EndsWith(", 2 mehr als offen", StringComparison.Ordinal) == true);
+        WindowTests.Click(parts.SaveButton);
+        await TestData.UntilAsync(() => field.Error is not null); // the server does not allow it: it says so, at the line
+        Biz.Records().ChangeStock(stock => stock.AllowsMoreThanOpen = true);
+        WindowTests.Click(parts.SaveButton);
+        await TestData.UntilAsync(() => window.CurrentPage is DeliveryForm { Delivery: not null });
+        Assert.Equal(line.Quantity + 2, ((DeliveryForm)window.CurrentPage!).Delivery!.Lines.Single(known => known.OrderLineId == line.Id).Quantity);
+
+        var form = await OpenRecordAsync<DocumentForm>(window, DocumentKinds.PurchaseOrder, SampleStock.PlacedOrder);
+        var receipt = await ClickToAsync<ReceiptForm>(window, form.ActionButton("receive")!);
+        await TestData.UntilAsync(() => !receipt.IsLoading);
+        var quantity = await ClickToAsync<ReceiptLineForm>(window, receipt.QuantityButton);
+        quantity.QuantityBox.Text = "14";
+        WindowTests.Click(quantity.SaveButton);
+        await SettledAsync(window);
+        WindowTests.Click(receipt.SaveButton);
+        await TestData.UntilAsync(() => window.CurrentPage is DocumentForm);
+        Assert.Equal(14, Stock.Receipts[^1].Lines[0].Quantity);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Goods_on_a_draft_have_not_arrived(bool isAll)
+    {
+        var order = Documents.Find(SampleStock.PlacedOrder);
+        var draft = Guid.NewGuid();
+        Stock.Receipts.Add(new ReceiptDto
+        {
+            Id = draft, State = ReceiptStates.Draft, StateLabel = "Entwurf", Phase = DocumentPhase.Draft, ReceiptDate = AppClock.Today, OrderId = order.Id, OrderNumber = order.Number, SupplierId = order.ContactId, Revision = 1, Actions = [],
+            Lines = [.. order.Lines.Select((line, at) => new ReceiptLineDto { Id = Guid.NewGuid(), Position = at + 1, OrderLineId = line.Id, ItemId = line.ItemId, Name = line.Name, Quantity = isAll ? line.Quantity : 1 })],
+        });
+        var window = await OpenAsync();
+        (window.Width, window.Height) = (1320, 900);
+        var form = await OpenRecordAsync<DocumentForm>(window, DocumentKinds.PurchaseOrder, order.Id);
+        var receipt = await ClickToAsync<ReceiptForm>(window, form.ActionButton("receive")!);
+        await TestData.UntilAsync(() => !receipt.IsLoading);
+        await SettledAsync(window);
+        Assert.Equal(isAll ? [] : order.Lines.Select(line => line.Quantity - 1), receipt.Lines.Select(line => receipt.QuantityOf(line.OrderLineId)));
+        Assert.Equal(!isAll, receipt.SaveButton.IsEnabled);
+        Assert.Contains("in einem Entwurf, der noch nicht gebucht ist.", isAll ? receipt.Note! : receipt.DraftNote!, StringComparison.Ordinal);
+        Assert.DoesNotContain("angekommen", receipt.Table.EmptyText, StringComparison.Ordinal);
+        TestData.Keep(window, isAll ? "receipt-on-a-draft" : "receipt-partly-on-a-draft");
+        Assert.True(receipt.DraftButton.IsVisible);
+        WindowTests.Click(receipt.DraftButton);
+        await TestData.UntilAsync(() => Data.Opened.Count == 1);
+        Assert.Contains($"{draft:D}", Data.Opened[0], StringComparison.Ordinal);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(OrderStates.Confirmed, 18, false)] // it holds its 10 itself
+    [InlineData(OrderStates.Confirmed, 8, true)]
+    [InlineData(OrderStates.PartlyDelivered, 10, false)]
+    [InlineData(OrderStates.PartlyDelivered, 9, true)]
+    [InlineData(OrderStates.Delivered, 0, null)]
+    [InlineData(OrderStates.Completed, 0, null)]
+    public async Task Goods_are_short_when_the_order_cannot_have_them(string state, int onHand, bool? isShort)
+    {
+        var order = SampleCompany.IdOf(SampleCompany.ConfirmedOrder);
+        Documents.SetState(order, state);
+        var at = Stock.Places.FindIndex(place => place.Item == SampleStock.Cable && place.Location == SampleStock.MainStore);
+        Stock.Places[at] = Stock.Places[at] with { OnHand = onHand };
+        var window = await OpenAsync();
+        var form = await OpenRecordAsync<DocumentForm>(window, DocumentKinds.Order, order);
+        Assert.Equal(isShort, form.Side.StockCard?.Single(item => item.Name.StartsWith("Lautsprecherkabel", StringComparison.Ordinal)).IsShort);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_words_on_the_buttons_are_in_the_language_of_the_program()
+    {
+        Documents.Change(DraftOrder, document => document with { Actions = [.. document.Actions.Select(action => action with { Label = "Place order" })] });
+        Documents.Change(SampleStock.PlacedOrder, document => document with { Actions = [.. document.Actions.Select(action => action with { Label = "Cancel order" })] });
+        Documents.Change(SampleStock.PartlyReceivedOrder, document => document with { Actions = [.. document.Actions.Select(action => action with { Label = "Cancel the rest" })] });
+        var window = await OpenAsync();
+        foreach (var (order, action, word) in new[]
+        {
+            (DraftOrder, PurchaseOrderActions.Place, "Bestellen"), (SampleStock.PlacedOrder, PurchaseOrderActions.Cancel, "Bestellung stornieren"), (SampleStock.PartlyReceivedOrder, PurchaseOrderActions.Cancel, "Rest stornieren"),
+        })
+        {
+            var form = await OpenRecordAsync<DocumentForm>(window, DocumentKinds.PurchaseOrder, order);
+            Assert.Equal(word, ((IconLabel)form.ActionButton(action)!.Content!).Text);
+        }
+
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
     public async Task An_order_becomes_a_delivery_note_that_is_issued_and_cancelled()
     {
         var window = await OpenAsync();
@@ -211,6 +320,8 @@ public sealed class PurchasingPageTests : RecordWorld
         form.MethodBox.Text = "DHL";
         form.PackagesBox.Text = "1";
         WindowTests.Click(form.IssueButton); // saves what is typed first
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        Assert.DoesNotContain("Lager", ConfirmDialog.Current!.Message, StringComparison.Ordinal);
         await AnswerAsync(confirmed: true);
         await TestData.UntilAsync(() => form.Delivery!.Phase == DocumentPhase.Issued);
         Assert.Equal(("DHL", 1m), (form.Delivery!.ShippingMethod, form.Delivery.Packages));
@@ -218,6 +329,8 @@ public sealed class PurchasingPageTests : RecordWorld
         await SettledAsync(window);
         TestData.Keep(window, "delivery-issued");
         WindowTests.Click(form.CancelButton);
+        await TestData.UntilAsync(() => AskTextDialog.Current is not null);
+        Assert.DoesNotContain("Lager", AskTextDialog.Current!.Message, StringComparison.Ordinal);
         await GiveReasonAsync("Falsch gepackt");
         await TestData.UntilAsync(() => form.Delivery!.State == DeliveryStates.Cancelled);
 

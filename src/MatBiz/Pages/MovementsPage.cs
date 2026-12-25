@@ -43,7 +43,7 @@ internal sealed class MovementsPage : UserControl, ITakesFocus
             .AddColumn(T("Lagerort", "Location"), "*", movement => MatTable.TextCell(movement.LocationName, "Mat.TextMuted"))
             .AddColumn(T("Menge", "Quantity"), "84", movement => MatTable.NumberCell(StockPages.Signed(movement.Quantity), isStrong: true), alignRight: true)
             .AddColumn(T("Danach", "Afterwards"), "84", movement => BizCells.Quantity(movement.Balance), alignRight: true)
-            .AddColumn(T("Bezug", "Reference"), "2*", movement => MatTable.TextCell(StockPages.ReferenceOf(movement) is { Length: > 0 } words ? words : "–", movement.ReferenceId is null ? "Mat.TextMuted" : null));
+            .AddColumn(T("Bezug", "Reference"), "2*", movement => MatTable.TextCell(StockPages.ReferenceOf(movement) is { Length: > 0 } words ? words : "–", HasDocument(movement) ? null : "Mat.TextMuted"));
         Table.SelectionChanged += (_, _) => UpdateActions();
         Table.ItemActivated += (_, _) => OpenChosen();
         OpenButton.Click += (_, _) => OpenChosen();
@@ -108,13 +108,16 @@ internal sealed class MovementsPage : UserControl, ITakesFocus
 
     private void OpenChosen()
     {
-        if (Table.SelectedItem is { ReferenceId: { } id, ReferenceType: { } type })
+        if (Table.SelectedItem is { } movement && HasDocument(movement))
         {
-            Ui.MainOf(this)?.OpenRecord(type, id);
+            Ui.MainOf(this)?.OpenRecord(movement.ReferenceType!, movement.ReferenceId!.Value);
         }
     }
 
-    private void UpdateActions() => OpenButton.IsEnabled = Table.SelectedItem is { ReferenceId: not null, ReferenceType: not null };
+    /// <summary>A transfer refers to the other location, which is no document.</summary>
+    private static bool HasDocument(MovementDto movement) => movement is { ReferenceId: not null, ReferenceType: not null and not StockService.LocationType };
+
+    private void UpdateActions() => OpenButton.IsEnabled = Table.SelectedItem is { } movement && HasDocument(movement);
 
     private async Task LoadAsync(CancellationToken ct)
     {

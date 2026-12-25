@@ -337,7 +337,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
 
         if (path == "changes" || FakeNotes.Has(path))
         {
-            return Records(method.Method, path, uri.Query, body, idempotencyKey, Notes(wanted ?? LastCompany));
+            return Records(method.Method, path, uri.Query, body, idempotencyKey is null ? null : $"{key} {idempotencyKey}", Notes(wanted ?? LastCompany)); // the server keeps such a key per device key
         }
 
         if (path == "home" && HomeInstead is { } home)

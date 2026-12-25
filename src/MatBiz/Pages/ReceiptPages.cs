@@ -40,6 +40,9 @@ internal static class ReceiptParts
         _ => new MatStatePill(receipt.StateLabel ?? receipt.State, "file", MatTone.Muted),
     };
 
+    /// <summary>The words that a quantity is more than is open, for the end of a hint; empty: it is not. It is no error here: the server knows whether the company allows it.</summary>
+    public static string MoreThan(decimal open, TextBox box) => Formats.ReadNumber(box.Text) is { } typed && typed > open ? F(", {0} mehr als offen", ", {0} more than open", Formats.Quantity(typed - open)) : "";
+
     /// <summary>Says on the page a person came back to what was done.</summary>
     public static void SayAt(MainWindow? window, string text) => (window?.CurrentPage switch
     {
@@ -63,8 +66,11 @@ internal sealed class ReceiptForm : FormPage
     private readonly FreshAnswer _answer;
     private readonly Dictionary<Guid, decimal> _quantities = [];
     private ReceiptDto? _made;
+    private readonly InfoBar _draftNote = new();
     private bool _isKnown;
     private bool _isNothingOpen;
+    private bool _isDrafted;
+    private Guid? _draft;
 
     /// <param name="order">The order.</param>
     public ReceiptForm(Guid order)
@@ -84,13 +90,20 @@ internal sealed class ReceiptForm : FormPage
         Table.SelectionChanged += (_, _) => Refresh();
         Input(Table, () => string.Join('|', _quantities.OrderBy(entry => entry.Key).Select(entry => $"{entry.Key:N}{entry.Value}")));
         QuantityButton.Click += (_, _) => OpenLine(Table.SelectedItem?.OrderLineId ?? Lines.FirstOrDefault()?.OrderLineId);
+        DraftButton.Click += (_, _) =>
+        {
+            if (_draft is { } draft && ShellService.WebUrlOf(PurchasingDocuments.Receipt, draft) is { } address)
+            {
+                Ui.OpenExternal(address);
+            }
+        };
         Page.Title = T("Wareneingang", "Goods receipt");
         SaveButton.Content = new MatIconLabel { Icon = "check", Text = T("Buchen", "Book") };
         var place = Fields.Add("locationId", T("Lagerort", "Location"), _location);
         place.IsVisible = _location.ItemCount > 0;
         Show(Rows(
             MatFormFields.Pair(Fields.Add("receiptDate", T("Eingangsdatum", "Date of receipt"), _date, T("leer: heute", "empty: today")), Fields.Add("deliveryNote", T("Lieferschein des Lieferanten", "The supplier’s delivery note"), _note)),
-            place, MatFormFields.Section(T("Was angekommen ist", "What arrived")), Table, new MatActionBar { Margin = new Thickness(0, MatTokens.Size.Space3, 0, 0), Children = { QuantityButton } }));
+            place, MatFormFields.Section(T("Was angekommen ist", "What arrived")), _draftNote, Table, new MatActionBar { Margin = new Thickness(0, MatTokens.Size.Space3, 0, 0), Children = { QuantityButton, DraftButton } }));
         ShowHead();
         MarkClean();
         _answer = new FreshAnswer(this, LoadAsync);
@@ -103,6 +116,12 @@ internal sealed class ReceiptForm : FormPage
 
     internal Button QuantityButton { get; } = Ui.Button("edit", T("Menge ändern", "Change quantity"));
 
+    /// <summary>The receipt somebody began in the browser and did not book: it is finished there.</summary>
+    internal Button DraftButton { get; } = Ui.Button("external", T("Entwurf öffnen", "Open draft"));
+
+    /// <summary>What it says about a draft that holds a part of the goods; null: nothing (tests).</summary>
+    internal string? DraftNote => _draftNote.IsVisible ? _draftNote.Text : null;
+
     internal TextBox DeliveryNoteBox => _note;
 
     internal ComboBox LocationChoice => _location;
@@ -114,7 +133,10 @@ internal sealed class ReceiptForm : FormPage
 
     protected override bool IsThere => false;
 
-    protected override string? ReasonNotToSave => _isNothingOpen ? T("Hier ist nichts mehr offen.", "Nothing is left open here.") : null;
+    protected override bool HoldsInput => true;
+
+    protected override string? ReasonNotToSave => !_isNothingOpen ? null
+        : _isDrafted ? T("Die Ware steht in einem Entwurf, der noch nicht gebucht ist.", "The goods are on a draft that is not booked yet.") : T("Hier ist nichts mehr offen.", "Nothing is left open here.");
 
     internal decimal QuantityOf(Guid line) => _quantities.GetValueOrDefault(line);
 
@@ -169,6 +191,8 @@ internal sealed class ReceiptForm : FormPage
         {
             QuantityButton.IsEnabled = CanChange && !IsBusy && Lines.Count > 0;
             SaveButton.IsEnabled &= _isKnown || _made is not null;
+            DraftButton.IsVisible = _draft is not null;
+            DraftButton.IsEnabled = IsAtHome;
         }
     }
 
@@ -190,7 +214,7 @@ internal sealed class ReceiptForm : FormPage
 
     private async Task LoadAsync(CancellationToken ct)
     {
-        if (_isKnown || !IsAtHome)
+        if ((_isKnown && !_isNothingOpen) || !IsAtHome)
         {
             return; // what somebody typed stays; the server checks the quantities once more
         }
@@ -203,17 +227,31 @@ internal sealed class ReceiptForm : FormPage
             return;
         }
 
+        var all = answer.Value?.Lines ?? [];
+        var isDrafted = all.Any(line => line.Drafted > 0);
+        var draft = isDrafted ? (await PurchasingService.ReceiptsAsync(_order, ct)).Value?.Find(receipt => receipt.State == ReceiptStates.Draft)?.Id : null;
+        ct.ThrowIfCancellationRequested();
+
         var wasUntouched = !HasUnsavedInput;
-        var isFirst = Lines.Count == 0;
-        Lines = [.. (answer.Value?.Lines ?? []).Where(line => line.Open > 0)];
-        foreach (var line in Lines)
+        var before = Lines.ToDictionary(line => line.OrderLineId, line => line.Open);
+        Lines = [.. all.Where(line => line.Open > 0)];
+        foreach (var line in Lines.Where(line => !before.TryGetValue(line.OrderLineId, out var open) || QuantityOf(line.OrderLineId) == open))
         {
-            _quantities[line.OrderLineId] = isFirst ? line.Open : Math.Min(QuantityOf(line.OrderLineId), line.Open);
+            _quantities[line.OrderLineId] = line.Open; // a number somebody typed stays, also when it is more than is open now
         }
 
-        (_isKnown, _isNothingOpen) = (true, Lines.Count == 0);
-        Table.EmptyText = T("Alles angekommen", "Everything arrived");
-        ShowLines();
+        (_isKnown, _isNothingOpen, _isDrafted, _draft) = (true, Lines.Count == 0, isDrafted, draft);
+        Table.EmptyText = isDrafted ? T("Nichts mehr offen", "Nothing left open") : T("Alles angekommen", "Everything arrived");
+        if (isDrafted && Lines.Count > 0)
+        {
+            _draftNote.Show(T("Ein Teil steht in einem Entwurf, der noch nicht gebucht ist.", "A part is on a draft that is not booked yet."), InfoSeverity.Info);
+        }
+        else
+        {
+            _draftNote.Hide(); // the page says it as the reason why nothing can be booked
+        }
+
+        ShowLines(Lines.FirstOrDefault(line => QuantityOf(line.OrderLineId) > line.Open)?.OrderLineId);
         if (wasUntouched)
         {
             MarkClean();
@@ -229,6 +267,7 @@ internal sealed class ReceiptLineForm : FormPage
     private readonly ReceiptForm _receipt;
     private readonly TextBox _quantity;
     private readonly MatFormField _field;
+    private string? _open;
     private Guid _line;
     private bool _goesOn;
 
@@ -252,6 +291,7 @@ internal sealed class ReceiptLineForm : FormPage
                 _ = SaveAndGoOnAsync();
             }
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        _quantity.TextChanged += (_, _) => ShowHint();
         Show(Rows(_field));
         Fill();
     }
@@ -273,10 +313,10 @@ internal sealed class ReceiptLineForm : FormPage
     /// <summary>Nothing goes to the server here.</summary>
     protected override Task SaveAsync()
     {
-        var (open, quantity) = (Line?.Open ?? 0, NumberIn(_quantity, "quantity") ?? 0);
-        if (quantity < 0 || quantity > open)
+        var quantity = NumberIn(_quantity, "quantity") ?? 0;
+        if (quantity < 0)
         {
-            throw new BusinessException(F("Offen sind noch {0}.", "Only {0} are left open.", Formats.Quantity(open)), "quantity");
+            throw new BusinessException(T("Die Menge darf nicht negativ sein.", "The quantity must not be negative."), "quantity");
         }
 
         if (decimal.Round(quantity, 3) != quantity)
@@ -319,11 +359,14 @@ internal sealed class ReceiptLineForm : FormPage
         {
             F("Position {0} von {1}", "Line {0} of {1}", _receipt.Lines.ToList().FindIndex(known => known.OrderLineId == _line) + 1, _receipt.Lines.Count), line?.ItemNumber, line?.SupplierSku,
         }.Where(word => !string.IsNullOrWhiteSpace(word)));
-        _field.Hint = line is null ? null : F("offen: {0} von {1} {2}", "open: {0} of {1} {2}", Formats.Quantity(line.Open), Formats.Quantity(line.Ordered), line.Unit ?? "").TrimEnd();
+        _open = line is null ? null : F("offen: {0} von {1} {2}", "open: {0} of {1} {2}", Formats.Quantity(line.Open), Formats.Quantity(line.Ordered), line.Unit ?? "").TrimEnd();
         _quantity.Text = Formats.Number(_receipt.QuantityOf(_line));
+        ShowHint();
         MarkClean();
         Refresh();
     }
+
+    private void ShowHint() => _field.Hint = Line is { } line ? _open + ReceiptParts.MoreThan(line.Open, _quantity) : _open;
 
     private async Task SaveAndGoOnAsync()
     {
@@ -465,7 +508,8 @@ internal sealed class ReceiptPage : FormPage
                 return;
             }
 
-            reason = await AskTextDialog.AskAsync(Ui.WindowOf(this), F("Wareneingang {0} zurücknehmen?", "Reverse goods receipt {0}?", receipt.Number ?? ""), T("Die Ware verlässt das Lager wieder.", "The goods leave the stock again."),
+            reason = await AskTextDialog.AskAsync(Ui.WindowOf(this), F("Wareneingang {0} zurücknehmen?", "Reverse goods receipt {0}?", receipt.Number ?? ""), receipt.OrderId is null
+                ? T("Der Beleg bleibt erhalten und gilt nicht mehr.", "The document stays and no longer counts.") : T("Die Bestellung wartet danach wieder auf die Ware.", "The order waits for the goods again after that."),
                 T("Grund *", "Reason *"), T("Zurücknehmen", "Reverse"), true, true, reason, wrong);
             if (reason is null)
             {
@@ -493,6 +537,6 @@ internal sealed class ReceiptPage : FormPage
 
         _reversal = new WriteAttempt();
         Fill();
-        Page.Message.Show(T("Zurückgenommen, die Bestellung wartet wieder auf die Ware.", "Reversed, the order waits for the goods again."), MatInfoSeverity.Success);
+        Page.Message.Show(_receipt?.OrderId is null ? T("Zurückgenommen.", "Reversed.") : T("Zurückgenommen, die Bestellung wartet wieder auf die Ware.", "Reversed, the order waits for the goods again."), MatInfoSeverity.Success);
     }
 }
