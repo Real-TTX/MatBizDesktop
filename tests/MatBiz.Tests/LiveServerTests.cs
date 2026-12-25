@@ -185,7 +185,7 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         Assert.Contains("a bill of an order nobody confirmed: 422 source_not_issued at Sources, in current False", talk);
         Assert.Contains("open: 4 -2", talk);
         Assert.Contains("its lines: Item 3 at 20.00 from one True Text 0 at 0.00 from one False Item -1 at 5.00 from one True", talk.Select(line => line.Replace(',', '.')));
-        Assert.Contains("now: Gross 23.80 0.00 5.00 kept 7.00 kept 29.75", talk.Select(line => line.Replace(',', '.')));
+        Assert.Contains("now: Gross 23.80 0.00 5.95 7.00 kept 29.75", talk.Select(line => line.Replace(',', '.')));
     }
 
     /// <summary>Signs in as the program does; the person signs in at the server when needed, compares the code and decides. What goes wrong in the browser ends the sign-in and fails the test.</summary>
