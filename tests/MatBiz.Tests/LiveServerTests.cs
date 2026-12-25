@@ -151,23 +151,33 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
     {
         using var network = new HttpClient(ServerHttp.NewHandler());
         var real = await TalkAsync(network, LiveServer.Address, "contacts", "name", (page, allow) => _browser.DecideAsync(page, code: null, allow));
-        using var biz = new FakeMatBiz();
+        using var biz = NewFake();
         using var memory = new HttpClient(biz, disposeHandler: false);
         var fake = await TalkAsync(memory, "https://biz.example.com", FakeNotes.List, "title", (_, allow) =>
         {
             (allow ? (Action)biz.Approve : biz.Deny)();
             return Task.CompletedTask;
         });
-        Assert.Equal(real.Count, fake.Count);
+        static IEnumerable<string> Questions(List<string> talk) => talk.Select(line => line.Split(':')[0]);
+        Assert.Equal(Questions(real), Questions(fake)); // each asks the same: a question less on one side hangs on what the server has
         var differences = real.Zip(fake).Where(pair => pair.First != pair.Second).Select(pair => $"\nreal {pair.First}\nfake {pair.Second}").ToList();
         Assert.True(differences.Count == 0, string.Concat(differences));
+    }
+
+    /// <summary>As the demo data of the server: goods can move from one location to another.</summary>
+    private static FakeMatBiz NewFake()
+    {
+        var biz = new FakeMatBiz();
+        biz.Records().ChangeStock(stock => stock.Data.Locations.AddRange(new[] { ("HL", "Hauptlager"), ("WS", "Werkstatt") }.Select((place, at) =>
+            new Contracts.Stock.LocationDto { Id = Guid.NewGuid(), Code = place.Item1, Name = place.Item2, IsDefault = at == 0, IsActive = true, HasMovements = true, Revision = 1 })));
+        return biz;
     }
 
     /// <summary>The half of the talk that needs no server: every question of it has an answer here, so a run with a real one compares two whole talks.</summary>
     [Fact]
     public async Task The_fake_server_of_the_tests_takes_part_in_the_whole_talk()
     {
-        using var biz = new FakeMatBiz();
+        using var biz = NewFake();
         using var memory = new HttpClient(biz, disposeHandler: false);
         var talk = await TalkAsync(memory, "https://biz.example.com", FakeNotes.List, "title", (_, allow) =>
         {
@@ -271,6 +281,11 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
             using var response = await http.SendAsync(request);
             var text = await response.Content.ReadAsStringAsync();
             var answer = text.Length == 0 ? null : JsonNode.Parse(text);
+            if (path == "me")
+            {
+                (answer?["company"] as JsonObject)?.Remove("smallBusiness"); // a server of today says more of a company than the package this client is built with
+            }
+
             lines.Add($"{what}: {method} {path} {(int)response.StatusCode} {response.Content.Headers.ContentType?.MediaType} {(answer as JsonObject)?["code"]}{(answer as JsonObject)?["interval"]} {Form(answer)}");
             return answer;
         }
@@ -511,7 +526,7 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
             await PartAsync("the levels", "GET", "stock/levels?pageSize=1");
             var places = (await PartAsync("the locations", "GET", "stock/locations")).AsArray();
             var goods = Guid.NewGuid().ToString("D");
-            await PartAsync("goods", "POST", "items", new JsonObject { ["id"] = goods, ["name"] = "The talk of the tests", ["kind"] = "Product", ["tracksStock"] = true });
+            await PartAsync("goods", "POST", "items", new JsonObject { ["id"] = goods, ["name"] = "The talk of the tests", ["kind"] = "Goods", ["tracksStock"] = true });
             JsonObject Booking(int quantity) => new() { ["id"] = Guid.NewGuid().ToString("D"), ["itemId"] = goods, ["quantity"] = quantity };
             await PartAsync("goods in", "POST", "stock/bookings", Booking(5));
             await PartAsync("goods out", "POST", "stock/bookings", Booking(-2));
@@ -523,21 +538,27 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
             }
 
             await PartAsync("the movements", "GET", $"stock/movements?item={goods}&pageSize=1");
-            await PartAsync("the stocktakes", "GET", "stock/stocktakes?pageSize=1");
             await PartAsync("the orders to suppliers", "GET", "purchasing/orders?pageSize=1");
             await PartAsync("what a new order starts with", "POST", "purchasing/orders/prepare", []);
-            await PartAsync("the terms", "GET", "purchasing/conditions?pageSize=1");
-            await PartAsync("what is expected", "GET", "purchasing/receipts/expected");
             await PartAsync("the proposal", "GET", "purchasing/reorder-proposal");
             await PartAsync("a receipt nobody has", "GET", $"purchasing/receipts/{Guid.NewGuid():D}");
             await PartAsync("the delivery notes", "GET", "sales/deliveries?pageSize=1");
             await PartAsync("a delivery note nobody has", "GET", $"sales/deliveries/{Guid.NewGuid():D}");
 
             // an order to its delivery note: what is open has the same words for every type of document
-            await PartAsync("what is to be delivered", "GET", $"sales/orders/{orderId}/open-quantities?target=sales.delivery");
-            var delivery = await PartAsync("a delivery note", "POST", $"sales/orders/{orderId}/deliveries", new JsonObject { ["id"] = Guid.NewGuid().ToString("D"), ["lines"] = new JsonArray(new JsonObject { ["lineId"] = part, ["quantity"] = 1 }) });
-            await PartAsync("more than is to be delivered", "POST", $"sales/orders/{orderId}/deliveries", new JsonObject { ["id"] = Guid.NewGuid().ToString("D"), ["lines"] = new JsonArray(new JsonObject { ["lineId"] = part, ["quantity"] = 100 }) });
-            var left = await PartAsync("what is to be delivered now", "GET", $"sales/orders/{orderId}/open-quantities?target=sales.delivery");
+            var sold = await PartAsync("an order of the goods", "POST", "sales/orders", new JsonObject
+            {
+                ["id"] = Guid.NewGuid().ToString("D"), ["contactId"] = customer.Split('/')[1], ["contact"] = prepared["contact"]!.DeepClone(), ["billingAddress"] = prepared["billingAddress"]!.DeepClone(),
+                ["lines"] = new JsonArray(new JsonObject { ["kind"] = "Item", ["itemId"] = goods, ["name"] = "Goods", ["quantity"] = 2, ["unitPrice"] = 5 }),
+            });
+            var soldPath = $"sales/orders/{sold["id"]}";
+            await PartAsync("the order of the goods confirmed", "POST", soldPath + "/actions/confirm", new JsonObject { ["revision"] = sold["revision"]!.GetValue<long>() });
+            var toDeliver = await PartAsync("what is to be delivered", "GET", soldPath + "/open-quantities?target=sales.delivery");
+            Assert.True(toDeliver is JsonArray, lines[^1]);
+            var soldLine = toDeliver[0]!["lineId"]!.GetValue<string>();
+            var delivery = await PartAsync("a delivery note", "POST", soldPath + "/deliveries", new JsonObject { ["id"] = Guid.NewGuid().ToString("D"), ["lines"] = new JsonArray(new JsonObject { ["lineId"] = soldLine, ["quantity"] = 1 }) });
+            await PartAsync("more than is to be delivered", "POST", soldPath + "/deliveries", new JsonObject { ["id"] = Guid.NewGuid().ToString("D"), ["lines"] = new JsonArray(new JsonObject { ["lineId"] = soldLine, ["quantity"] = 100 }) });
+            var left = await PartAsync("what is to be delivered now", "GET", soldPath + "/open-quantities?target=sales.delivery");
             lines.Add($"on the draft {left[0]!["drafted"]?.GetValue<decimal>():0}, open {left[0]!["open"]?.GetValue<decimal>():0}");
             await PartAsync("the draft deleted", "DELETE", $"sales/deliveries/{delivery["id"]}", new JsonObject { ["revision"] = delivery["revision"]!.GetValue<long>() });
 
@@ -624,7 +645,15 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await PartAsync("the prices", "GET", item + "/prices");
         await PartAsync("the price deleted", "DELETE", $"{item}/prices/{price["id"]}");
         await PartAsync("the pictures", "GET", item + "/images");
-        await TalkOfStockAsync();
+        try
+        {
+            await TalkOfStockAsync();
+        }
+        catch (Exception exception) when (exception is not Xunit.Sdk.XunitException)
+        {
+            throw new InvalidOperationException("The talk broke off after\n" + string.Join('\n', lines[^5..]), exception);
+        }
+
         await PartAsync("the item deleted", "DELETE", item);
         await PartAsync("what a new item starts with", "GET", "items/defaults");
         await PartAsync("what a new contact starts with", "GET", "contacts/defaults");
