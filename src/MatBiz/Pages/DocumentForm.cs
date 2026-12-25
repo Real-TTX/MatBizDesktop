@@ -1,0 +1,771 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using MatBiz.Contracts.Documents;
+using MatBiz.Controls;
+using MatBiz.Core.Business;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
+using MatBiz.Domain;
+using MatBiz.Domain.Documents;
+using MatDesktop;
+
+namespace MatBiz.Pages;
+
+/// <summary>
+/// A document of any type (<see cref="DocumentTypeInfo"/> says what differs): its lines to read, its head to type, its paper as the customer gets it, and what happened to it. A line has a page of its own
+/// (<see cref="DocumentLineForm"/>); the head is saved before one is opened, so nothing typed is lost. A document that is final is shown and never changed. What can be done with it says the server
+/// (DocumentForm.Actions.cs).
+/// </summary>
+internal sealed partial class DocumentForm : RecordForm<DocumentDto>
+{
+    /// <summary>From this width of the page on the card of the customer stands beside the document.</summary>
+    internal const double WidthForSide = 860;
+
+    private const string CustomTerm = "custom";
+
+    private readonly DocumentTypeInfo _type;
+    private readonly Guid? _firstContact;
+    private readonly Guid? _copyOf;
+    private readonly RecordPicker _contact;
+    private readonly AddressBox _billing;
+    private readonly AddressBox _shipping;
+    private readonly CalendarDatePicker _documentDate;
+    private readonly CalendarDatePicker _supplyDate;
+    private readonly CalendarDatePicker _supplyDateTo;
+    private readonly CalendarDatePicker _validUntil;
+    private readonly CalendarDatePicker _dueDate;
+    private readonly CalendarDatePicker _deliveryDate;
+    private readonly ComboBox _taxCase;
+    private readonly TextBox _exemption;
+    private readonly MatFormField _exemptionField;
+    private readonly ComboBox _term = ChoiceBox.New();
+    private readonly TextBox _termDays;
+    private readonly TextBox _cashPercent;
+    private readonly TextBox _cashDays;
+    private readonly StackPanel _ownTerm;
+    private readonly TextBox _discountPercent;
+    private readonly TextBox _discountAmount;
+    private readonly TextBox _discountLabel;
+    private readonly TextBox _reference;
+    private readonly TextBox _subject;
+    private readonly TextBox _intro;
+    private readonly TextBox _closing;
+    private readonly ComboBox _format;
+    private readonly TextBox _buyerReference;
+    private readonly MatFormField _buyerReferenceField;
+    private readonly ComboBox _priceMode;
+    private readonly TextBlock _lineCount = new TextBlock { VerticalAlignment = VerticalAlignment.Center }.Themed("MatText.Muted");
+    private readonly ContentControl _pill = new() { VerticalAlignment = VerticalAlignment.Center };
+    private readonly TabItem _lineTab = new() { Header = T("Positionen", "Lines") };
+    private readonly TabItem _headTab = new() { Header = T("Kopf", "Head") };
+    private readonly TabItem _deliveryTab = new() { Header = T("Lieferung", "Delivery") };
+    private readonly TabItem _previewTab = new() { Header = T("Vorschau", "Preview") };
+    private readonly TabItem _historyTab = new() { Header = T("Verlauf", "History") };
+    private readonly TextBlock _previewNote = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center }.Themed("MatText.Muted");
+    private readonly StackPanel _history = new() { Spacing = 10 };
+    private readonly DocumentSide _side;
+    private readonly FreshAnswer _answer;
+    private DocumentInput _base = new();
+    private DocumentInput? _start;
+    private IReadOnlyList<PaymentTermDto>? _terms;
+    private DocumentChainDto? _chain;
+    private Task _taking = Task.CompletedTask;
+    private string? _refusal;
+    private bool _isFilling = true;
+    private bool _isAnswered;
+    private bool _wantsFocus;
+    private bool _isShowingPaper;
+    private Guid? _savedLine; // the page of a line saved it: it is chosen as soon as the document that has it is shown
+    private long _shownPaper = -1;
+
+    /// <param name="type">The type of the document.</param>
+    /// <param name="id">The document; null: a new one.</param>
+    /// <param name="contact">Whom a new one is for.</param>
+    /// <param name="copyOf">The document whose words and lines a new one starts with.</param>
+    /// <param name="isPreview">It opens at the preview.</param>
+    public DocumentForm(string type, Guid? id, Guid? contact = null, Guid? copyOf = null, bool isPreview = false)
+        : base(DocumentKinds.Of(type).WriteRight, DocumentKinds.Of(type).WriteRight)
+    {
+        (_type, _firstContact, _copyOf) = (DocumentKinds.Of(type), contact, copyOf);
+        _contact = Input(new RecordPicker(FindContacts, T("Name oder Nummer", "Name or number")));
+        (_billing, _shipping) = (new AddressBox(Fields, "billingAddress", _headTab), new AddressBox(Fields, "shippingAddress", _type.DeliveryDateField is null ? _headTab : _deliveryTab));
+        foreach (var input in _billing.Inputs.Concat(_shipping.Inputs))
+        {
+            Input(input);
+        }
+
+        (_documentDate, _supplyDate, _supplyDateTo) = (Input(DateInput.New()), Input(DateInput.New()), Input(DateInput.New()));
+        (_validUntil, _dueDate, _deliveryDate) = (Input(DateInput.New()), Input(DateInput.New()), Input(DateInput.New()));
+        (_taxCase, _format, _priceMode) = (Input(ChoiceBox.New()), Input(ChoiceBox.New()), Input(new ComboBox { MinWidth = 110 }));
+        (_termDays, _cashPercent, _cashDays) = (Input(new TextBox()), Input(new TextBox()), Input(new TextBox()));
+        (_discountPercent, _discountAmount, _discountLabel) = (Input(new TextBox()), Input(new TextBox()), Input(new TextBox()));
+        (_reference, _subject, _exemption, _buyerReference) = (Input(new TextBox()), Input(new TextBox()), Input(new TextBox()), Input(new TextBox()));
+        (_intro, _closing) = (Input(LongText()), Input(LongText()));
+
+        Lines = new DocumentLines
+        {
+            New = kind => _ = OpenLineAsync(null, kind),
+            Open = row => _ = OpenLineAsync(row.Id, row.Line.Kind),
+            Move = MoveLine,
+            Remove = RemoveLine,
+        };
+        Input(Lines, () => string.Join('|', (_base.Lines ?? []).Select(line => $"{line.Id:N}{line.UnitPrice}")));
+
+        _lineTab.Content = LineTab();
+        _exemptionField = Fields.Add("exemptionReason", T("Grund der Befreiung *", "Reason for the exemption *"), _exemption, tab: _headTab);
+        _buyerReferenceField = Fields.Add("buyerReference", T("Leitweg-ID", "Buyer reference"), _buyerReference, tab: _headTab);
+        _ownTerm = new StackPanel
+        {
+            Children =
+            {
+                Fields.Add("paymentTermDays", T("Zahlungsziel in Tagen", "Payment term in days"), _termDays, tab: _headTab),
+                MatFormFields.Pair(Fields.Add("cashDiscountPercent", T("Skonto in %", "Cash discount in %"), _cashPercent, tab: _headTab),
+                    Fields.Add("cashDiscountDays", T("Skonto bei Zahlung in Tagen", "Cash discount if paid within days"), _cashDays, tab: _headTab)),
+            },
+        };
+        _headTab.Content = HeadTab();
+        _deliveryTab.IsVisible = _type.DeliveryDateField is not null;
+        if (_deliveryTab.IsVisible) // else the address stands in the head
+        {
+            _deliveryTab.Content = Rows(Fields.Add("deliveryDate", T("Lieferung bis", "Delivery by"), _deliveryDate, tab: _deliveryTab),
+                MatFormFields.Section(T("Lieferanschrift", "Delivery address")), _shipping);
+        }
+
+        _previewTab.Content = PreviewTab();
+        _historyTab.Content = Rows(_history);
+        Tabs = new TabControl { Items = { _lineTab, _headTab, _deliveryTab, _previewTab, _historyTab } };
+        Tabs.SelectionChanged += (_, e) =>
+        {
+            if (e.Source == Tabs)
+            {
+                ShowPaper();
+            }
+        };
+        Tabs.SelectedItem = isPreview ? _previewTab : id is null && contact is null && copyOf is null ? _headTab : _lineTab;
+
+        _side = new DocumentSide(OpenContact, step => Ui.MainOf(this)?.OpenRecord(step.Type, step.Id));
+        var content = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        content.Children.Add(Ui.Cell(Tabs, 0, 0));
+        content.Children.Add(Ui.Cell(_side, 0, 1));
+        content.SizeChanged += (_, e) => _side.IsVisible = e.NewSize.Width >= WidthForSide;
+        Page.AddHeaderButton(_pill);
+
+        _contact.ChosenChanged += (_, _) => _taking = TakeContactAsync();
+        _priceMode.SelectionChanged += (_, _) => FollowPriceMode();
+        _term.SelectionChanged += (_, _) => FollowTerm();
+        foreach (var choice in new[] { _taxCase, _format })
+        {
+            choice.SelectionChanged += (_, _) => Calculate();
+        }
+
+        foreach (var box in new[] { _discountPercent, _discountAmount, _cashPercent, _cashDays })
+        {
+            box.TextChanged += (_, _) => Calculate();
+        }
+
+        foreach (var date in new[] { _documentDate, _supplyDate })
+        {
+            date.SelectedDateChanged += (_, _) => Calculate();
+        }
+
+        AddHandler(KeyDownEvent, OnPreviewKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        Load(id, content);
+        _answer = new FreshAnswer(this, LoadAsync);
+    }
+
+    internal override bool IsLoading => base.IsLoading || _answer.IsAsking || !_taking.IsCompleted || _isShowingPaper;
+
+    internal TabControl Tabs { get; }
+
+    internal DocumentLines Lines { get; }
+
+    internal TotalsBox Totals { get; } = new() { MinWidth = 300 };
+
+    internal PaperView Paper { get; } = new();
+
+    internal DocumentSide Side => _side;
+
+    internal RecordPicker ContactPicker => _contact;
+
+    internal TextBox SubjectBox => _subject;
+
+    internal TextBox ClosingBox => _closing;
+
+    internal TextBox DiscountBox => _discountPercent;
+
+    internal ComboBox PriceModeChoice => _priceMode;
+
+    internal ComboBox TaxChoice => _taxCase;
+
+    internal ComboBox TermChoice => _term;
+
+    internal AddressBox BillingAddress => _billing;
+
+    internal CalendarDatePicker DateBox => _documentDate;
+
+    internal DocumentDto? Document => Record;
+
+    protected override string MissingText => _isAnswered ? T("Dieser Beleg ist nicht hier", "This document is not here") : T("Wird geladen …", "Loading …");
+
+    protected override string MissingReason => !_isAnswered ? "" : SyncService.Status.CanWrite ? T("Er ist gelöscht.", "It is deleted.")
+        : T("Zum ersten Öffnen braucht dieser Computer den Server.", "This computer needs the server to open it for the first time.");
+
+    protected override string? WebUrl => Record is { } document ? DocumentService.WebUrlOf(document.TypeId, document.Id) : null;
+
+    protected override string? ReasonNotToSave => Record is null or { Phase: DocumentPhase.Draft } ? null
+        : Record.TypeId == DocumentKinds.Invoice && Record.Phase == DocumentPhase.Issued
+            ? T("Der Beleg ist festgeschrieben, korrigiert wird mit einer Gutschrift.", "The document is final, corrections are made with a credit note.")
+            : T("Der Beleg ist festgeschrieben.", "The document is final.");
+
+    private bool IsDraft => Record is null or { Phase: DocumentPhase.Draft };
+
+    /// <summary>It takes another document back: its customer, its prices and its taxes are those of the original, and the server keeps them.</summary>
+    private bool IsCounter => Record is { Kind: not DocumentKind.Regular };
+
+    private string? Currency => _base.Currency ?? Record?.Currency ?? Session.Company?.Currency;
+
+    /// <summary>In the lines the keyboard goes on at the chosen one, elsewhere at the first field.</summary>
+    public override void TakeFocus(NavigationMethod method)
+    {
+        if (IsNew && _start is null)
+        {
+            _wantsFocus = true; // the fields wait for what the server fills in
+        }
+        else if (Tabs.SelectedItem == _lineTab)
+        {
+            Lines.TakeFocus(method);
+        }
+        else if (Tabs.SelectedItem == _headTab && _contact is { IsEffectivelyEnabled: true })
+        {
+            _contact.Focus(method);
+        }
+        else
+        {
+            base.TakeFocus(method);
+        }
+    }
+
+    protected override (Guid Id, long Revision) StateOf(DocumentDto record) => (record.Id, record.Revision);
+
+    protected override DocumentDto? Find(Guid id) => DocumentService.Find(id, _type.Type);
+
+    protected override void Fill(DocumentDto? record)
+    {
+        var isFirstTime = record is not null && _base.Id is null && _start is not null;
+        _base = record is null ? _start ?? new DocumentInput { DocumentDate = AppClock.Today } : DocumentService.InputOf(record);
+        Page.Title = record is null ? _type.NewText?.Invoke() ?? _type.Name() : $"{DocumentService.NameOf(record.TypeId, record.Kind)} {record.Number ?? T("(Entwurf)", "(draft)")}";
+        Page.Subtitle = record is null ? null : string.Join(" · ", new[]
+        {
+            record.Contact?.Name is { Length: > 0 } name ? F("an {0}", "to {0}", name) : null,
+            F("vom {0}", "of {0}", Formats.Date(record.DocumentDate)),
+            DocumentService.DeliveryDateOf(_type.Type, record.Fields) is { } delivery ? F("Lieferung bis {0}", "delivery by {0}", Formats.Date(delivery)) : null,
+            record.DueDate is { } due && _type.HasDueDate ? F("fällig am {0}", "due {0}", Formats.Date(due)) : null,
+            record.ValidUntil is { } until && _type.HasValidUntil ? F("gültig bis {0}", "valid until {0}", Formats.Date(until)) : null,
+        }.OfType<string>());
+        _pill.Content = record is null ? null : DocumentParts.Pill(DocumentService.RowOf(record.Id) is { } row ? DocumentService.LookOf(row)
+            : DocumentService.LookOf(record.TypeId, record.State, record.StateLabel, record.LastSentDate is not null), isLarge: true);
+        Put(_base);
+        Tabs.IsEnabled = record is not null || _start is not null;
+        _previewTab.IsVisible = _historyTab.IsVisible = record is not null;
+        SetReadOnly(!IsDraft, Lines); // the lines can always be read and opened, they know themselves what can be changed
+        if (IsDraft)
+        {
+            foreach (var control in new Control[] { _contact, _taxCase, _priceMode, _term, _format, _supplyDate, _supplyDateTo }.Concat(_billing.Inputs).Concat(_shipping.Inputs).Where(control => control is not TextBox))
+            {
+                control.IsEnabled = !IsCounter;
+            }
+
+            foreach (var box in new[] { _exemption, _termDays, _cashPercent, _cashDays, _discountPercent, _discountAmount, _discountLabel, _buyerReference }.Concat(_billing.Inputs.Concat(_shipping.Inputs).OfType<TextBox>()))
+            {
+                box.IsReadOnly = IsCounter;
+            }
+        }
+
+        _term.IsEnabled = IsDraft && !IsCounter;
+        ShowSide();
+        ShowActions();
+        if (isFirstTime && _base.Lines.Count == 0)
+        {
+            Tabs.SelectedItem = _lineTab; // the head is there, now its lines
+            Ui.Post(() => // the field that had the keyboard is gone with its tab
+            {
+                if (IsEffectivelyVisible && Ui.MainOf(this)?.CurrentPage == this)
+                {
+                    TakeFocus(NavigationMethod.Unspecified);
+                }
+            });
+        }
+
+        ShowPaper();
+    }
+
+    protected override async Task<DocumentDto> SendAsync(Guid? id, long revision)
+    {
+        await _taking; // the addresses of the customer are on their way
+        if (_refusal is { } refusal)
+        {
+            throw new BusinessException(refusal, "contactId");
+        }
+
+        if (id is null && _start is null)
+        {
+            throw new BusinessException(ApiErrors.Offline);
+        }
+
+        if (_contact.ChosenId is null && !string.IsNullOrWhiteSpace(_contact.Text) && _contact.Text != _base.Contact?.Name)
+        {
+            throw new BusinessException(T("Wähle den Kunden aus der Liste.", "Choose the customer from the list."), "contactId");
+        }
+
+        return await DocumentService.SaveDraftAsync(_type.Type, id, Read(isExact: true), revision, Attempt);
+    }
+
+    protected override (string Title, string Message) QuestionBeforeDeleting(DocumentDto record) =>
+        (T("Entwurf löschen?", "Delete the draft?"), T("Der Entwurf hat noch keine Nummer und fehlt danach nirgends.", "The draft has no number yet and leaves no gap."));
+
+    protected override Task<DocumentDto?> DeleteAsync(DocumentDto record, WriteAttempt attempt, Action<string> said) =>
+        DocumentService.DeleteDraftAsync(_type.Type, record.Id, record.Revision, attempt);
+
+    protected override void Refresh()
+    {
+        base.Refresh();
+        SaveButton.IsVisible = SaveButton.IsVisible && IsDraft;
+        DeleteButton.IsVisible = DeleteButton.IsVisible && Record is { Phase: DocumentPhase.Draft, Number: null };
+        if (_side is not null) // the frame asks once before the parts are made
+        {
+            Calculate();
+            RefreshActions();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- the tabs
+
+    private static TextBox LongText() => new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 84, MaxHeight = 200 };
+
+    private static string NumberOf(decimal value) => value == 0 ? "" : Formats.Number(value);
+
+    private static IEnumerable<PickEntry> FindContacts(string search) => ContactService.List()
+        .Where(contact => contact.IsCustomer && contact.Status != Contracts.Contacts.ContactStatus.Locked && ContactService.Matches(contact, search))
+        .Select(contact => new PickEntry(contact.Id, contact.Name, string.Join(" · ", new[] { contact.Number, contact.City }.Where(word => !string.IsNullOrWhiteSpace(word)))));
+
+    private ScrollViewer LineTab()
+    {
+        Avalonia.Automation.AutomationProperties.SetName(_priceMode, T("Preise", "Prices"));
+        ToolTip.SetTip(_priceMode, T("Preise netto oder brutto", "Prices net or gross"));
+        var above = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 10) };
+        above.Children.Add(Ui.Cell(_lineCount, 0, 0));
+        above.Children.Add(Ui.Cell(_priceMode, 0, 1));
+        var below = new Grid { ColumnDefinitions = new ColumnDefinitions("*,24,Auto"), Margin = new Thickness(0, 18, 0, 0) };
+        var closing = Fields.Add("closingText", T("Bemerkung auf dem Beleg", "Note on the document"), _closing, tab: _lineTab);
+        closing.VerticalAlignment = VerticalAlignment.Top;
+        Totals.VerticalAlignment = VerticalAlignment.Top;
+        below.Children.Add(Ui.Cell(closing, 0, 0));
+        below.Children.Add(Ui.Cell(Totals, 0, 2));
+        return new ScrollViewer { HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Content = new StackPanel { Margin = new Thickness(0, 0, 16, 0), Children = { above, Lines, below } } };
+    }
+
+    private ScrollViewer HeadTab()
+    {
+        var rows = new List<Control>
+        {
+            Fields.Add("contactId", T("Kunde", "Customer"), _contact, tab: _headTab),
+            Fields.Add("subject", T("Betreff", "Subject"), _subject, tab: _headTab),
+        };
+        var dates = new List<Control> { Fields.Add("documentDate", T("Belegdatum", "Document date"), _documentDate, tab: _headTab) };
+        void Date(bool isThere, string field, string label, CalendarDatePicker date, string? hint = null)
+        {
+            if (isThere)
+            {
+                dates.Add(Fields.Add(field, label, date, hint, _headTab));
+            }
+        }
+
+        Date(_type.HasDueDate, "dueDate", T("Fällig am", "Due on"), _dueDate, T("leer: aus der Zahlungsbedingung", "empty: from the payment term"));
+        Date(_type.HasValidUntil, "validUntil", T("Gültig bis", "Valid until"), _validUntil);
+        Date(_type.HasSupplyDate, "supplyDate", T("Leistung am oder ab", "Supplied on or from"), _supplyDate, T("leer: am Belegdatum", "empty: on the document date"));
+        Date(_type.HasSupplyDate, "supplyDateTo", T("Leistung bis", "Supplied until"), _supplyDateTo);
+        dates.Add(Fields.Add("reference", T("Bestellnummer des Kunden", "The customer’s order number"), _reference, tab: _headTab));
+        for (var index = 0; index < dates.Count; index += 2)
+        {
+            rows.Add(index + 1 < dates.Count ? MatFormFields.Pair(dates[index], dates[index + 1]) : dates[index]);
+        }
+
+        rows.Add(MatFormFields.Section(T("Rechnungsanschrift", "Billing address")));
+        rows.Add(_billing);
+        if (_type.DeliveryDateField is null)
+        {
+            rows.Add(MatFormFields.Section(T("Lieferanschrift, wenn sie anders ist", "Delivery address, if it differs")));
+            rows.Add(_shipping);
+        }
+
+        rows.Add(MatFormFields.Section(T("Steuer und Zahlung", "Tax and payment")));
+        rows.Add(MatFormFields.Pair(Fields.Add("taxCase", T("Steuerfall", "Tax case"), _taxCase, tab: _headTab), Fields.Add("paymentTerm", T("Zahlungsbedingung", "Payment term"), _term, tab: _headTab)));
+        rows.Add(_exemptionField);
+        rows.Add(_ownTerm);
+        rows.Add(MatFormFields.Pair(Fields.Add("discountPercent", T("Rabatt in %", "Discount in %"), _discountPercent, tab: _headTab), Fields.Add("discountAmount", T("oder als Betrag", "or as an amount"), _discountAmount, tab: _headTab)));
+        rows.Add(Fields.Add("discountLabel", T("Bezeichnung des Rabatts", "Name of the discount"), _discountLabel, tab: _headTab));
+        if (_type.HasEInvoice)
+        {
+            rows.Add(MatFormFields.Pair(Fields.Add("eInvoiceFormat", T("E-Rechnung", "E-invoice"), _format, tab: _headTab), _buyerReferenceField));
+        }
+
+        rows.Add(MatFormFields.Section(T("Text über den Positionen", "Text above the lines")));
+        rows.Add(Fields.Add("introText", T("Einleitung", "Introduction"), _intro, tab: _headTab));
+        return Rows([.. rows]);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- the input
+
+    /// <summary>Everything the document holds into the fields.</summary>
+    private void Put(DocumentInput input)
+    {
+        _isFilling = true;
+        _base = input;
+        _refusal = null;
+        _contact.Set(input.ContactId, input.Contact?.Name);
+        _billing.Show(input.BillingAddress);
+        _shipping.Show(input.ShippingAddress);
+        foreach (var (picker, day) in new[] { (_documentDate, input.DocumentDate), (_supplyDate, input.SupplyDate), (_supplyDateTo, input.SupplyDateTo), (_validUntil, input.ValidUntil), (_dueDate, input.DueDate),
+            (_deliveryDate, DocumentService.DeliveryDateOf(_type.Type, input.Fields)) })
+        {
+            picker.SelectedDate = day?.ToDateTime(TimeOnly.MinValue);
+        }
+
+        ChoiceBox.Set(_taxCase, DocumentService.TaxCases(input.TaxCase).Select(taxCase => new ChoiceEntry(taxCase.Key, taxCase.Name)), input.TaxCase, input.TaxCase is null ? T("Wie beim Kunden üblich", "As usual for the customer") : null);
+        _exemption.Text = input.ExemptionReason;
+        (_termDays.Text, _cashPercent.Text, _cashDays.Text) = (Formats.Number(input.PaymentTermDays), NumberOf(input.CashDiscountPercent), NumberOf(input.CashDiscountDays));
+        (_discountPercent.Text, _discountAmount.Text, _discountLabel.Text) = (NumberOf(input.DiscountPercent ?? 0), input.DiscountAmount is { } amount and not 0 ? Formats.Number(amount, 2) : "", input.DiscountLabel);
+        (_reference.Text, _subject.Text, _intro.Text, _closing.Text, _buyerReference.Text) = (input.Reference, input.Subject, input.IntroText, input.ClosingText, input.BuyerReference);
+        ChoiceBox.Set(_format, ChoiceBox.Of(format => format == EInvoiceFormat.None ? T("Keine", "None") : DocumentParts.NameOf(format), EInvoiceFormat.None, EInvoiceFormat.Zugferd, EInvoiceFormat.XRechnung),
+            input.EInvoiceFormat?.ToString(), input.EInvoiceFormat is null ? CompanyDefault : null);
+        ChoiceBox.Set(_priceMode, ChoiceBox.Of(mode => mode == PriceMode.Gross ? T("Brutto", "Gross") : T("Netto", "Net"), PriceMode.Net, PriceMode.Gross), input.PriceMode.ToString());
+        ShowTerms();
+        _isFilling = false;
+        Calculate();
+    }
+
+    /// <summary>The document as it stands in the fields. <paramref name="isExact"/>: for saving, what is no number or no day is an error; else what can be read counts, for the sums while somebody types.</summary>
+    private DocumentInput Read(bool isExact)
+    {
+        decimal? Number(TextBox box, string field) => isExact ? NumberIn(box, field) : Formats.ReadNumber(box.Text);
+        DateOnly? Day(CalendarDatePicker picker, string field) => isExact ? DateInput.Read(picker, field) : DateInput.Peek(picker);
+        int Days(TextBox box, string field) => Number(box, field) switch
+        {
+            null => 0,
+            { } days when days == decimal.Truncate(days) && Math.Abs(days) < 100_000 => (int)days,
+            _ => isExact ? throw new BusinessException(T("Gib eine Zahl von Tagen ein.", "Enter a number of days."), field) : 0,
+        };
+        var read = _base with
+        {
+            DocumentDate = Day(_documentDate, "documentDate") ?? _base.DocumentDate,
+            SupplyDate = _type.HasSupplyDate ? Day(_supplyDate, "supplyDate") : _base.SupplyDate,
+            SupplyDateTo = _type.HasSupplyDate ? Day(_supplyDateTo, "supplyDateTo") : _base.SupplyDateTo,
+            ValidUntil = _type.HasValidUntil ? Day(_validUntil, "validUntil") : _base.ValidUntil,
+            DueDate = _type.HasDueDate ? Day(_dueDate, "dueDate") : _base.DueDate,
+            BillingAddress = _billing.Read(), ShippingAddress = _shipping.Read(),
+            TaxCase = ChoiceBox.KeyOf(_taxCase), ExemptionReason = TextIn(_exemption),
+            PaymentTermDays = Days(_termDays, "paymentTermDays"), CashDiscountPercent = Number(_cashPercent, "cashDiscountPercent") ?? 0, CashDiscountDays = Days(_cashDays, "cashDiscountDays"),
+            DiscountPercent = Number(_discountPercent, "discountPercent"), DiscountAmount = Number(_discountAmount, "discountAmount"), DiscountLabel = TextIn(_discountLabel),
+            Reference = TextIn(_reference), Subject = TextIn(_subject), IntroText = TextIn(_intro), ClosingText = TextIn(_closing),
+            EInvoiceFormat = !_type.HasEInvoice ? _base.EInvoiceFormat : ChoiceBox.KeyOf(_format) is null ? null : ChoiceBox.ValueOf(_format, EInvoiceFormat.None),
+            BuyerReference = _type.HasEInvoice ? TextIn(_buyerReference) : _base.BuyerReference,
+            PriceMode = ChoiceBox.ValueOf(_priceMode, _base.PriceMode),
+        };
+        return DocumentService.WithDeliveryDate(_type.Type, read, _type.DeliveryDateField is null ? null : Day(_deliveryDate, "deliveryDate"));
+    }
+
+    /// <summary>The sums of what stands there: the server's own while nothing is typed, else worked out here by the same rules.</summary>
+    private void Calculate()
+    {
+        if (_isFilling)
+        {
+            return;
+        }
+
+        var input = Read(isExact: false);
+        var sums = Record is { } record && !HasUnsavedInput ? DocumentService.SumsOf(record) : DocumentService.TotalsOf(input, _type.Type);
+        Totals.Show(sums, Currency);
+        _exemptionField.IsVisible = DocumentService.NeedsReason(input.TaxCase) || !string.IsNullOrWhiteSpace(_exemption.Text);
+        _buyerReferenceField.IsVisible = input.EInvoiceFormat == EInvoiceFormat.XRechnung || !string.IsNullOrWhiteSpace(_buyerReference.Text);
+        ShowLines(sums.ShowsTax, input);
+    }
+
+    private void ShowLines(bool? showsTax = null, DocumentInput? now = null, Guid? chosen = null)
+    {
+        var input = now ?? Read(isExact: false);
+        var rows = (_base.Lines ?? []).Select((line, index) => new LineRow(line, index + 1, line.Kind == DocumentLineKind.Text ? null : DocumentService.PercentOf(input, line), DocumentService.AmountOf(line))).ToList();
+        if (chosen is null && rows.Any(row => row.Id == _savedLine))
+        {
+            (chosen, _savedLine) = (_savedLine, null);
+        }
+
+        var canChange = CanChange && IsDraft && Tabs.IsEnabled;
+        Lines.Currency = Currency;
+        Lines.Show(rows, showsTax ?? Lines.ShowsTax, canChange, canChange && !IsCounter, chosen);
+        _lineCount.Text = (rows.Count == 1 ? T("1 Position", "1 line") : F("{0} Positionen", "{0} lines", rows.Count))
+            + " · " + (input.PriceMode == PriceMode.Gross ? T("Preise brutto", "gross prices") : T("Preise netto", "net prices"));
+    }
+
+    /// <summary>Another customer: the server says what comes with it. What was typed beside that stays; without an answer the customer from before does.</summary>
+    private async Task TakeContactAsync()
+    {
+        _refusal = null;
+        try
+        {
+            Page.Message.Hide();
+            var focus = _contact.IsKeyboardFocusWithin;
+            var taken = await DocumentService.WithContactAsync(_type.Type, Read(isExact: false), _contact.ChosenId);
+            var text = _contact.Text;
+            Put(taken);
+            if (taken.ContactId is null)
+            {
+                _contact.Text = text; // somebody is still typing the name of the next one
+            }
+
+            if (focus && !_contact.IsKeyboardFocusWithin)
+            {
+                _contact.Focus();
+            }
+        }
+        catch (BusinessException exception)
+        {
+            _refusal = exception.Message;
+            Fields.ShowError("contactId", exception.Message, takeFocus: false);
+        }
+    }
+
+    /// <summary>Net or gross: the server converts the prices of the lines, at the rates it knows.</summary>
+    private async void FollowPriceMode()
+    {
+        var mode = ChoiceBox.ValueOf(_priceMode, _base.PriceMode);
+        if (_isFilling || mode == _base.PriceMode)
+        {
+            return;
+        }
+
+        if (_base.Lines.Count == 0)
+        {
+            _base = _base with { PriceMode = mode };
+            Calculate();
+            return;
+        }
+
+        var before = Read(isExact: false) with { PriceMode = _base.PriceMode };
+        var isDone = await RunAsync(SaveButton, async () =>
+        {
+            var answer = await DocumentService.WithPriceModeAsync(_type.Type, before, mode);
+            Put(answer.Input);
+        });
+        if (!isDone)
+        {
+            ChoiceBox.Choose(_priceMode, _base.PriceMode.ToString());
+        }
+    }
+
+    private void ShowTerms()
+    {
+        var known = _terms?.FirstOrDefault(term => (term.NetDays, term.CashDiscountPercent, term.CashDiscountDays) == ((int)(Formats.ReadNumber(_termDays.Text) ?? 0), Formats.ReadNumber(_cashPercent.Text) ?? 0, (int)(Formats.ReadNumber(_cashDays.Text) ?? 0)));
+        ChoiceBox.Set(_term, [.. (_terms ?? []).Select(term => new ChoiceEntry(term.Id.ToString("D"), term.Name)), new ChoiceEntry(CustomTerm, T("Eigene Bedingung", "Own term"))], known?.Id.ToString("D") ?? CustomTerm);
+        _ownTerm.IsVisible = known is null;
+    }
+
+    private void FollowTerm()
+    {
+        if (_isFilling)
+        {
+            return;
+        }
+
+        if (_terms?.FirstOrDefault(term => term.Id.ToString("D") == ChoiceBox.KeyOf(_term)) is { } chosen)
+        {
+            (_termDays.Text, _cashPercent.Text, _cashDays.Text) = (Formats.Number(chosen.NetDays), NumberOf(chosen.CashDiscountPercent), NumberOf(chosen.CashDiscountDays));
+            _ownTerm.IsVisible = false;
+        }
+        else
+        {
+            _ownTerm.IsVisible = true;
+        }
+
+        Calculate();
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- the lines
+
+    /// <summary>Opens the page of a line. The head is saved before: there is one state of the document, and the line belongs to it.</summary>
+    private async Task OpenLineAsync(Guid? line, DocumentLineKind kind)
+    {
+        if (IsBusy || (line is null && !(CanChange && IsDraft)) || ((IsNew || HasUnsavedInput) && !await SaveNowAsync()))
+        {
+            return;
+        }
+
+        if (Record is { } document)
+        {
+            Ui.MainOf(this)?.Show(_type.MenuKey, new DocumentLineForm(document, line, kind) { Saved = id => _savedLine = id });
+        }
+    }
+
+    /// <summary>A line goes up or down; the document is saved with the rest of what is typed.</summary>
+    private void MoveLine(LineRow row, int by)
+    {
+        var lines = _base.Lines.ToList();
+        var (from, to) = (row.Position - 1, row.Position - 1 + by);
+        (lines[from], lines[to]) = (lines[to], lines[from]);
+        _base = _base with { Lines = lines };
+        Calculate();
+    }
+
+    private void RemoveLine(LineRow row)
+    {
+        var next = _base.Lines.ElementAtOrDefault(row.Position) ?? _base.Lines.ElementAtOrDefault(row.Position - 2);
+        _base = _base with { Lines = [.. _base.Lines.Where((_, index) => index != row.Position - 1)] };
+        ShowLines(chosen: next?.Id);
+        Calculate();
+    }
+
+    private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyModifiers != Ui.CommandKey.Modifier || IsBusy)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Enter && Tabs.SelectedItem == _lineTab && Lines.NewButton is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true })
+        {
+            e.Handled = true;
+            _ = OpenLineAsync(null, DocumentLineKind.Item);
+        }
+        else if (e.Key == Key.P && PrintButton.IsEnabled)
+        {
+            e.Handled = true;
+            _ = PrintAsync();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- what the server knows
+
+    /// <summary>The document as it is now, what is before and after it, and what a new one starts with.</summary>
+    private async Task LoadAsync(CancellationToken ct)
+    {
+        if (_terms is null && await DocumentService.PaymentTermsAsync(ct) is { Value: { } terms })
+        {
+            ct.ThrowIfCancellationRequested();
+            _terms = terms;
+            _isFilling = true;
+            ShowTerms();
+            _isFilling = false;
+        }
+
+        if (!IsAtHome)
+        {
+            return; // the document belongs to another company
+        }
+
+        if (IsNew)
+        {
+            await PrepareAsync(ct);
+            return;
+        }
+
+        if (RecordId is not { } id)
+        {
+            return;
+        }
+
+        var fresh = await DocumentService.FreshAsync(id, _type.Type, ct);
+        ct.ThrowIfCancellationRequested();
+        if (fresh.State != AnswerState.Outdated && !_isAnswered)
+        {
+            _isAnswered = true;
+            if (Record is null && !HasUnsavedInput)
+            {
+                ShowAgain();
+            }
+        }
+
+        var chain = await DocumentService.ChainAsync(id, _type.Type, ct);
+        ct.ThrowIfCancellationRequested();
+        if (chain.Value is { } here)
+        {
+            _chain = here;
+            ShowSide();
+        }
+    }
+
+    private async Task PrepareAsync(CancellationToken ct)
+    {
+        if (_start is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            var start = await DocumentService.NewAsync(_type.Type, _firstContact, _copyOf, ct: ct);
+            ct.ThrowIfCancellationRequested();
+            _start = start;
+            Page.Message.Hide();
+            ShowAgain();
+            if (_wantsFocus)
+            {
+                _wantsFocus = false;
+                Ui.Post(() => TakeFocus(NavigationMethod.Unspecified));
+            }
+        }
+        catch (BusinessException exception)
+        {
+            Page.Message.Show(exception.Message, MatInfoSeverity.Error);
+        }
+    }
+
+    private void ShowSide()
+    {
+        if (_side is null)
+        {
+            return;
+        }
+
+        _side.Show(_type, Record, _base, _chain);
+        _history.Children.Clear();
+        if (Record is { } document)
+        {
+            _history.Children.Add(DocumentParts.History(document));
+            if (DocumentService.RowOf(document.Id) is { } row && _chain is { } chain && DocumentParts.StepsOf(row, chain) is { Count: > 1 } steps)
+            {
+                _history.Children.Add(MatFormFields.Section(T("Belegkette", "Chain")));
+                _history.Children.Add(DocumentParts.Chain(steps, step => Ui.MainOf(this)?.OpenRecord(step.Type, step.Id)));
+            }
+        }
+    }
+
+    private void OpenContact(Guid contact) => Ui.MainOf(this)?.OpenRecord(ContactService.Type, contact);
+
+    /// <summary>The paper of the state the server has; it is drawn only while somebody looks at it.</summary>
+    private async void ShowPaper()
+    {
+        if (Tabs is null || Tabs.SelectedItem != _previewTab || Record is not { } document)
+        {
+            return;
+        }
+
+        _previewNote.Text = HasUnsavedInput ? T("Speichere, damit die Vorschau deine Änderungen zeigt.", "Save to see your changes in the preview.") : IsDraft ? T("Entwurf, noch ohne Nummer", "Draft, no number yet") : "";
+        if (_shownPaper == document.Revision)
+        {
+            return;
+        }
+
+        (_shownPaper, _isShowingPaper) = (document.Revision, true);
+        try
+        {
+            await Paper.ShowAsync(() => DocumentService.PagesAsync(document.Id));
+            _shownPaper = Paper.Message is null ? _shownPaper : -1; // the next time it may be there
+        }
+        finally
+        {
+            _isShowingPaper = false;
+        }
+    }
+}

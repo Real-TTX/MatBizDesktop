@@ -344,7 +344,7 @@ public sealed class RecordPageTests : RecordWorld
         WindowTests.Click(person.SaveButton);
         await TestData.UntilAsync(() => window.CurrentPage == form && form.Persons.Items.Count == 2);
 
-        form.Tabs.SelectedIndex = 3;
+        form.Tabs.SelectedIndex = 4;
         await SettledAsync(window);
         WindowTests.Click(form.Notes.NewButton!);
         await TestData.SettleAsync();

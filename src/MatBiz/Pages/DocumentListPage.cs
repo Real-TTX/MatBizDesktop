@@ -56,13 +56,23 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         NewButton.IsVisible = Type.NewText is not null;
         NewButton.Click += (_, _) => DocumentPages.OpenNew(this, Type.Type);
         PdfButton.Click += async (_, _) => await WithChosenAsync(PdfButton, row => DocumentPages.OpenPdfAsync(row.Id));
+        PrintButton.Click += async (_, _) => await PrintChosenAsync();
+        KeyDown += (_, e) =>
+        {
+            if (!e.Handled && e.Key == Key.P && e.KeyModifiers == Ui.CommandKey.Modifier && PrintButton.IsEffectivelyEnabled)
+            {
+                e.Handled = true;
+                _ = PrintChosenAsync();
+            }
+        };
+        ToolTip.SetTip(PrintButton, Shortcuts.Name("P"));
         SendButton.Click += (_, _) => DocumentPages.Send(List.Table.SelectedItem);
         DetailButton.Click += (_, _) => _split!.IsDetailOpen = true;
         Page.AddHeaderButton(DetailButton);
         Note = new OfflineNote(Type.WriteRight);
         Page.SetToolbar(List.Toolbar);
         Page.Body = new DockPanel { Children = { Ui.Docked(Note, Dock.Top), List.Table } };
-        Page.SetFooter(new MatActionBar { Children = { NewButton, PdfButton, SendButton } }, List.Pager);
+        Page.SetFooter(new MatActionBar { Children = { NewButton, PdfButton, PrintButton, SendButton } }, List.Pager);
 
         _detail = new DocumentDetail((type, id) => Ui.MainOf(this)?.OpenRecord(type, id), row => DocumentPages.Open(this, row, isPreview: true));
         _split = new MatMasterDetail { Master = Page, Detail = _detail, DetailWidth = 340, MinWidthForDetail = WindowForDetail - MatNav.OpenWidth };
@@ -96,6 +106,8 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
     internal Button NewButton { get; }
 
     internal Button PdfButton { get; } = Ui.Button("folder-open", T("PDF öffnen", "Open PDF"));
+
+    internal Button PrintButton { get; } = Ui.Button("print", T("Drucken", "Print"));
 
     internal Button SendButton { get; } = Ui.Button("mail", T("Senden", "Send"));
 
@@ -134,6 +146,25 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         if (List.Table.SelectedItem is { } row)
         {
             DocumentPages.Open(this, row);
+        }
+    }
+
+    private async Task PrintChosenAsync()
+    {
+        if (_isBusy || List.Table.SelectedItem is not { } row)
+        {
+            return;
+        }
+
+        _isBusy = true;
+        try
+        {
+            await DocumentPages.PrintAsync(Page, PrintButton, row.Id);
+        }
+        finally
+        {
+            _isBusy = false;
+            UpdateActions();
         }
     }
 
@@ -213,7 +244,7 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
             : F("Noch keine {0}", "No {0} yet", CoreLanguage.IsGerman ? Type.Plural() : Type.Plural().ToLowerInvariant());
         var chosen = List.Table.SelectedItem;
         NewButton.IsEnabled = WriteAccess.Has(Type.WriteRight);
-        PdfButton.IsEnabled = chosen is not null && !_isBusy;
+        PdfButton.IsEnabled = PrintButton.IsEnabled = chosen is not null && !_isBusy;
         SendButton.IsVisible = Type.CanBeSent;
         SendButton.IsEnabled = DocumentService.SendUrlOf(chosen) is not null;
         ToolTip.SetShowOnDisabled(SendButton, true);

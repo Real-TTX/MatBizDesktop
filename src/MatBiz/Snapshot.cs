@@ -7,7 +7,9 @@ using MatDesktop;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
+using MatBiz.Domain.Documents;
 using MatBiz.Pages;
+using MatBiz.Platform;
 
 namespace MatBiz;
 
@@ -48,7 +50,7 @@ internal static class Snapshot
         .. new[]
         {
             "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
-            "main-start", "connection-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "invoices", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
+            "main-start", "connection-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
         }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
     ];
 
@@ -268,6 +270,21 @@ internal static class Snapshot
             Shot(name);
         }
 
+        window.OpenRecord(DocumentKinds.Order, SampleCompany.IdOf(SampleCompany.OpenOrder));
+        Shot("order-form");
+        ((DocumentForm)window.CurrentPage!).Tabs.SelectedIndex = 1;
+        Shot("order-head");
+        var order = DocumentService.Find(SampleCompany.IdOf(SampleCompany.OpenOrder), DocumentKinds.Order)!;
+        window.Show(DocumentKinds.OrdersKey, new DocumentLineForm(order, order.Lines[0].Id, DocumentLineKind.Item));
+        Shot("order-line");
+        window.Show(DocumentKinds.OrdersKey, new DocumentPartsForm(DocumentService.Find(SampleCompany.IdOf(SampleCompany.ConfirmedOrder), DocumentKinds.Order)!, DocumentKinds.Invoice));
+        Shot("order-parts");
+        window.OpenRecord(DocumentKinds.Invoice, SampleCompany.IdOf(SampleCompany.DraftInvoice));
+        Shot("invoice-draft");
+        window.OpenRecord(DocumentKinds.Invoice, SampleCompany.IdOf(SampleCompany.LatestInvoice));
+        Shot("invoice-form");
+        ((DocumentForm)window.CurrentPage!).Tabs.SelectedIndex = 3;
+        Shot("invoice-preview");
         window.ShowToday();
 
         // a small company, and a server without "Heute"
@@ -338,8 +355,10 @@ internal static class Snapshot
         ModulePages.RegisterKinds();
         ModulePages.Register();
         SamplePaper.Use();
+        Printing.UseForTests(new MemoryPrinter("Brother HL-L2350DW"));
         return new Restore(() =>
         {
+            Printing.UseForTests(null);
             PageRegistry.Reset();
             CacheKinds.Reset();
             AccessPolicy.UsePolicyReaderForTests(null);

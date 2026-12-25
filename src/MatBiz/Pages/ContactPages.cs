@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Media;
 using MatBiz.Contracts.Contacts;
+using MatBiz.Contracts.Invoicing;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
 using MatBiz.Core.Models;
@@ -120,7 +121,9 @@ internal sealed class ContactForm : RecordForm<ContactDto>
     private readonly TabItem _generalTab = new() { Header = T("Allgemein", "General") };
     private readonly TabItem _addressTab = new() { Header = T("Anschriften", "Addresses") };
     private readonly TabItem _personTab = new() { Header = T("Personen", "People") };
+    private readonly TabItem _documentTab = new() { Header = T("Belege", "Documents") };
     private readonly TabItem _noteTab = new() { Header = T("Notizen", "Notes") };
+    private readonly List<(DocumentTypeInfo Type, Button Button)> _documentButtons = [];
     private readonly TabItem _fieldTab = new() { Header = T("Eigene Felder", "Custom fields") };
     private readonly CustomFieldsPanel _customFields;
     private bool _isFollowing; // the switch is set by the form, not by the person
@@ -245,7 +248,17 @@ internal sealed class ContactForm : RecordForm<ContactDto>
             .AddColumn("Text", "*", note => BizCells.Long(note.Text));
         _noteTab.Content = Rows(Notes);
         _fieldTab.Content = Rows(_customFields);
-        Tabs = new TabControl { Items = { _generalTab, _addressTab, _personTab, _noteTab, _fieldTab } };
+        Documents = DocumentTable();
+        _documentTab.Content = Documents; // it can be long and scrolls itself
+        foreach (var type in new[] { DocumentKinds.Quote, DocumentKinds.Invoice }.Select(DocumentKinds.Find).OfType<DocumentTypeInfo>())
+        {
+            var button = Ui.Button(type.Icon, type.NewText!());
+            button.Click += (_, _) => DocumentPages.OpenNew(this, type.Type, Record?.Id);
+            _documentButtons.Add((type, button));
+        }
+
+        SetFurtherButtons([], [.. _documentButtons.Select(entry => entry.Button)], []);
+        Tabs = new TabControl { Items = { _generalTab, _addressTab, _personTab, _documentTab, _noteTab, _fieldTab } };
         Load(id, Tabs);
     }
 
@@ -254,6 +267,12 @@ internal sealed class ContactForm : RecordForm<ContactDto>
     internal TabControl Tabs { get; }
 
     internal PartList<AddressDto> Addresses { get; }
+
+    /// <summary>The quotes, orders and invoices of the contact, out of the cache.</summary>
+    internal MatTable<InvoiceListItem> Documents { get; }
+
+    /// <summary>"Neues Angebot", "Neue Rechnung".</summary>
+    internal IReadOnlyList<Button> DocumentButtons => [.. _documentButtons.Select(entry => entry.Button)];
 
     internal PartList<ContactLinkDto> Persons { get; }
 
@@ -377,6 +396,38 @@ internal sealed class ContactForm : RecordForm<ContactDto>
         Addresses?.Refresh(); // the frame asks once before the lists are made
         Persons?.Refresh();
         Notes?.Refresh();
+        if (Documents is not null)
+        {
+            ShowDocuments();
+        }
+    }
+
+    private MatTable<InvoiceListItem> DocumentTable()
+    {
+        var table = new MatTable<InvoiceListItem>(T("Belege", "Documents")) { MinHeight = 110, EmptyText = T("Noch keine Belege", "No documents yet") }
+            .AddColumn(T("Nummer", "Number"), "2*", row => MatTable.TwoLineCell(row.Number ?? T("Entwurf", "Draft"), string.Join(" · ", new[] { DocumentService.NameOf(row.TypeId, row.Kind), row.Subject }.Where(word => !string.IsNullOrWhiteSpace(word)))))
+            .AddColumn(T("Datum", "Date"), "90", row => BizCells.Date(row.DocumentDate))
+            .AddColumn(T("Brutto", "Gross"), "110", row => MatTable.NumberCell(Formats.Money(row.GrossTotal, row.Currency), isStrong: true), alignRight: true)
+            .AddColumn(T("Status", "Status"), "150", row => BizCells.InCell(DocumentParts.Pill(DocumentService.LookOf(row))));
+        table.ItemActivated += (_, row) => DocumentPages.Open(this, row);
+        return table;
+    }
+
+    /// <summary>The documents of the cache, and a new one for a customer the server knows.</summary>
+    private void ShowDocuments()
+    {
+        var isCustomer = Record is { IsCustomer: true, Status: not ContactStatus.Locked } && IsAtHome;
+        _documentTab.IsVisible = Record is not null && DocumentKinds.All.Any(type => type.IsReadable);
+        if (Record is { } contact && IsAtHome)
+        {
+            Documents.SetItems(DocumentService.OfContact(contact.Id), row => row.Id);
+        }
+
+        foreach (var (type, button) in _documentButtons)
+        {
+            button.IsVisible = isCustomer && type.IsReadable && Session.Can(type.WriteRight);
+            button.IsEnabled = SyncService.CanWrite;
+        }
     }
 
     private static IEnumerable<ChoiceEntry> Entries(string list) => Lookups.List(list).Select(value => new ChoiceEntry(value.Key, value.Label));

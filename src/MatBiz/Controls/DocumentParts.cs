@@ -46,7 +46,8 @@ internal static class DocumentParts
     /// <param name="steps">The steps.</param>
     /// <param name="open">Opens a document of the chain.</param>
     /// <param name="last">What stands below them in words (what is still to be paid); null: nothing.</param>
-    public static StackPanel Chain(IReadOnlyList<ChainStep> steps, Action<ChainStep> open, string? last = null)
+    /// <param name="isNarrow">There is no room for the day beside the number: it stands below.</param>
+    public static StackPanel Chain(IReadOnlyList<ChainStep> steps, Action<ChainStep> open, string? last = null, bool isNarrow = false)
     {
         var rows = new StackPanel { Spacing = 2 };
         foreach (var step in steps)
@@ -58,7 +59,16 @@ internal static class DocumentParts
             words.Children.Add(Ui.Cell(title, 0, 1));
             var day = Ui.Colored(Formats.Date(step.Date), "Mat.TextMuted");
             day.FontWeight = FontWeight.Normal; // a button would make it bold
-            words.Children.Add(Ui.Cell(day, 0, 2));
+            if (isNarrow)
+            {
+                words.RowDefinitions = new RowDefinitions("Auto,Auto");
+                words.Children.Add(Ui.Cell(day, 1, 1));
+            }
+            else
+            {
+                words.Children.Add(Ui.Cell(day, 0, 2));
+            }
+
             if (step.IsCurrent)
             {
                 rows.Children.Add(new Border { Child = words, Padding = new Thickness(8, 6) }.Use(Border.BackgroundProperty, "Mat.AccentSoft").Use(Border.CornerRadiusProperty, "Mat.RadiusSm"));
@@ -96,6 +106,48 @@ internal static class DocumentParts
             > 0 => F("in {0} Tagen", "in {0} days", days),
             _ => F("seit {0} Tagen", "{0} days ago", -days),
         };
+    }
+
+    /// <summary>What happened to a document, the latest first: as far as the document itself says it.</summary>
+    public static StackPanel History(DocumentDto document)
+    {
+        var events = new List<(DateTime When, bool IsDay, string What, string? Note, string Icon)> { (document.Created, false, T("Angelegt", "Created"), null, "plus") };
+        if (document.IssuedAt is { } issued)
+        {
+            events.Add((issued, false, T("Festgeschrieben", "Made final"), document.Number, "lock"));
+        }
+
+        foreach (var (day, what) in new[] { (document.FirstSentDate, T("Versendet", "Sent")), (document.LastSentDate == document.FirstSentDate ? null : document.LastSentDate, T("Noch einmal versendet", "Sent again")) })
+        {
+            if (day is { } sent)
+            {
+                events.Add((sent.ToDateTime(new TimeOnly(23, 59)), true, what, null, "mail"));
+            }
+        }
+
+        if (document.StateChangedAt is { } changed && (document.IssuedAt is not { } at || changed - at > TimeSpan.FromSeconds(5)))
+        {
+            var look = DocumentService.LookOf(document.TypeId, document.State, document.StateLabel, isSent: false);
+            events.Add((changed, false, look.Name, document.StateReason, look.Icon));
+        }
+
+        var rows = new StackPanel { Spacing = 10 };
+        foreach (var (when, isDay, what, note, icon) in events.OrderByDescending(entry => entry.When))
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,150,*"), ColumnSpacing = 12 };
+            row.Children.Add(Ui.Cell(new MatIcon { Icon = icon, Size = 16, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) }.Use(MatIcon.ForegroundProperty, "Mat.TextMuted"), 0, 0));
+            row.Children.Add(Ui.Cell(Ui.Text(isDay ? Formats.Date(DateOnly.FromDateTime(when)) : Formats.When(new DateTimeOffset(DateTime.SpecifyKind(when, DateTimeKind.Utc))), "MatText.Muted"), 0, 1));
+            var words = new StackPanel { Children = { Ui.Text(what, weight: FontWeight.SemiBold) } };
+            if (!string.IsNullOrWhiteSpace(note))
+            {
+                words.Children.Add(new TextBlock { Text = note, TextWrapping = TextWrapping.Wrap }.Themed("MatText.Muted"));
+            }
+
+            row.Children.Add(Ui.Cell(words, 0, 2));
+            rows.Children.Add(row);
+        }
+
+        return rows;
     }
 
     public static string NameOf(EInvoiceFormat format) => format == EInvoiceFormat.XRechnung ? "XRechnung" : "ZUGFeRD";

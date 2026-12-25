@@ -55,6 +55,9 @@ internal static class DateInput
         : TypedIn(picker) is { } typed ? DayOf(typed) is { } day ? Formats.Date(day) : typed.Trim()
         : picker.SelectedDate is { } chosen ? Formats.Date(DateOnly.FromDateTime(chosen)) : "";
 
+    /// <summary>The day that stands in it now, for what a page works out while somebody types; null: none, or none yet.</summary>
+    public static DateOnly? Peek(CalendarDatePicker picker) => DayOf(ShownIn(picker));
+
     /// <summary>The day for saving; null for an empty field. What the picker took back is told once: from then on counts what stands in the field.</summary>
     /// <exception cref="BusinessException">What stands there is none.</exception>
     public static DateOnly? Read(CalendarDatePicker picker, string field)

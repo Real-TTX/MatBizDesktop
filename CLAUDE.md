@@ -29,7 +29,7 @@ The product is called **MatBiz** everywhere; "MatBiz Desktop" stands only in Abo
   - `tests/MatBiz.Tests` (no UI): `PlatformTests` (install options, autostart, setup, macOS bundle, updates from the launcher), `UpdateChannelTests` (checksum, a package that was
     replaced meanwhile, an installation that failed), `StorageTests` (settings, database, device key), `ConnectionTests` (sign-in, connections, company, late answers, the key nowhere but in its store, against `FakeMatBiz`, a server in memory), `ProblemReportTests`, `WorkflowTests` (who may write in the CI),
     `SyncTests` (the cache and the sync) and `RecordTests` (changes), both with the invented kind of `FakeNotes`; `NavigationTests` and `ShellServiceTests` (menu, "Heute", search);
-    `ContactTests`, `ItemTests`, `LookupTests` and `AccessTests` (every service refuses without the right or the server) against the contacts and items of `FakeModules`.
+    `DocumentTests` (sums, drafts, actions, the kept PDF) against `FakeDocuments`; `ContactTests`, `ItemTests`, `LookupTests` and `AccessTests` (every service refuses without the right or the server) against the contacts and items of `FakeModules`.
   - `tests/MatBiz.UiTests`: the UI rendered headless. `WindowTests` (first start, menu and keys, the tray option off and on, resetting, the setup's options, every page light and
     dark and in the smallest window (960 × 600; `MATBIZ_SCREENSHOTS=<folder>` keeps those pictures), About, the name rule, no colour of its own, the copy of MatDesktop unchanged), `TitleBarTests`, `UpdateTests` (the page and the check in the background), `ConnectionSignInTests` (the pages of the connections and the company in the title bar), `SyncStateTests` (the foot of the menu, the note without a connection), `ShellTests` (menu, "Heute", search), `RecordPageTests` (lists and forms: errors, conflict, offline, unsaved input), `RecordFormTests` (what a form must not do: overwrite what it never showed, save twice, drop what was typed), `UnsavedInputTests` (an update, "Beenden", the X and a restart ask before input is lost; both on `RecordWorld`), `LanguageTests` (no German text in the English program). Every UI test ends
     with no exception a handler threw on the dispatcher (`TestApp.LateErrors`): the end of its `TestData` checks it.
@@ -66,7 +66,7 @@ src/MatBiz.Core       (no UI) models, business layer (static classes), infrastru
                        SyncService (follows the session, asks for changes every ten seconds; one SyncRun per open company), CacheKinds (the kinds of records the cache holds), Cache (reads and searches it, CacheTable
                        in memory), Records (create, save, action, delete, read anew, and the parts of a record that have a path of their own) with WriteAttempt, WriteAccess (right and server in one question),
                        ShellService (menu, "Heute", search), Navigation (NavModel, ClientModules), Terms (the words of the trade, from the menu), Lookups (value lists, categories, custom fields, what a new record starts with; kept in the cache),
-                       ContactService, ItemService, SampleCompany + SampleRecords + SampleAnswers (the company of the pictures and what its server answers), UpdateService (manifest
+                       ContactService, ItemService, DocumentKinds (what differs between the types of documents) + DocumentService (one service for all of them), SampleCompany + SampleRecords + SampleAnswers + SampleDocuments (the company of the pictures and what its server answers), UpdateService (manifest
                        matbiz-update.json of the channel, download, hash, install; a build whose installation failed is not installed automatically again), InstallService + InstallerOptions (Windows setup), MacAppBundle (macOS update),
                        AutostartService (Run key / LaunchAgent), AccessPolicy (policy DisableUpdates), LauncherLink (updates come from MatLauncher when it installed MatBiz)
   Platform/            WindowActivation, FileSystemActions, StorageException, Windows/ (ShellLink, EnvironmentChange), Mac/ (ObjC, MacTrash)
@@ -74,10 +74,11 @@ src/MatBiz            the app (Avalonia)
   Program, App         start, one instance, setup, tray, language, theme (the accent #17b0a7 stands only in the call of MatTheme.Install)
   MainWindow           title bar (over it, in the middle of the window, the company: CompanySwitch), menu (MatDesktop's MatNav with a MatNavModel) and the page; Esc goes back
   PageRegistry         the pages of the modules by the key of their menu entry; ModulePages registers all of them and the kinds of their records
-  Pages/               TodayPage, SearchPage, ContactPages, ItemPages, ConnectionsPage, ConnectionForm, SettingsPage (tabs Allgemein, Updates, Erweitert), AboutPage; ConnectionViews (states in words, "Trennen").
+  Pages/               TodayPage, SearchPage, ContactPages, ItemPages, DocumentPages (DocumentListPage, DocumentForm, DocumentLineForm, DocumentPartsForm), ConnectionsPage, ConnectionForm, SettingsPage (tabs Allgemein, Updates, Erweitert), AboutPage; ConnectionViews (states in words, "Trennen").
                        For every module: RecordListPage (list), RecordForm (form of a record), FormPage (form of a part of it), PageActions (errors at the field, the conflict)
   Controls/, Dialogs/  CompanySwitch, SyncStateRows (the foot of the menu), OfflineNote (on every page that changes something), SyncViews (its words and dots), InfoBar, ActionBar, FormErrors, IconLabel, Spinner, Formats (times, amounts, numbers as typed),
-                       BizCells (cells and pills), ChoiceBox (a ComboBox with keys), DateInput, Countries, CustomFieldsPanel, PartList (a table inside a form), ConflictBar, FreshAnswer; ConfirmDialog, ProblemReportDialog. New pages take MatDesktop's MatPage, MatFormFields, MatEntryList
+                       BizCells (cells and pills), ChoiceBox (a ComboBox with keys), DateInput, Countries, CustomFieldsPanel, PartList (a table inside a form), RecordPicker (a record by typing), AddressBox, DocumentLines, TotalsBox, DocumentSide, DocumentDetail, DocumentParts, PaperView (the pages of a document), ConflictBar, FreshAnswer; ConfirmDialog, AskTextDialog (a question with a text), ProblemReportDialog. New pages take MatDesktop's MatPage, MatFormFields, MatEntryList
+  Platform/            Printing (IPrintSystem: GDI on Windows, /usr/bin/lpr on macOS; the tests, the pictures and the self test put a MemoryPrinter there)
   Setup/, Tray/        MatBizSetup (the program is its own setup), TrayIcon; TrayBehavior ("Anwendung ins Tray minimieren", off by default)
   UpdateCoordinator    checks at the start and every 6 hours; an update by itself waits while the window has input nobody saved; SessionCoordinator asks the server at the start and every 15 minutes; SelfTest, Snapshot, UiWatchdog
   MatDesktop/          COPY of MatDesign's toolkit
@@ -117,6 +118,21 @@ docs/images/          the snapshots
 6. **Company's own fields**: `CustomFieldsPanel(type, Fields, tab)`; the tab hides itself without fields. Value lists come from `Lookups`, a word of the trade ("Kunden", "Gäste") from `Terms.Of(key)`.
 7. **The sample and the fake**: records in `SampleRecords`, answers in `SampleAnswers`, the rules of the server in `FakeModules`, lines in `TalkAsync`; the page in `Snapshot`, `WindowTests.ModulePagesOf` (light, dark,
    small, English) and the behaviour of its own in tests of its own.
+
+### Documents (quotes, orders, invoices, credit notes)
+
+One list, one form, one page of a line and one service serve every type; what differs is data in `DocumentKinds`. A new type is one entry there (path, rights, menu entry, states, what it can become, which dates it has) and
+its samples, never a page or an `if` in one.
+
+- `DocumentService` takes the type in every call: all of them share `DocumentDto`. In the cache a type has two kinds of records, the rows of the list and the documents opened before.
+- **Lines are never edited in the table.** `DocumentLines` only shows them; a line has its page (`DocumentLineForm`), and the head is saved before it opens. Its table draws every row (a `StackPanel` as its panel): a
+  list that saves its rows inside a tab that scrolls never comes to rest in the layout.
+- What can be done says the server: `DocumentDto.Actions` become buttons, also those the client does not know. Issuing, cancelling and converting never wait for a connection, each has a `WriteAttempt` of its own that is
+  kept until it is done.
+- Sums while typing come from `DocumentMath` (`DocumentService.TotalsOf`), after saving the server's count (`SumsOf`). `InputOf` carries `Fields` and `Extensions` back unchanged.
+- The PDF and the pages of an issued document are kept under `cache/<connection>/files/` and can be read offline; those of a draft never are. Mails are written in the browser (`SendUrlOf`).
+- Further buttons of a form go through `FormPage.SetFurtherButtons`, what is done to a record beside saving through `FormPage.RunAsync`. Ctrl+S (⌘S) saves every form.
+- Printing: `DocumentPages.PrintAsync` asks and names the printer. No test, picture or self test ever sends a job to a real one (`Printing.UseForTests`, `Printing.Probe`).
 
 A page that is opened below another one goes through `MainWindow.Show(key, page)`; the form before it stays in the history with its input. The menu, "Zurück" and Esc ask before input is lost (`IKeepsInput`).
 What ends the program asks for the input of the open page and of the whole history: `MainWindow.LetInputGoAsync()` (the X, "Beenden", ⌘Q, a restart, "Installieren"). What happens by itself never asks: it looks at

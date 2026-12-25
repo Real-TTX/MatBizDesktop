@@ -206,7 +206,7 @@ public sealed class RecordFormTests : RecordWorld
         var window = await OpenAsync();
         var form = await OpenContactAsync(window, locked, tab: 1);
         Assert.Equal(("Der Kontakt ist gesperrt, du kannst nur Notizen schreiben.", false, false), (form.Note, form.SaveButton.IsEnabled, form.Addresses.NewButton!.IsEnabled));
-        form.Tabs.SelectedIndex = 3;
+        form.Tabs.SelectedIndex = 4;
         await SettledAsync(window);
         Assert.True(form.Notes.NewButton!.IsEnabled);
         TestData.Keep(window, "contact-locked-notes");
@@ -225,7 +225,7 @@ public sealed class RecordFormTests : RecordWorld
     public async Task The_history_names_who_wrote_and_has_no_empty_column()
     {
         var window = await OpenAsync();
-        var form = await OpenContactAsync(window, Hotel, tab: 3);
+        var form = await OpenContactAsync(window, Hotel, tab: 4);
         var texts = form.Notes.GetVisualDescendants().OfType<TextBlock>().Where(text => text.IsEffectivelyVisible).Select(text => text.Text).ToList();
         Assert.Contains("Anna Beispiel", texts);
         Assert.DoesNotContain("Von", texts); // a server that does not know the author would leave it empty
@@ -385,7 +385,7 @@ public sealed class RecordFormTests : RecordWorld
     private async Task<(MainWindow Window, ContactForm Form, CalendarDatePicker Picker)> OpenDateAsync(Guid id)
     {
         var window = await OpenAsync();
-        var form = await OpenContactAsync(window, id, tab: 4);
+        var form = await OpenContactAsync(window, id, tab: 5);
         return (window, form, Assert.IsType<CalendarDatePicker>(form.CustomFields.InputOf("kunde_seit")));
     }
 

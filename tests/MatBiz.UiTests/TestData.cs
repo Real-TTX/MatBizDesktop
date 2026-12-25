@@ -4,6 +4,7 @@ using Avalonia.Headless;
 using Avalonia.Threading;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
+using MatBiz.Platform;
 
 [assembly: CollectionBehavior(DisableTestParallelization = true)]
 [assembly: AvaloniaTestApplication(typeof(MatBiz.UiTests.TestApp))]
@@ -60,11 +61,15 @@ internal sealed class TestData : IDisposable
         LauncherLink.Forget();
         AppClock.Pin(null);
         Ui.OpenExternalForTests = Opened.Add;
+        Printing.UseForTests(Printer); // no test ever reaches a printer of this computer
     }
 
     public string Folder { get; }
 
     public List<string> Opened { get; } = [];
+
+    /// <summary>The usual printer of the tests; it keeps what it was sent.</summary>
+    public MemoryPrinter Printer { get; } = new("Brother HL-L2350DW");
 
     /// <summary>Before the first test (the app reads its settings when it starts), between two and after the last one: never the data folder of the person at this computer.</summary>
     [ModuleInitializer]

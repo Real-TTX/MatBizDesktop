@@ -12,10 +12,12 @@ using Avalonia.Interactivity;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using MatBiz.Contracts.Documents;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
 using MatBiz.Dialogs;
+using MatBiz.Domain.Documents;
 using MatBiz.Pages;
 
 namespace MatBiz.UiTests;
@@ -307,7 +309,7 @@ public sealed class WindowTests : IDisposable
         await TestData.UntilAsync(() => !window.IsLoading);
         foreach (var (name, show) in (IEnumerable<(string, Action)>)
                  [
-                     .. ModulePagesOf(window).Select(page => (page.Page.Name, page.Show)),
+                     .. ModulePagesOf(window).Select((page, index) => ($"{index:00}-{page.Page.Name}", page.Show)),
                      ("today", window.ShowToday), ("search", () => SearchFor(window, "nord")), ("connections", window.ShowConnections), ("connection", () => window.ShowConnection(SampleCompany.Connection.Id)),
                      ("general", () => window.ShowSettings(SettingsPage.GeneralTab)), ("updates", () => window.ShowSettings(SettingsPage.UpdatesTab)),
                      ("advanced", () => window.ShowSettings(SettingsPage.AdvancedTab)), ("about", window.ShowAbout),
@@ -341,7 +343,14 @@ public sealed class WindowTests : IDisposable
         (typeof(DocumentListPage), () => window.Show(DocumentKinds.QuotesKey)),
         (typeof(DocumentListPage), () => window.Show(DocumentKinds.OrdersKey)),
         (typeof(DocumentListPage), () => window.Show(DocumentKinds.InvoicesKey)),
+        (typeof(DocumentForm), () => window.OpenRecord(DocumentKinds.Order, SampleCompany.IdOf(SampleCompany.OpenOrder))),
+        (typeof(DocumentForm), () => window.OpenRecord(DocumentKinds.Invoice, SampleCompany.IdOf(SampleCompany.LatestInvoice))),
+        (typeof(DocumentForm), () => DocumentPages.OpenNew((Control)window.CurrentPage!, DocumentKinds.Quote)),
+        (typeof(DocumentLineForm), () => window.Show(DocumentKinds.OrdersKey, new DocumentLineForm(DocumentOf(DocumentKinds.Order, SampleCompany.OpenOrder), null, DocumentLineKind.Item))),
+        (typeof(DocumentPartsForm), () => window.Show(DocumentKinds.OrdersKey, new DocumentPartsForm(DocumentOf(DocumentKinds.Order, SampleCompany.ConfirmedOrder), DocumentKinds.Invoice))),
     ];
+
+    private static DocumentDto DocumentOf(string type, int number) => DocumentService.Find(SampleCompany.IdOf(number), type)!;
 
     private static void SearchFor(MainWindow window, string words)
     {

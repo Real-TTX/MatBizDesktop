@@ -1,7 +1,13 @@
 using Avalonia.Controls;
+using MatBiz.Controls;
+using MatBiz.Contracts.Documents;
 using MatBiz.Contracts.Invoicing;
+using MatBiz.Contracts.Shell;
 using MatBiz.Core.Business;
 using MatBiz.Core.Models;
+using MatBiz.Dialogs;
+using MatBiz.Platform;
+using MatDesktop;
 
 namespace MatBiz.Pages;
 
@@ -14,17 +20,64 @@ internal static class DocumentPages
     {
         foreach (var list in DocumentKinds.All.GroupBy(type => type.MenuKey))
         {
-            PageRegistry.Register(list.Key, () => new DocumentListPage(list.Key));
+            var (badge, tone, name) = BadgeOf(list.Key);
+            PageRegistry.Register(list.Key, () => new DocumentListPage(list.Key), badge, tone, name);
+            foreach (var type in list)
+            {
+                PageRegistry.RegisterRecord(type.Type, list.Key, id => new DocumentForm(type.Type, id));
+            }
         }
     }
 
     /// <summary>Opens a document; <paramref name="isPreview"/>: at its preview.</summary>
-    public static void Open(Control from, InvoiceListItem row, bool isPreview = false) => Ui.MainOf(from)?.OpenRecord(row.TypeId, row.Id);
+    public static void Open(Control from, InvoiceListItem row, bool isPreview = false) => OpenForm(from, row.TypeId, new DocumentForm(row.TypeId, row.Id, isPreview: isPreview));
 
     /// <summary>Begins a document.</summary>
-    public static void OpenNew(Control from, string type, Guid? contact = null)
+    public static void OpenNew(Control from, string type, Guid? contact = null) => OpenForm(from, type, new DocumentForm(type, null, contact));
+
+    /// <summary>Begins one with the words and the lines of another.</summary>
+    public static void OpenCopy(Control from, DocumentDto document) => OpenForm(from, document.TypeId, new DocumentForm(document.TypeId, null, copyOf: document.Id));
+
+    /// <summary>Shows a form at the entry of the menu its document belongs to. The list it came from chooses the document when the person comes back.</summary>
+    public static void OpenForm(Control from, string type, DocumentForm form)
     {
+        form.Saved = from is DocumentListPage list ? list.Choose : null;
+        Ui.MainOf(from)?.Show(DocumentKinds.Of(type).MenuKey, form);
     }
+
+    /// <summary>Goes from a page that made a document to that document: the page itself is no place to come back to.</summary>
+    public static void Replace(Control from, DocumentDto made)
+    {
+        if (Ui.MainOf(from) is { } window)
+        {
+            window.GoBack();
+            window.Show(DocumentKinds.Of(made.TypeId).MenuKey, new DocumentForm(made.TypeId, made.Id));
+        }
+    }
+
+    /// <summary>Asks, names the printer, and prints. What went wrong or that it is done says the page.</summary>
+    public static async Task PrintAsync(MatPage page, Button button, Guid id)
+    {
+        if (Printing.DefaultPrinter is not { } printer)
+        {
+            page.Message.Show(Printing.NoPrinter, MatInfoSeverity.Error);
+            return;
+        }
+
+        var title = DocumentService.RowOf(id) is { } row ? DocumentService.TitleOf(row) : T("Beleg", "Document");
+        if (await ConfirmDialog.AskAsync(Ui.WindowOf(page), F("„{0}“ drucken?", "Print “{0}”?", title), F("Der Beleg geht an „{0}“.", "The document goes to “{0}”.", printer), T("Drucken", "Print"), icon: "print"))
+        {
+            await PageActions.RunAsync(page, () => Printing.PrintDocumentAsync(id), F("An „{0}“ gesendet.", "Sent to “{0}”.", printer), button: button);
+        }
+    }
+
+    /// <summary>The count at an entry of the menu, from the cache: quotes nobody answered and invoices that are overdue. The other lists keep the one of the server.</summary>
+    private static (Func<int?>? Count, MenuBadgeTone Tone, Func<int, string>? Name) BadgeOf(string key) => key switch
+    {
+        DocumentKinds.QuotesKey => (() => DocumentService.CountAt(key), MenuBadgeTone.Plain, count => F("{0} offen", "{0} open", count)),
+        DocumentKinds.InvoicesKey => (() => DocumentService.CountAt(key), MenuBadgeTone.Error, count => F("{0} überfällig", "{0} overdue", count)),
+        _ => (null, MenuBadgeTone.Plain, null),
+    };
 
     /// <summary>Hands the PDF of a document to the program of the system that shows such files.</summary>
     public static async Task OpenPdfAsync(Guid id) =>

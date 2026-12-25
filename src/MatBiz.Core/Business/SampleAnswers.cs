@@ -66,6 +66,8 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
             ("GET", ["payment-terms"]) => Text(SampleCompany.PaymentTerms(), DocumentJson.Default.ListPaymentTermDto),
             ("GET", ["sales" or "invoicing", _, var id]) => Document(id) is { } known ? Text(known.Document, DocumentJson.Default.DocumentDto) : null,
             ("GET", ["sales" or "invoicing", _, var id, "chain"]) => Document(id) is { } known ? Text(SampleCompany.ChainOf(known.Document.Id, SampleCompany.Documents()), DocumentJson.Default.DocumentChainDto) : null,
+            ("GET", ["sales" or "invoicing", _, var id, "open-quantities"]) => Document(id) is { } known
+                ? Text([.. known.Document.Lines.Where(line => line.Kind == Domain.Documents.DocumentLineKind.Item).Select(line => new DocumentOpenQuantity(line.Id, line.Name, line.Quantity, 0, 0, line.Quantity))], DocumentJson.Default.ListDocumentOpenQuantity) : null,
             ("GET", ["invoicing", _, var id, "balance"]) => Document(id) is { } known ? Text(SampleCompany.BalanceOf(known.Document, known.Paid), DocumentJson.Default.InvoiceBalanceDto) : null,
             _ => null,
         };

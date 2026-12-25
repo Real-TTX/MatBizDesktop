@@ -73,6 +73,22 @@ internal static class SelfTest
             return Task.FromResult($"{json.Length} characters");
         });
 
+        await Check("documents (DTO, JSON, sums)", () =>
+        {
+            foreach (var (document, _, _) in SampleCompany.Documents())
+            {
+                var json = JsonSerializer.Serialize(document, DocumentJson.Default.DocumentDto);
+                var back = JsonSerializer.Deserialize(json, DocumentJson.Default.DocumentDto)!;
+                Ensure(JsonSerializer.Serialize(back, DocumentJson.Default.DocumentDto) == json, $"{document.Number} did not come back as it was sent");
+                var input = JsonSerializer.Deserialize(JsonSerializer.Serialize(DocumentService.InputOf(back), DocumentJson.Default.DocumentInput), DocumentJson.Default.DocumentInput)!;
+                Ensure(DocumentService.TotalsOf(input, back.TypeId).Totals.Payable == document.Totals.Payable, $"{document.Number} has other sums here");
+            }
+
+            return Task.FromResult($"{SampleCompany.Documents().Count} documents");
+        });
+
+        await Check("printing (no job is sent)", () => Task.FromResult(Platform.Printing.Probe(SamplePaper.Draw(SampleCompany.Documents()[0].Document, 72))));
+
         await Check("menu, home, search (JSON)", () =>
         {
             Same(SampleCompany.Menu(), ShellJson.Default.MenuDto);
@@ -228,6 +244,12 @@ internal static class SelfTest
             (window.CurrentPage as Pages.ItemForm)?.Tabs.SelectedIndex = 1; // the prices are asked for when they are seen
             await Settle(20);
             Ensure(window.CurrentPage is Pages.ItemForm { Prices.Items.Count: 3 }, "the item does not have its prices");
+            window.Show(DocumentKinds.InvoicesKey);
+            await Settle(20);
+            Ensure(window.CurrentPage is Pages.DocumentListPage { List.Matching.Count: > 5 }, "the invoices are not in their list");
+            window.OpenRecord(DocumentKinds.Order, SampleCompany.IdOf(SampleCompany.OpenOrder));
+            await Settle(20);
+            Ensure(window.CurrentPage is Pages.DocumentForm { Lines.Table.ItemCount: 4 }, "the order does not have its lines");
             Session.CloseSample();
             if (OperatingSystem.IsWindows())
             {

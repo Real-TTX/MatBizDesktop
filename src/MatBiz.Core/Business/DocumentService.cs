@@ -310,6 +310,40 @@ public static class DocumentService
             [.. document.Notes.Select(note => note.Text)]);
     }
 
+    /// <summary>The day the goods are to be delivered, where the type has one; it stands among the fields of the type.</summary>
+    public static DateOnly? DeliveryDateOf(string type, IReadOnlyDictionary<string, JsonElement>? fields) =>
+        DocumentKinds.Of(type).DeliveryDateField is { } key && fields?.GetValueOrDefault(key) is { ValueKind: JsonValueKind.String } value
+        && DateOnly.TryParseExact(value.GetString(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day) ? day : null;
+
+    /// <summary>The input with another day of delivery; the other fields of the type stay as they are.</summary>
+    public static DocumentInput WithDeliveryDate(string type, DocumentInput input, DateOnly? day)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        if (DocumentKinds.Of(type).DeliveryDateField is not { } key || DeliveryDateOf(type, input.Fields) == day)
+        {
+            return input;
+        }
+
+        var fields = (input.Fields ?? new Dictionary<string, JsonElement>()).ToDictionary(field => field.Key, field => field.Value);
+        if (day is { } chosen)
+        {
+            fields[key] = JsonElement.Parse($"\"{chosen:yyyy-MM-dd}\"");
+        }
+        else
+        {
+            fields.Remove(key);
+        }
+
+        return input with { Fields = fields };
+    }
+
+    /// <summary>What a customer still has to pay, over all invoices; null: there is nothing, or the company does not keep payments.</summary>
+    public static (decimal Amount, int Count, string Currency)? OpenOf(Guid contact)
+    {
+        var open = Session.HasModule("payments") ? Cache.All<InvoiceListItem>(DocumentKinds.Invoice).Where(row => row.ContactId == contact && IsOpen(row)).ToList() : [];
+        return open.Count > 0 && open.All(row => row.Currency == open[0].Currency) ? (open.Sum(row => row.Open), open.Count, open[0].Currency) : null;
+    }
+
     /// <summary>What a line comes to, in the price mode of its document.</summary>
     public static decimal AmountOf(DocumentLineInput line)
     {

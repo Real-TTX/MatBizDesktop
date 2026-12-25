@@ -32,11 +32,17 @@ internal abstract class RecordForm<T> : FormPage
 
     protected override bool IsThere => Record is not null;
 
+    /// <summary>The id of the record; null: a new one that nobody saved yet.</summary>
+    protected Guid? RecordId => _id;
+
     /// <summary>The record is a new one that nobody saved yet.</summary>
     protected bool IsNew => _id is null;
 
     /// <summary>What the form says when the record is not in the cache ("Dieser Kontakt ist nicht hier").</summary>
     protected abstract string MissingText { get; }
+
+    /// <summary>The sentence below it.</summary>
+    protected virtual string MissingReason => CoreLanguage.T("Gelöscht, oder noch nicht auf diesem Computer.", "Deleted, or not on this computer yet.");
 
     protected abstract (Guid Id, long Revision) StateOf(T record);
 
@@ -107,6 +113,9 @@ internal abstract class RecordForm<T> : FormPage
         }
     }
 
+    /// <summary>Shows the record of the cache once more, or an empty form anew: what the form said while it waited for the server is another thing now.</summary>
+    protected void ShowAgain() => Take(_id is { } id ? Find(id) : null);
+
     protected override void OnLookupsChanged() => Take(_id is { } id ? Find(id) ?? Record : null);
 
     protected sealed override async Task<bool> DeleteAsync()
@@ -149,17 +158,19 @@ internal abstract class RecordForm<T> : FormPage
     {
         Record = record;
         var isMissing = record is null && _id is not null;
-        if (isMissing && _missing is null)
+        if (_missing is not null)
         {
-            _missing = new MatEmptyState("search", MissingText, CoreLanguage.T("Gelöscht, oder noch nicht auf diesem Computer.", "Deleted, or not on this computer yet."));
+            _body.Children.Remove(_missing);
+            _missing = null;
+        }
+
+        if (isMissing)
+        {
+            _missing = new MatEmptyState("search", MissingText, MissingReason);
             _body.Children.Add(_missing);
         }
 
         _body.Children[0].IsVisible = SaveButton.IsVisible = !isMissing;
-        if (_missing is not null)
-        {
-            _missing.IsVisible = isMissing;
-        }
 
         Fill(record);
         MarkClean();

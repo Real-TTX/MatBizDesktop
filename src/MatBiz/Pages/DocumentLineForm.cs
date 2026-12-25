@@ -1,0 +1,384 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using MatBiz.Contracts.Documents;
+using MatBiz.Contracts.Items;
+using MatBiz.Controls;
+using MatBiz.Core.Business;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
+using MatBiz.Dialogs;
+using MatBiz.Domain;
+using MatBiz.Domain.Documents;
+using MatDesktop;
+
+namespace MatBiz.Pages;
+
+/// <summary>
+/// A line of a document on its own page: an item from the list or words of one's own, how many, at what price. "Speichern und nächste" goes on with the line after it, or with a new one, so a whole order
+/// is typed without the mouse. The document is saved as a whole each time; what the page does not show of the line goes back as it came.
+/// </summary>
+internal sealed class DocumentLineForm : FormPage
+{
+    private readonly DocumentTypeInfo _type;
+    private readonly RecordPicker? _item;
+    private readonly TextBox _name;
+    private readonly TextBox _description;
+    private readonly TextBox _quantity;
+    private readonly ComboBox _unit;
+    private readonly TextBox _price;
+    private readonly TextBox _discount;
+    private readonly ComboBox _taxCase;
+    private readonly ComboBox _rateClass;
+    private readonly TextBlock _amount = new() { FontSize = MatTokens.Type.FsLg, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _priceNote = new TextBlock { VerticalAlignment = VerticalAlignment.Center }.Themed("MatText.Muted");
+    private DocumentDto _document;
+    private DocumentLineInput _line = new();
+    private DocumentLineKind _kind;
+    private IReadOnlyList<ItemPriceDto> _tiers = [];
+    private Task _taking = Task.CompletedTask;
+    private decimal? _listPrice; // what the item costs by its prices: while the field shows that, it follows the quantity
+    private bool _isFilling;
+    private bool _goesOn;
+
+    /// <param name="document">The document as it was saved last.</param>
+    /// <param name="line">The line; null: a new one at the end.</param>
+    /// <param name="kind">What a new one is.</param>
+    public DocumentLineForm(DocumentDto document, Guid? line, DocumentLineKind kind)
+        : base(DocumentKinds.Of(document.TypeId).WriteRight, DocumentKinds.Of(document.TypeId).WriteRight)
+    {
+        (_document, _type) = (document, DocumentKinds.Of(document.TypeId));
+        _kind = document.Lines.FirstOrDefault(known => known.Id == line)?.Kind ?? kind;
+        _name = new TextBox();
+        _description = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 84, MaxHeight = 220 };
+        (_quantity, _price, _discount) = (new TextBox(), new TextBox(), new TextBox());
+        (_unit, _taxCase, _rateClass) = (ChoiceBox.New(), ChoiceBox.New(), ChoiceBox.New());
+        if (_kind == DocumentLineKind.Text)
+        {
+            Input(_name);
+            Input(_description);
+            Show(Rows(Fields.Add("name", "Text *", _name), Fields.Add("description", T("Weiterer Text", "Further text"), _description)));
+        }
+        else
+        {
+            _item = Input(new RecordPicker(FindItems, T("Name, Nummer oder ein eigener Text", "Name, number, or words of your own")));
+            foreach (var input in new Control[] { _name, _description, _quantity, _unit, _price, _discount, _taxCase, _rateClass })
+            {
+                Input(input);
+            }
+
+            var sum = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(0, 14, 0, 0), Children = { Ui.Text(T("Gesamt", "Total"), "MatText.Muted"), _amount, _priceNote } };
+            ((TextBlock)sum.Children[0]).VerticalAlignment = VerticalAlignment.Center;
+            Show(Rows(
+                Fields.Add("itemId", T("Artikel", "Item"), _item),
+                Fields.Add("name", T("Bezeichnung *", "Name *"), _name),
+                MatFormFields.Pair(Fields.Add("quantity", T("Menge", "Quantity"), _quantity), Fields.Add("unit", T("Einheit", "Unit"), _unit)),
+                MatFormFields.Pair(Fields.Add("unitPrice", document.PriceMode == PriceMode.Gross ? T("Einzelpreis (brutto)", "Unit price (gross)") : T("Einzelpreis (netto)", "Unit price (net)"), _price), Fields.Add("discountPercent", T("Rabatt in %", "Discount in %"), _discount)),
+                MatFormFields.Pair(Fields.Add("rateClass", T("Umsatzsteuer", "VAT"), _rateClass), Fields.Add("taxCase", T("Steuerfall", "Tax case"), _taxCase)),
+                Fields.Add("description", T("Beschreibung", "Description"), _description),
+                sum));
+            _item.ChosenChanged += (_, _) => _taking = TakeItemAsync();
+            _item.LostFocus += (_, _) => TakeWords();
+            _quantity.TextChanged += (_, _) => FollowQuantity();
+            _price.TextChanged += (_, _) => Calculate();
+            _discount.TextChanged += (_, _) => Calculate();
+        }
+
+        NextButton = Ui.Button("arrow-right", T("Speichern und nächste", "Save and next"));
+        ToolTip.SetTip(NextButton, $"{Ui.CommandKey.Name}+{T("Eingabe", "Enter")}");
+        NextButton.Click += async (_, _) => await SaveAndGoOnAsync();
+        SetFurtherButtons([NextButton], [], []);
+        AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key == Key.Enter && e.KeyModifiers == Ui.CommandKey.Modifier)
+            {
+                e.Handled = true;
+                _ = SaveAndGoOnAsync();
+            }
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        Fill(line);
+        Refresh();
+    }
+
+    /// <summary>A line was saved: the document chooses it when the person comes back.</summary>
+    public Action<Guid>? Saved { get; init; }
+
+    internal override bool IsLoading => base.IsLoading || !_taking.IsCompleted;
+
+    internal Button NextButton { get; }
+
+    internal RecordPicker? ItemPicker => _item;
+
+    internal TextBox NameBox => _name;
+
+    internal TextBox DescriptionBox => _description;
+
+    internal TextBox QuantityBox => _quantity;
+
+    internal TextBox PriceBox => _price;
+
+    internal TextBox DiscountBox => _discount;
+
+    internal ComboBox UnitChoice => _unit;
+
+    internal string AmountText => _amount.Text ?? "";
+
+    protected override bool IsThere => _document.Lines.Any(line => line.Id == _line.Id);
+
+    protected override string? ReasonNotToSave => _document.Phase == DocumentPhase.Draft ? null : T("Der Beleg ist festgeschrieben.", "The document is final.");
+
+    /// <summary>The line takes a part of another document back: what it stands for is that of the original, only how many can be another number.</summary>
+    private bool IsCounter => _document.Kind != DocumentKind.Regular && _line.SourceLineId is not null;
+
+    protected override async Task SaveAsync()
+    {
+        TakeWords();
+        await _taking; // the prices of the item are on their way
+        var line = Read();
+        FieldProblem.Demand(DocumentService.ProblemsOf(line));
+        var input = DocumentService.InputOf(_document);
+        var isKnown = input.Lines.Any(known => known.Id == line.Id);
+        _document = await DocumentService.SaveDraftAsync(_type.Type, _document.Id,
+            input with { Lines = isKnown ? [.. input.Lines.Select(known => known.Id == line.Id ? line : known)] : [.. input.Lines, line] }, _document.Revision, Attempt);
+        _line = line;
+    }
+
+    protected override void OnSaved(bool isUntouched)
+    {
+        Saved?.Invoke(_line.Id!.Value);
+        if (!_goesOn)
+        {
+            Ui.MainOf(this)?.GoBack();
+            return;
+        }
+
+        if (!isUntouched)
+        {
+            return; // somebody typed on: it is still this line
+        }
+
+        var place = _document.Lines.ToList().FindIndex(line => line.Id == _line.Id);
+        var next = _document.Lines.ElementAtOrDefault(place + 1);
+        Page.Message.Show(F("Position {0} ist gespeichert.", "Line {0} is saved.", place + 1), MatInfoSeverity.Success);
+        if (next is not null && next.Kind != _kind)
+        {
+            Ui.MainOf(this)?.GoBack(); // a text has other fields: the list shows where one is
+            return;
+        }
+
+        Fill(next?.Id);
+        Refresh();
+        Ui.Post(() => TakeFocus(NavigationMethod.Tab));
+    }
+
+    /// <summary>The document is another one by now: the line as it is there, or back to the list when it is gone.</summary>
+    protected override async Task ReloadAsync(ConflictException conflict)
+    {
+        if ((conflict.Current as DocumentDto ?? DocumentService.Find(_document.Id, _type.Type)) is not { } now)
+        {
+            await base.ReloadAsync(conflict);
+            return;
+        }
+
+        var isKnown = IsThere;
+        _document = now;
+        Attempt.StartAnew();
+        if (isKnown && !IsThere)
+        {
+            await base.ReloadAsync(conflict);
+            return;
+        }
+
+        Fields.Clear();
+        Fill(isKnown ? _line.Id : null);
+        Refresh();
+    }
+
+    protected override async Task<bool> DeleteAsync()
+    {
+        if (!await ConfirmDialog.AskAsync(Ui.WindowOf(this), T("Position löschen?", "Delete the line?"), F("„{0}“ verschwindet aus dem Beleg.", "“{0}” goes from the document.", _line.Name ?? ""), T("Löschen", "Delete"), isDestructive: true))
+        {
+            return false;
+        }
+
+        var input = DocumentService.InputOf(_document);
+        return await PageActions.RunAsync(Page, () => DocumentService.SaveDraftAsync(_type.Type, _document.Id, input with { Lines = [.. input.Lines.Where(line => line.Id != _line.Id)] }, _document.Revision, new WriteAttempt()),
+            button: DeleteButton, conflict: Conflict, reload: ReloadAsync);
+    }
+
+    protected override void Refresh()
+    {
+        base.Refresh();
+        if (NextButton is not null) // the frame asks once before the page is made
+        {
+            NextButton.IsEnabled = SaveButton.IsEnabled;
+            SaveButton.IsVisible = NextButton.IsVisible = ReasonNotToSave is null;
+            DeleteButton.IsVisible = DeleteButton.IsVisible && ReasonNotToSave is null;
+        }
+    }
+
+    private static IEnumerable<PickEntry> FindItems(string search) => ItemService.List().Where(item => item.Status != ItemStatus.Inactive && ItemService.Matches(item, search))
+        .Select(item => new PickEntry(item.Id, item.Name, string.Join(" · ", new[] { item.Number, item.SalesPrice is { } price ? BizCells.MoneyText(price) : null }.Where(word => !string.IsNullOrWhiteSpace(word)))));
+
+    /// <summary>The word a document has for the unit of an item: the server stores the words, not the key.</summary>
+    private static string? UnitOf(ItemDto item) => Lookups.LabelOf(Lookups.UnitList, item.Unit) is { } label && label != item.Unit ? label : item.UnitLabel;
+
+    private async Task SaveAndGoOnAsync()
+    {
+        if (!SaveButton.IsEnabled || IsBusy)
+        {
+            return;
+        }
+
+        TakeWords(); // before the save looks at what is typed: afterwards it would count as typed meanwhile
+        await _taking;
+        _goesOn = true;
+        try
+        {
+            await SaveNowAsync();
+        }
+        finally
+        {
+            _goesOn = false;
+        }
+    }
+
+    private void Fill(Guid? id)
+    {
+        _isFilling = true;
+        var known = _document.Lines.FirstOrDefault(line => line.Id == id);
+        _line = known is not null ? DocumentService.LineInputOf(known) : new DocumentLineInput { Id = Guid.CreateVersion7(), Kind = _kind, Quantity = 1 };
+        var place = known is null ? _document.Lines.Count + 1 : _document.Lines.ToList().IndexOf(known) + 1;
+        Page.Title = known is null ? _kind == DocumentLineKind.Text ? T("Neuer Text", "New text") : T("Neue Position", "New line") : F("Position {0}", "Line {0}", place);
+        Page.Subtitle = string.Join(" · ", new[] { $"{DocumentService.NameOf(_document.TypeId, _document.Kind)} {_document.Number ?? T("(Entwurf)", "(draft)")}", _document.Contact?.Name }.Where(word => !string.IsNullOrWhiteSpace(word)));
+        _tiers = [];
+        _name.Text = _line.Name;
+        _description.Text = _line.Description;
+        if (_item is not null)
+        {
+            var item = _line.ItemId is { } chosen ? ItemService.Find(chosen) : null;
+            _item.Set(_line.ItemId, item?.Name ?? (_line.ItemId is null ? null : _line.ItemNumber ?? _line.Name));
+            _quantity.Text = Formats.Number(_line.Quantity);
+            ChoiceBox.Set(_unit, Lookups.Units().Select(unit => new ChoiceEntry(unit.Label, unit.Label)), _line.Unit, "–");
+            _price.Text = known is null ? "" : Formats.Number(_line.UnitPrice, 2);
+            _discount.Text = _line.DiscountPercent == 0 ? "" : Formats.Number(_line.DiscountPercent);
+            ChoiceBox.Set(_taxCase, DocumentService.TaxCases(_line.TaxCase, isLine: true).Select(taxCase => new ChoiceEntry(taxCase.Key, taxCase.Name)), _line.TaxCase, T("Wie der Beleg", "As the document"));
+            ChoiceBox.Set(_rateClass, ItemService.RateClasses(_line.RateClass).Select(rate => new ChoiceEntry(rate.Key, rate.Name)), _line.RateClass ?? Domain.Tax.TaxRateClasses.Standard);
+            _listPrice = null;
+            if (item is not null && known is not null)
+            {
+                _taking = KnowPricesAsync(item);
+            }
+        }
+
+        SetReadOnly(ReasonNotToSave is not null);
+        if (ReasonNotToSave is null && IsCounter)
+        {
+            SetReadOnly(true, _quantity, _description, _name);
+        }
+
+        _isFilling = false;
+        MarkClean();
+        Calculate();
+    }
+
+    /// <summary>What was typed instead of an item is the name of the line.</summary>
+    private void TakeWords()
+    {
+        if (_item is { ChosenId: null } && !string.IsNullOrWhiteSpace(_item.Text) && string.IsNullOrWhiteSpace(_name.Text))
+        {
+            _name.Text = _item.Text.Trim();
+            _item.Set(null, null);
+        }
+    }
+
+    /// <summary>Another item brings its words, its unit, its rate and its price; how many and the discount stay the person's.</summary>
+    private async Task TakeItemAsync()
+    {
+        if (_item?.ChosenId is not { } id || ItemService.Find(id) is not { } item)
+        {
+            _listPrice = null;
+            Calculate();
+            return;
+        }
+
+        (_name.Text, _description.Text) = (item.Name, item.ShortDescription);
+        ChoiceBox.Set(_unit, Lookups.Units().Select(unit => new ChoiceEntry(unit.Label, unit.Label)), UnitOf(item), "–");
+        ChoiceBox.Set(_rateClass, ItemService.RateClasses(item.RateClass).Select(rate => new ChoiceEntry(rate.Key, rate.Name)), item.RateClass);
+        _tiers = [];
+        ShowListPrice(item);
+        await KnowPricesAsync(item);
+        if (_item.ChosenId == id && (_listPrice is null || Formats.ReadNumber(_price.Text) == _listPrice))
+        {
+            ShowListPrice(item);
+        }
+    }
+
+    private void ShowListPrice(ItemDto item)
+    {
+        _listPrice = PriceOf(item);
+        _price.Text = _listPrice is { } price ? Formats.Number(price, 2) : "";
+        Calculate();
+    }
+
+    /// <summary>The prices for quantities and groups come from the server; without them the base price counts. A price that is the one of the list goes on following it.</summary>
+    private async Task KnowPricesAsync(ItemDto item)
+    {
+        var before = _listPrice;
+        var answer = await ItemService.PricesAsync(item.Id);
+        if (_item?.ChosenId != item.Id)
+        {
+            return; // another one was picked meanwhile
+        }
+
+        _tiers = answer.Value ?? [];
+        if (before is null && PriceOf(item) is { } price && price == Formats.ReadNumber(_price.Text))
+        {
+            _listPrice = price;
+        }
+
+        Calculate();
+    }
+
+    private decimal? PriceOf(ItemDto item) => DocumentService.PriceFor(DocumentService.InputOf(_document), item, _tiers, Formats.ReadNumber(_quantity.Text) is { } quantity && quantity != 0 ? Math.Abs(quantity) : 1);
+
+    private void FollowQuantity()
+    {
+        if (!_isFilling && _listPrice is { } before && Formats.ReadNumber(_price.Text) == before && _item?.ChosenId is { } id && ItemService.Find(id) is { } item && !IsCounter)
+        {
+            ShowListPrice(item);
+        }
+
+        Calculate();
+    }
+
+    private DocumentLineInput Read()
+    {
+        if (_item is null)
+        {
+            return _line with { Name = TextIn(_name), Description = TextIn(_description) };
+        }
+
+        var item = _item.ChosenId is { } id ? ItemService.Find(id) : null;
+        return _line with
+        {
+            ItemId = _item.ChosenId, ItemNumber = _item.ChosenId == _line.ItemId ? _line.ItemNumber : item?.Number,
+            Name = TextIn(_name), Description = TextIn(_description), Quantity = NumberIn(_quantity, "quantity") ?? 0, Unit = ChoiceBox.KeyOf(_unit),
+            UnitPrice = NumberIn(_price, "unitPrice") ?? 0, DiscountPercent = NumberIn(_discount, "discountPercent") ?? 0, TaxCase = ChoiceBox.KeyOf(_taxCase), RateClass = ChoiceBox.KeyOf(_rateClass),
+        };
+    }
+
+    private void Calculate()
+    {
+        if (_isFilling || _item is null)
+        {
+            return;
+        }
+
+        var line = new DocumentLineInput { Quantity = Formats.ReadNumber(_quantity.Text) ?? 0, UnitPrice = Formats.ReadNumber(_price.Text) ?? 0, DiscountPercent = Formats.ReadNumber(_discount.Text) ?? 0 };
+        _amount.Text = Formats.Money(DocumentService.AmountOf(line), _document.Currency);
+        _priceNote.Text = _item.ChosenId is not null && _listPrice is { } price && Formats.ReadNumber(_price.Text) is { } typed && typed != price ? F("eigener Preis, laut Liste {0}", "own price, {0} by the list", Formats.Money(price, _document.Currency)) : "";
+    }
+}

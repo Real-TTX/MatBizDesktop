@@ -36,6 +36,8 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     private readonly string _company = Session.Company?.Name ?? "";
     private readonly List<(Control Control, Func<string?> Shown)> _inputs = [];
     private readonly OfflineNote _note;
+    private readonly MatActionBar _footer;
+    private List<Button> _further = [];
     private string _clean = "";
     private bool _isBusy;
     private bool _isQueued;
@@ -46,7 +48,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     {
         (_writeRight, _deleteRight) = (writeRight, deleteRight);
         _note = new OfflineNote(writeRight, () => IsForeign ? ForeignText : ReasonNotToSave);
-        SaveButton.Click += async (_, _) => await RunSaveAsync();
+        SaveButton.Click += async (_, _) => await SaveNowAsync();
         BackButton.Click += (_, _) => Ui.MainOf(this)?.GoBack();
         DeleteButton.Click += async (_, _) => await RunDeleteAsync();
         BrowserButton.Click += (_, _) =>
@@ -56,7 +58,16 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
                 Ui.OpenExternal(address);
             }
         };
-        Page.SetFooter(MatPage.FormActions(SaveButton, BackButton, deleteRight is null ? null : DeleteButton, BrowserButton));
+        _footer = MatPage.FormActions(SaveButton, BackButton, deleteRight is null ? null : DeleteButton, BrowserButton);
+        Page.SetFooter(_footer);
+        KeyDown += (_, e) =>
+        {
+            if (!e.Handled && e.Key == Key.S && e.KeyModifiers == Ui.CommandKey.Modifier && SaveButton is { IsEffectivelyEnabled: true, IsVisible: true })
+            {
+                e.Handled = true;
+                _ = SaveNowAsync();
+            }
+        };
         Ui.WhileShown(this, Subscribe, Unsubscribe, Refresh);
     }
 
@@ -109,7 +120,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     protected static string CompanyDefault => T("Vorgabe der Firma", "Company default");
 
     /// <summary>The keyboard goes on at the first input.</summary>
-    public void TakeFocus(NavigationMethod method) =>
+    public virtual void TakeFocus(NavigationMethod method) =>
         _inputs.Select(input => input.Control).FirstOrDefault(control => control is { Focusable: true, IsEffectivelyVisible: true, IsEffectivelyEnabled: true })?.Focus(method);
 
     /// <summary>Asks whether what was typed may go.</summary>
@@ -179,8 +190,16 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
             Avalonia.Controls.Primitives.ToggleButton toggle => () => toggle.IsChecked == true ? "1" : "0",
             CalendarDatePicker date => () => DateInput.ShownIn(date),
             CustomFieldsPanel fields => () => fields.Signature,
+            RecordPicker picker => () => $"{picker.ChosenId}\u001e{picker.Text}",
             _ => throw new ArgumentException($"A {control.GetType().Name} is no input this form can compare.", nameof(control)),
         };
+        return Input(control, shown);
+    }
+
+    /// <summary>The same for something that is no field: what a person changed in it is told by <paramref name="shown"/> (the order of the lines of a document).</summary>
+    protected T Input<T>(T control, Func<string?> shown)
+        where T : Control
+    {
         _inputs.Add((control, shown));
         return control;
     }
@@ -211,11 +230,12 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
 
     private string Signature() => string.Join('\u001f', _inputs.Select(input => input.Shown() ?? ""));
 
-    private async Task RunSaveAsync()
+    /// <summary>Saves as "Speichern" does; true when the server has it. A form does this too before it leaves for a page that needs what was typed (a line of a document).</summary>
+    protected async Task<bool> SaveNowAsync()
     {
         if (_isBusy)
         {
-            return;
+            return false;
         }
 
         _isBusy = true;
@@ -239,6 +259,83 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
 
         FollowRecords(); // what came while it was on its way
         Refresh();
+        return isSaved;
+    }
+
+    /// <summary>
+    /// Does something else than saving with the record, as "Speichern" does it: one at a time, an error at its place, a conflict in the bar. False: it was not done. It sends nothing that is typed, so
+    /// a form with input saves that first (<see cref="SaveNowAsync"/>).
+    /// </summary>
+    protected async Task<bool> RunAsync(Button button, Func<Task> work, string? success = null)
+    {
+        if (_isBusy)
+        {
+            return false;
+        }
+
+        _isBusy = true;
+        Refresh();
+        bool isDone;
+        try
+        {
+            isDone = await PageActions.RunAsync(Page, work, success, button: button, conflict: Conflict, reload: ReloadAsync);
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+
+        FollowRecords();
+        Refresh();
+        return isDone;
+    }
+
+    /// <summary>
+    /// Further buttons of the form: the <paramref name="actions"/> stand between "Speichern" and "Zurück", the <paramref name="late"/> ones after them, and what takes something back
+    /// (<paramref name="dangerous"/>) stands away from all of them beside "Löschen". Called again they take the place of the ones before.
+    /// </summary>
+    protected void SetFurtherButtons(IReadOnlyList<Button> actions, IReadOnlyList<Button> late, IReadOnlyList<Button> dangerous)
+    {
+        List<Button> all = [.. actions, .. late, .. dangerous];
+        if (all.SequenceEqual(_further))
+        {
+            return;
+        }
+
+        _footer.Children.RemoveAll(_further);
+        _further = all;
+        _footer.Children.InsertRange(_footer.Children.IndexOf(BackButton), actions);
+        _footer.Children.InsertRange(_footer.Children.IndexOf(BrowserButton), late);
+        foreach (var button in dangerous)
+        {
+            MatActionBar.SetSeparated(button, button == dangerous[0]);
+        }
+
+        _footer.Children.InsertRange(_footer.Children.IndexOf(BrowserButton) + 1, dangerous);
+    }
+
+    /// <summary>Something is being saved or done.</summary>
+    protected bool IsBusy => _isBusy;
+
+    /// <summary>The inputs can be typed in, or only be read (a document that is final): a text can still be copied then.</summary>
+    protected void SetReadOnly(bool isReadOnly, params ReadOnlySpan<Control> except)
+    {
+        foreach (var (control, _) in _inputs)
+        {
+            if (except.Contains(control))
+            {
+                continue;
+            }
+
+            if (control is TextBox box)
+            {
+                box.IsReadOnly = isReadOnly;
+            }
+            else
+            {
+                control.IsEnabled = !isReadOnly;
+            }
+        }
     }
 
     private async Task RunDeleteAsync()
