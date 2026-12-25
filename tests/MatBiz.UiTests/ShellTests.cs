@@ -236,12 +236,12 @@ public sealed class ShellTests : IDisposable
         // under 900 px the menu is 210 wide, and also the longest name and a long count fit
         window.Width = 880;
         await TestData.SettleAsync();
-        Assert.Equal((210, 11), (window.Menu.Bounds.Width, Signs(window).Count));
+        Assert.Equal((210, 12), (window.Menu.Bounds.Width, Signs(window).Count));
         foreach (var count in new[] { 120, 88 })
         {
             window.Menu.SetBadge("channels.Menu.Channels", count, MatTone.Danger, $"{count} Fehler");
             await TestData.SettleAsync();
-            Assert.Equal(10, Signs(window).Count); // the sign gives way, not the name
+            Assert.Equal(11, Signs(window).Count); // the sign gives way, not the name
             foreach (var item in window.Menu.Entries)
             {
                 var label = Part<TextBlock>(item, "Label");
@@ -257,7 +257,7 @@ public sealed class ShellTests : IDisposable
         // the rail: icons with a tooltip that names the entry and its count, lines in place of the titles, dots in place of the counts, no signs
         window.Width = 1320;
         await TestData.SettleAsync();
-        Assert.Equal(11, Signs(window).Count);
+        Assert.Equal(12, Signs(window).Count);
         window.ToggleSidebar();
         await TestData.SettleAsync();
         Assert.Equal(68, window.Menu.Bounds.Width);
@@ -283,7 +283,7 @@ public sealed class ShellTests : IDisposable
 
         window.ToggleSidebar();
         await TestData.SettleAsync();
-        Assert.Equal(11, Signs(window).Count);
+        Assert.Equal(12, Signs(window).Count);
         Assert.Equal("Öffnet sich im Browser", ToolTip.GetTip(window.Menu.Find(Stock)!));
         WindowTests.Close(window);
     }
