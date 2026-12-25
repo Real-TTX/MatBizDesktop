@@ -111,7 +111,7 @@ docs/images/          the snapshots
 4. **The form**, a `RecordForm<T>`: every input through `Input(…)` (that is how unsaved input is noticed), every field through `Fields.Add(name, …, tab)` with the name the server uses in `field`, then
    `Load(id, content)` as the last line of the constructor. `Fill` shows a record, `SendAsync` reads the inputs `with` what the record had before. Conflict, "Änderungen verwerfen?", another company, a lost
    connection and the message after saving are done. A record's parts are `PartList<T>`; a new one or a change of a part is a `FormPage` of its own, never an edit inside a row. Its buttons that need the list (a change replaces the whole part)
-   are off until the server answered once. A date goes through `DateInput`: it remembers what the picker could not read, and the form says so instead of dropping it.
+   are off until the server answered once. A date goes through `DateInput`: it sees what is typed before the picker does and remembers what that could not read, and the form says so once instead of dropping it.
 5. **The registration**: one class with `Key` (the menu entry) and `Register()` (`PageRegistry.Register` AND `RegisterRecord`: a record page without its list counts as gone), one line for the kinds and one for the
    pages in `ModulePages`.
 6. **Company's own fields**: `CustomFieldsPanel(type, Fields, tab)`; the tab hides itself without fields. Value lists come from `Lookups`, a word of the trade ("Kunden", "Gäste") from `Terms.Of(key)`.
@@ -120,7 +120,7 @@ docs/images/          the snapshots
 
 A page that is opened below another one goes through `MainWindow.Show(key, page)`; the form before it stays in the history with its input. The menu, "Zurück" and Esc ask before input is lost (`IKeepsInput`).
 What ends the program asks for the input of the open page and of the whole history: `MainWindow.LetInputGoAsync()` (the X, "Beenden", ⌘Q, a restart, "Installieren"). What happens by itself never asks: it looks at
-`HasUnsavedInput` and waits. Only `App.ExitApplication` ends without a question, for the setup and after one of these.
+`IsInUse` (input, or a sign-in at a server) and waits. While the installation starts the window takes no input (`HoldForUpdate`). A place with input never falls out of the history. Only `App.ExitApplication` ends without a question, for the setup and after one of these.
 A page that takes the keyboard (`ITakesFocus`) gets it when it was in the page before: a form its first field, a list the row the person came from.
 
 ## Rules

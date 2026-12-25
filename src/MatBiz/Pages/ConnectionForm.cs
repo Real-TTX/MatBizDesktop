@@ -97,6 +97,9 @@ public sealed class ConnectionForm : UserControl
 
     internal bool IsSigningIn => _card.IsVisible;
 
+    /// <summary>Somebody types an address or is in the browser for the sign-in: MatBiz must not end by itself now. Leaving the page asks nothing, both are quickly done again.</summary>
+    internal bool IsInUse => IsSigningIn || (AddressBox.Text ?? "").Trim() != ((_id is { } id ? ConnectionService.Find(id)?.ServerUrl : null) ?? "");
+
     internal MatInfoBar Message => _page.Message;
 
     internal string? AddressError => _fields.Find(ConnectionService.AddressField)?.Error;

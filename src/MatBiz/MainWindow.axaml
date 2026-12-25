@@ -9,7 +9,7 @@
     The one window of MatBiz in MatDesktop's chrome: the title bar (logo and word mark, in the middle the company with the state of the connection, the caption
     buttons on Windows, the traffic lights on macOS), the menu of the open company (at its foot Verbindungen and Einstellungen, the version = About, and the fold to a rail) and the page.
   -->
-  <Grid RowDefinitions="Auto,*">
+  <Grid x:Name="Root" RowDefinitions="Auto,*">
     <mat:MatTitleBar x:Name="TitleBar" AppName="MatBiz">
       <mat:MatTitleBar.WordMark>
         <TextBlock VerticalAlignment="Center" FontSize="{DynamicResource Mat.FontSizeXl}" FontWeight="SemiBold">
@@ -20,7 +20,7 @@
     <!-- Over the bar and not in its Center: that is the middle of the room between the logo and the caption buttons, another place on each system. This is the middle of the window. -->
     <controls:CompanySwitch x:Name="Company" HorizontalAlignment="Center" VerticalAlignment="Center" />
 
-    <Grid Grid.Row="1" ColumnDefinitions="Auto,*">
+    <Grid x:Name="Body" Grid.Row="1" ColumnDefinitions="Auto,*">
       <mat:MatNav x:Name="Sidebar" AppName="MatBiz" />
       <ContentControl Grid.Column="1" x:Name="PageHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
     </Grid>

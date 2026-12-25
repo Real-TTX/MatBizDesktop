@@ -1,10 +1,15 @@
+using System.ComponentModel;
 using System.Reflection;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.VisualTree;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Dialogs;
 using MatBiz.Pages;
+using MatBiz.Tests;
 
 namespace MatBiz.UiTests;
 
@@ -88,6 +93,88 @@ public sealed class UnsavedInputTests : RecordWorld
         Assert.Equal((contact, "Laboe"), (window.CurrentPage, contact.CityBox.Text));
         WindowTests.Close(window);
         Assert.False(UpdateCoordinator.IsWaitingForInput);
+    }
+
+    [AvaloniaFact]
+    public async Task Nobody_types_into_a_window_that_is_about_to_end()
+    {
+        var start = new TaskCompletionSource();
+        using var slow = UpdateService.UseSlowInstallerForTests(package =>
+        {
+            _started.Add(package);
+            return start.Task;
+        });
+        var window = await OpenAsync();
+        window.OpenRecord(ContactService.Type, Hotel);
+        await SettledAsync(window);
+        var contact = Assert.IsType<ContactForm>(window.CurrentPage);
+        contact.NameBox.Focus();
+        contact.NameBox.SelectAll();
+        var installing = UpdateCoordinator.CheckInBackgroundAsync();
+        await TestData.UntilAsync(() => _started.Count == 1);
+        window.KeyTextInput("Laboe");
+        window.KeyPressQwerty(PhysicalKey.Digit1, OperatingSystem.IsMacOS() ? RawInputModifiers.Meta : RawInputModifiers.Control);
+        await TestData.SettleAsync();
+        Assert.Equal((contact, "Hotel Hafenblick KG", false), (window.CurrentPage, contact.NameBox.Text, contact.NameBox.IsEffectivelyEnabled));
+        Assert.Contains("Update wird installiert …", Texts());
+        TestData.Keep(window, "update-installing");
+
+        // it could not start: the person goes on where they were
+        start.SetException(new Win32Exception(1260, "Durch eine Richtlinie blockiert."));
+        await installing;
+        await TestData.SettleAsync();
+        Assert.Equal((0, true), (_exits, contact.NameBox.IsFocused));
+        Assert.DoesNotContain("Update wird installiert …", Texts());
+        window.KeyTextInput("Laboe");
+        Assert.Contains("Laboe", contact.NameBox.Text);
+        WindowTests.Close(window);
+
+        List<string?> Texts() => [.. window.GetVisualDescendants().OfType<TextBlock>().Where(text => text.IsEffectivelyVisible).Select(text => text.Text)];
+    }
+
+    [AvaloniaFact]
+    public async Task An_update_in_the_background_waits_for_a_sign_in()
+    {
+        var window = await TestData.WindowAsync();
+        window.ShowConnection(null);
+        await TestData.SettleAsync();
+        var form = Assert.IsType<ConnectionForm>(window.CurrentPage);
+        form.AddressBox.Text = Server;
+        await UpdateCoordinator.CheckInBackgroundAsync();
+        Assert.Equal((0, true), (_started.Count, UpdateCoordinator.IsWaitingForInput));
+        Assert.Equal("MatBiz 0.1.7 wartet, bis du angemeldet bist.", UpdateCoordinator.Announcement(UpdateService.LastResult!));
+
+        var signIn = form.SignInAsync();
+        await TestData.UntilAsync(() => form.CodeText.Text == FakeMatBiz.UserCode);
+        await UpdateCoordinator.GoOnAfterInputAsync();
+        Assert.Equal((0, true), (_started.Count, form.IsSigningIn));
+        Assert.False(window.HasUnsavedInput); // who leaves by themselves is asked nothing
+        Biz.Approve();
+        await signIn;
+        await TestData.SettleAsync();
+        await UpdateCoordinator.GoOnAfterInputAsync();
+        Assert.Equal((1, 1), (_started.Count, _exits));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task A_form_with_input_stays_however_far_the_person_goes()
+    {
+        var (window, contact, _) = await OpenTwoFormsAsync(typesBelow: false);
+        for (var round = 0; round < 40; round++)
+        {
+            window.ShowToday(); // out of the empty form nobody is asked
+            window.ShowConnections();
+        }
+
+        Assert.True(window.HasUnsavedInput);
+        var exits = 0;
+        window.ExitRequested += (_, _) => exits++;
+        window.Quit();
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        Assert.Equal((contact, "Laboe", 0), (window.CurrentPage, contact.CityBox.Text, exits));
+        await AnswerAsync(false);
+        WindowTests.Close(window);
     }
 
     [AvaloniaFact]

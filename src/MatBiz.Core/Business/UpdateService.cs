@@ -322,6 +322,14 @@ public static class UpdateService
         return new Restore(() => (_startInstaller, _canReplaceProgram) = (StartInstallerAsync, CanReplaceProgram));
     }
 
+    /// <summary>As above, with a start that takes its time.</summary>
+    internal static IDisposable UseSlowInstallerForTests(Func<string, Task> start)
+    {
+        _startInstaller = (packagePath, _) => start(packagePath);
+        _canReplaceProgram = () => true;
+        return new Restore(() => (_startInstaller, _canReplaceProgram) = (StartInstallerAsync, CanReplaceProgram));
+    }
+
     private sealed class Restore(Action restore) : IDisposable
     {
         public void Dispose() => restore();

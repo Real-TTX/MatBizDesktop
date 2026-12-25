@@ -1,6 +1,9 @@
+using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Threading;
 using MatDesktop;
 using MatBiz.Core.Business;
@@ -35,6 +38,7 @@ public partial class MainWindow : MatWindow
     private NavEntry? _left; // its page was open when the company changed; the menu of the new one has not said yet whether it is there
     private bool _isAsked; // whether what was typed may go
     private NavigationMethod? _askedFrom; // the keyboard was in the page before the question took it
+    private Control? _installing; // stands over the window while an update is started
     private bool _isEnterHeld;
     private object? _client; // the connection and company the pages belong to
     private string _drawnMenu = "";
@@ -142,7 +146,47 @@ public partial class MainWindow : MatWindow
     /// <summary>Something is typed that nobody saved, on the open page or on one "Zurück" leads to. Whatever ends MatBiz asks here first.</summary>
     internal bool HasUnsavedInput => PlaceWithInput is not null;
 
+    /// <summary>Somebody is in the middle of something an update by itself must wait for: input that nobody saved, or the sign-in at a server. Nobody is asked about the latter.</summary>
+    internal bool IsInUse => HasUnsavedInput || _place.Page is ConnectionForm { IsInUse: true };
+
     private Place? PlaceWithInput => HasInput(_place) ? _place : _history.FindLast(HasInput);
+
+    /// <summary>
+    /// The installation of an update starts, which can take many seconds and ends MatBiz: nobody types anything any more that would be lost then. Disposed when it did not start: the window goes on
+    /// where it was.
+    /// </summary>
+    internal IDisposable HoldForUpdate()
+    {
+        var focused = FocusManager?.GetFocusedElement() as Control;
+        var method = focused?.FocusWithin();
+        var sentence = new TextBlock { Text = T("Update wird installiert …", "Installing the update …"), VerticalAlignment = VerticalAlignment.Center };
+        var held = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(24, 20),
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { new Controls.Spinner { Width = 18, Height = 18 }, sentence } },
+        }.Themed("MatCard");
+        AutomationProperties.SetLiveSetting(sentence, AutomationLiveSetting.Polite);
+        Grid.SetRow(held, 1);
+        Root.Children.Add(_installing = held);
+        Body.IsEnabled = Company.IsEnabled = false;
+        return new Held(() =>
+        {
+            Root.Children.Remove(held);
+            _installing = null;
+            Body.IsEnabled = Company.IsEnabled = true;
+            if (method is { } how)
+            {
+                focused!.Focus(how);
+            }
+        });
+    }
+
+    private sealed class Held(Action release) : IDisposable
+    {
+        public void Dispose() => release();
+    }
 
     /// <summary>The company in the middle of the title bar.</summary>
     public Controls.CompanySwitch CompanySwitch => Company;
@@ -428,9 +472,9 @@ public partial class MainWindow : MatWindow
         if (_place.Page != place.Page && isRemembered && _place.Page is not ConnectionForm) // a sign-in that was left is no place to come back to
         {
             _history.Add(_place);
-            if (_history.Count > LongestHistory)
+            if (_history.Count > LongestHistory && _history.FindIndex(old => !HasInput(old)) is >= 0 and var oldest)
             {
-                _history.RemoveAt(0);
+                _history.RemoveAt(oldest); // what somebody typed stays, however long ago
             }
         }
 
@@ -656,7 +700,7 @@ public partial class MainWindow : MatWindow
 
     private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
     {
-        if (IsHeldEnter(e))
+        if (_installing is not null || IsHeldEnter(e))
         {
             e.Handled = true;
             return;

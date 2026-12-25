@@ -7,7 +7,8 @@ namespace MatBiz;
 /// <summary>
 /// When to look for updates and what to do with one: check shortly after start and every 6 hours (when enabled),
 /// install on its own with "full auto update", otherwise only point to it (tray, settings) – also when MatBiz cannot replace itself or this build failed before.
-/// An installation ends MatBiz: while the window holds input that nobody saved, one in the background waits, and one a person starts asks first.
+/// An installation ends MatBiz: while the window holds input that nobody saved, one in the background waits (also for a sign-in), and one a person starts asks first. Once it starts, the window takes
+/// no input any more.
 /// </summary>
 internal static class UpdateCoordinator
 {
@@ -25,7 +26,7 @@ internal static class UpdateCoordinator
     /// <summary>An update waits for input that nobody saved yet (tests).</summary>
     internal static bool IsWaitingForInput => InputTimer.IsEnabled;
 
-    private static bool HasInput => _window?.HasUnsavedInput == true;
+    private static bool IsInUse => _window?.IsInUse == true;
 
     public static void Start()
     {
@@ -73,13 +74,33 @@ internal static class UpdateCoordinator
 
     private static async Task<bool> InstallAsync(UpdateManifest manifest, IProgress<double>? progress, Func<Task<bool>> mayStart)
     {
-        if (!await UpdateService.DownloadAndStartInstallerAsync(manifest, progress, mayStart))
+        IDisposable? held = null;
+        try
         {
-            return false;
+            if (!await UpdateService.DownloadAndStartInstallerAsync(manifest, progress, MayStartAsync))
+            {
+                return false;
+            }
+        }
+        catch
+        {
+            held?.Dispose(); // MatBiz goes on
+            throw;
         }
 
         Exit();
         return true;
+
+        async Task<bool> MayStartAsync()
+        {
+            if (!await mayStart())
+            {
+                return false;
+            }
+
+            held = _window?.HoldForUpdate();
+            return true;
+        }
     }
 
     /// <summary>The background check installs this update itself; else MatBiz only points to it.</summary>
@@ -91,7 +112,9 @@ internal static class UpdateCoordinator
     /// way: the download on GitHub.
     /// </summary>
     internal static string? Announcement(UpdateCheckResult result) => result is not { IsUpdateAvailable: true, Manifest: { } manifest } ? null
-        : InstallsWithoutAsking(manifest) ? HasInput ? F("{0} {1} wartet, bis deine Eingaben gespeichert sind.", "{0} {1} waits until your input is saved.", AppInfo.DisplayName, manifest.Version) : null
+        : InstallsWithoutAsking(manifest) ? !IsInUse ? null
+            : _window!.HasUnsavedInput ? F("{0} {1} wartet, bis deine Eingaben gespeichert sind.", "{0} {1} waits until your input is saved.", AppInfo.DisplayName, manifest.Version)
+            : F("{0} {1} wartet, bis du angemeldet bist.", "{0} {1} waits until you are signed in.", AppInfo.DisplayName, manifest.Version)
         : result.CanInstall
             ? F("{0} {1} kann installiert werden (Einstellungen › Updates).", "{0} {1} can be installed (Settings › Updates).", AppInfo.DisplayName, manifest.Version)
             : result.Message;
@@ -118,7 +141,7 @@ internal static class UpdateCoordinator
                 return;
             }
 
-            if (HasInput)
+            if (IsInUse)
             {
                 InputTimer.Start(); // the notification says that it waits
                 return;
@@ -126,7 +149,7 @@ internal static class UpdateCoordinator
 
             Log.Info($"Full auto update: installing {manifest.Version}");
             _isInstalling = true;
-            if (!await InstallAsync(manifest, null, () => Task.FromResult(!HasInput)))
+            if (!await InstallAsync(manifest, null, () => Task.FromResult(!IsInUse)))
             {
                 InputTimer.Start(); // somebody began to type while it was downloaded
                 Checked?.Invoke(null, result);
@@ -145,7 +168,7 @@ internal static class UpdateCoordinator
     /// <summary>Goes on with an update that waits, as soon as there is no input any more.</summary>
     internal static async Task GoOnAfterInputAsync()
     {
-        if (!HasInput)
+        if (!IsInUse)
         {
             await CheckInBackgroundAsync();
         }
