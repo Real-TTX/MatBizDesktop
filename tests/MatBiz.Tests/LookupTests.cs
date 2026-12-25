@@ -57,11 +57,11 @@ public sealed class LookupTests : SyncWorld
         {
             Lookups.Start();
             await Open();
-            await Until(() => changes > 0);
+            await Until(() => changes > 0 && Biz.CallsOf("GET lookups").Count == 2); // with the sign-in, and once the cache is filled: who it is is asked again then
             await SyncService.SyncNowAsync(); // the stream does not bring them
-            Assert.Single(Biz.CallsOf("GET lookups"));
+            Assert.Equal(2, Biz.CallsOf("GET lookups").Count);
             await Session.RefreshAsync();
-            await Until(() => Biz.CallsOf("GET lookups").Count == 2);
+            await Until(() => Biz.CallsOf("GET lookups").Count == 3);
         }
         finally
         {
