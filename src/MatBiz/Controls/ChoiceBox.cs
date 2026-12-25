@@ -41,8 +41,8 @@ internal static class ChoiceBox
         return box.SelectedItem is ChoiceEntry { Key.Length: > 0 } entry ? entry.Key : null;
     }
 
-    /// <summary>Chooses the entry of a key.</summary>
-    public static void Choose(ComboBox box, string key)
+    /// <summary>Chooses the entry of a key; null: none.</summary>
+    public static void Choose(ComboBox box, string? key)
     {
         ArgumentNullException.ThrowIfNull(box);
         box.SelectedItem = box.ItemsSource?.OfType<ChoiceEntry>().FirstOrDefault(entry => entry.Key == key);

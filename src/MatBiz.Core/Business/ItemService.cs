@@ -46,8 +46,8 @@ public static class ItemService
     public static void RegisterKinds() => CacheKinds.Register("items", Type, new RecordPaths("items"), ItemJson.Default.ItemDto, item => item.Name,
         item => string.Join('\n', item.Number, item.ShortDescription, item.Gtin, item.Manufacturer, item.ManufacturerNumber, string.Join('\n', item.Tags ?? [])));
 
-    /// <summary>Purchase prices and margins may be seen. A server that hides them for the whole company sends none, whatever the right says.</summary>
-    public static bool SeesPurchasePrices => Session.Can(ItemRights.PurchasePrices);
+    /// <summary>Purchase prices and margins may be seen: the person has the right, and the company keeps them. A server that does not say whether it does is taken to.</summary>
+    public static bool SeesPurchasePrices => Session.Can(ItemRights.PurchasePrices) && Lookups.NewItem is not { UsesPurchasePrices: false };
 
     // ---------------------------------------------------------------------------------------------------------------- reading
 
@@ -125,11 +125,16 @@ public static class ItemService
 
     // ---------------------------------------------------------------------------------------------------------------- an item
 
-    /// <summary>What an empty form starts with.</summary>
-    public static ItemInput New(ItemKind kind) => new()
+    /// <summary>What an empty form starts with: what the company set for new items. Null where the server does not say it: then it fills in what it takes itself.</summary>
+    public static ItemInput New(ItemKind kind)
     {
-        Kind = kind, Unit = kind == ItemKind.Service ? "stunde" : "stueck", PriceMode = PriceMode.Net, RateClass = TaxRateClasses.Standard, TracksStock = kind == ItemKind.Goods,
-    };
+        var usual = Lookups.NewItem;
+        var unit = usual is null ? kind == ItemKind.Service ? "stunde" : "stueck" : kind == ItemKind.Service ? usual.ServiceUnit : usual.GoodsUnit;
+        return new ItemInput
+        {
+            Kind = kind, Unit = Lookups.Units().Any(known => known.Key == unit) ? unit : null, PriceMode = usual?.PriceMode, RateClass = usual?.RateClass, TracksStock = kind == ItemKind.Goods,
+        };
+    }
 
     /// <summary>An item as the server wants it back: with everything it holds, also what no form here shows. What is left out would be cleared.</summary>
     public static ItemInput InputOf(ItemDto item)
@@ -176,11 +181,20 @@ public static class ItemService
     /// <param name="input">Everything of it (<see cref="InputOf"/>).</param>
     /// <param name="revision">The state the form was filled with; of no meaning for a new one.</param>
     /// <param name="attempt">The form's.</param>
+    /// <param name="keepsPurchasePrice">
+    /// The person was shown no purchase price and typed none. The item may have one all the same (they only see them since a moment ago, or somebody set it): it stays, nobody wanted it gone.
+    /// </param>
     /// <param name="ct">Ends the waiting.</param>
-    public static async Task<ItemDto> SaveAsync(Guid? id, ItemInput input, long revision, WriteAttempt attempt, CancellationToken ct = default)
+    public static async Task<ItemDto> SaveAsync(Guid? id, ItemInput input, long revision, WriteAttempt attempt, bool keepsPurchasePrice = false, CancellationToken ct = default)
     {
         WriteAccess.Demand(WriteRight, attempt);
         FieldProblem.Demand(ProblemsOf(input));
+        if (keepsPurchasePrice && id is { } there && SeesPurchasePrices)
+        {
+            // also of a newer revision: the server then says that somebody was faster
+            input = input with { PurchasePrice = (await Records.FreshAsync<ItemDto>(there, attempt, ct: ct).ConfigureAwait(false))?.PurchasePrice };
+        }
+
         var words = RecordInput.Of(input, ItemJson.Default.ItemInput);
         return id is { } known
             ? await Records.SaveAsync<ItemDto>(known, words, revision, attempt, ct: ct).ConfigureAwait(false)
@@ -219,7 +233,7 @@ public static class ItemService
                 throw new BusinessException(T("Das Ende liegt vor dem Anfang.", "The end is before the beginning."), "validTo");
         }
 
-        await Records.SavePartAsync<ItemDto>(id, Prices, null, RecordInput.Of(input, ItemJson.Default.ItemPriceInput), null, attempt, ct: ct).ConfigureAwait(false);
+        await Records.CreatePartAsync<ItemDto>(id, Prices, RecordInput.Of(input, ItemJson.Default.ItemPriceInput), attempt, ct: ct).ConfigureAwait(false);
     }
 
     public static async Task RemovePriceAsync(Guid id, Guid priceId, WriteAttempt attempt, CancellationToken ct = default)

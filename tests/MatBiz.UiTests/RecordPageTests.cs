@@ -20,29 +20,8 @@ namespace MatBiz.UiTests;
 /// The lists and forms of the contacts and items as a person uses them, and with them what holds for every page after them: an error at its field, a conflict, no server, a change of somebody else,
 /// input that nobody saved. The server is in memory (<see cref="FakeMatBiz"/>).
 /// </summary>
-public sealed class RecordPageTests : IDisposable
+public sealed class RecordPageTests : RecordWorld
 {
-    private const string Server = "https://biz.example.com";
-    private static readonly Guid Hotel = SampleCompany.IdOf(SampleCompany.Hafenblick);
-    private static readonly Guid Turntable = SampleCompany.IdOf(SampleCompany.Turntable);
-
-    private readonly TestData _data = new();
-    private readonly FakeMatBiz _biz = new() { MoreModules = [] };
-
-    public RecordPageTests()
-    {
-        AppClock.Pin(new DateTimeOffset(new DateTime(2026, 12, 14, 9, 47, 0, DateTimeKind.Local)));
-        ModulePages.RegisterKinds();
-        ModulePages.Register();
-        _biz.Records().AddSample();
-    }
-
-    public void Dispose()
-    {
-        _data.Dispose();
-        _biz.Dispose();
-    }
-
     // ---------------------------------------------------------------------------------------------------------------- what the package names
 
     [AvaloniaFact]
@@ -65,13 +44,13 @@ public sealed class RecordPageTests : IDisposable
         // without a name it does not leave this computer
         WindowTests.Click(form.SaveButton);
         await TestData.UntilAsync(() => form.Fields.Find("name")?.Error is not null);
-        Assert.Empty(_biz.CallsOf("POST contacts"));
+        Assert.Empty(Biz.CallsOf("POST contacts"));
 
         form.NameBox.Text = "Tonstudio Kaiser";
         form.CityBox.Text = "Kiel";
         WindowTests.Click(form.SaveButton);
         await TestData.UntilAsync(() => form.Page.Message.Text == "Gespeichert.");
-        var made = _biz.Records().Contacts.Single(contact => contact.Name == "Tonstudio Kaiser");
+        var made = Biz.Records().Contacts.Single(contact => contact.Name == "Tonstudio Kaiser");
         Assert.Equal((made.Number, "Tonstudio Kaiser", "Kiel"), (form.NumberBox.Text, form.Page.Title, made.City));
         Assert.True(form.BrowserButton.IsVisible && form.DeleteButton.IsEnabled && !form.HasUnsavedInput);
         Assert.Contains("Personen", VisibleTabs(form.Tabs));
@@ -82,7 +61,7 @@ public sealed class RecordPageTests : IDisposable
         WindowTests.Click(form.SaveButton);
         await TestData.UntilAsync(() => form.Page.Title == "Tonstudio Kaiser & Söhne");
         WindowTests.Click(form.BrowserButton);
-        Assert.Equal([$"{Server}/Company/Open/{SampleCompany.Id:D}?returnUrl=%2FOpen%2Fcontacts.contact%2F{made.Id:D}"], _data.Opened);
+        Assert.Equal([$"{Server}/Company/Open/{SampleCompany.Id:D}?returnUrl=%2FOpen%2Fcontacts.contact%2F{made.Id:D}"], Data.Opened);
 
         // the list has chosen it
         WindowTests.Click(form.BackButton);
@@ -119,7 +98,7 @@ public sealed class RecordPageTests : IDisposable
         ((TextBox)form.CustomFields.InputOf("kundenkarte")!).Text = "HH-2205";
         WindowTests.Click(form.SaveButton);
         await TestData.UntilAsync(() => form.Page.Message.Text == "Gespeichert.");
-        var saved = _biz.Records().Contacts.Single(contact => contact.Id == Hotel);
+        var saved = Biz.Records().Contacts.Single(contact => contact.Id == Hotel);
         Assert.Equal("anna@klangwerk.example", saved.Email);
         Assert.Equal("""{"kundenkarte":"HH-2205","newsletter":true,"kunde_seit":"2021-05-17","liefertag":"di"}""", saved.CustomFields!.Value.GetRawText());
         WindowTests.Close(window);
@@ -129,7 +108,7 @@ public sealed class RecordPageTests : IDisposable
     public async Task Offline_the_lists_read_and_nothing_that_changes_can_be_pressed()
     {
         var window = await OpenAsync();
-        _biz.GoOffline();
+        Biz.GoOffline();
         await SyncService.SyncNowAsync();
         const string why = "Offline lesbar – Schreiben braucht den Server";
 
@@ -151,7 +130,7 @@ public sealed class RecordPageTests : IDisposable
         AssertReadOnly(form.Addresses.NewButton!, form.Addresses.EditButton!, form.Addresses.RemoveButton!);
         form.Tabs.SelectedIndex = 2;
         await SettledAsync(window);
-        Assert.Equal(["Miriam Petersen"], form.Persons.Items.Select(person => person.PersonName)); // what this computer has itself
+        Assert.Equal("Personen zeigt nur der Server.", form.Persons.Note);
         AssertReadOnly(form.Persons.NewButton!, form.Persons.EditButton!, form.Persons.RemoveButton!);
         TestData.Keep(window, "contact-offline");
 
@@ -169,14 +148,14 @@ public sealed class RecordPageTests : IDisposable
         AssertReadOnly(item.Prices.NewButton!, item.Prices.RemoveButton!);
 
         // the server is back: everything can be pressed again, the prices come by themselves
-        _biz.GoOnline();
+        Biz.GoOnline();
         await SyncService.SyncNowAsync();
         await TestData.UntilAsync(() => item.SaveButton.IsEnabled && item.Prices.Items.Count == 3);
         Assert.Null(item.Note);
         Assert.Null(item.Prices.Note);
 
         // with the server but without the right
-        _biz.Rights = [ContactService.ReadRight, ItemService.ReadRight];
+        Biz.Rights = [ContactService.ReadRight, ItemService.ReadRight];
         await Session.RefreshAsync();
         contacts = await ShowAsync<ContactsPage>(window, ContactPages.Key);
         await TestData.UntilAsync(() => contacts.Note.Text == "Du kannst hier nur lesen, zum Ändern fehlt dir das Recht.");
@@ -194,14 +173,14 @@ public sealed class RecordPageTests : IDisposable
         list.List.Table.SelectedItem = ContactService.Find(Hotel);
         await TestData.SettleAsync();
 
-        _biz.Records().Store(new ContactDto { Id = Guid.NewGuid(), Name = "Ahrend Hörgeräte", IsCustomer = true, Status = ContactStatus.Active, City = "Kiel" }); // before the chosen one
-        _biz.Records().Store(ContactService.Find(Hotel)! with { City = "Laboe" });
+        Biz.Records().Store(new ContactDto { Id = Guid.NewGuid(), Name = "Ahrend Hörgeräte", IsCustomer = true, Status = ContactStatus.Active, City = "Kiel" }); // before the chosen one
+        Biz.Records().Store(ContactService.Find(Hotel)! with { City = "Laboe" });
         await SyncService.SyncNowAsync();
         await TestData.UntilAsync(() => list.List.Matching[0].Name == "Ahrend Hörgeräte");
         Assert.Equal((Hotel, "Laboe"), (list.List.Table.SelectedItem!.Id, list.List.Table.SelectedItem.City));
 
         // the chosen one gets another role: the list of the customers does not have it any more, the one of all does
-        _biz.Records().Store(ContactService.Find(Hotel)! with { IsCustomer = false, IsSupplier = true });
+        Biz.Records().Store(ContactService.Find(Hotel)! with { IsCustomer = false, IsSupplier = true });
         await SyncService.SyncNowAsync();
         await TestData.UntilAsync(() => list.List.Matching.All(contact => contact.Id != Hotel));
         list.RoleChoice.SelectedIndex = 0;
@@ -226,13 +205,13 @@ public sealed class RecordPageTests : IDisposable
         var form = Assert.IsType<ContactForm>(window.CurrentPage);
 
         // nothing typed: the form follows the server by itself
-        _biz.Records().Store(ContactService.Find(Hotel)! with { Name = "Hotel Hafenblick GmbH" });
+        Biz.Records().Store(ContactService.Find(Hotel)! with { Name = "Hotel Hafenblick GmbH" });
         await SyncService.SyncNowAsync();
         await TestData.UntilAsync(() => form.NameBox.Text == "Hotel Hafenblick GmbH");
 
         // something typed: it stays, and the older save overwrites nothing
         form.CityBox.Text = "Laboe";
-        _biz.Records().Store(ContactService.Find(Hotel)! with { Name = "Hafenblick Hotels" });
+        Biz.Records().Store(ContactService.Find(Hotel)! with { Name = "Hafenblick Hotels" });
         await SyncService.SyncNowAsync();
         await TestData.SettleAsync();
         Assert.Equal(("Hotel Hafenblick GmbH", "Laboe"), (form.NameBox.Text, form.CityBox.Text));
@@ -240,7 +219,7 @@ public sealed class RecordPageTests : IDisposable
         await TestData.UntilAsync(() => form.Conflict.Text is not null);
         Assert.Equal("Dieser Datensatz wurde inzwischen geändert.", form.Conflict.Text);
         Assert.Equal("Laboe", form.CityBox.Text);
-        Assert.Equal(("Hafenblick Hotels", "Kiel"), _biz.Records().Contacts.Where(contact => contact.Id == Hotel).Select(contact => (contact.Name, contact.City!)).Single());
+        Assert.Equal(("Hafenblick Hotels", "Kiel"), Biz.Records().Contacts.Where(contact => contact.Id == Hotel).Select(contact => (contact.Name, contact.City!)).Single());
         TestData.Keep(window, "contact-conflict");
 
         WindowTests.Click(form.Conflict.ReloadButton);
@@ -289,7 +268,7 @@ public sealed class RecordPageTests : IDisposable
         Assert.Equal(("Das gehört zu Klangwerk HiFi GmbH, wechsle zum Speichern dorthin.", "Laboe", false), (form.Note, form.CityBox.Text, form.SaveButton.IsEnabled));
         await SettledAsync(window);
         Assert.Equal((3, null), (form.Addresses.Items.Count, form.Addresses.Note)); // the other company is not asked for them
-        Assert.DoesNotContain(_biz.CallsOf($"GET contacts/{Hotel:D}/addresses"), call => call.Company == SampleCompany.OtherId.ToString("D"));
+        Assert.DoesNotContain(Biz.CallsOf($"GET contacts/{Hotel:D}/addresses"), call => call.Company == SampleCompany.OtherId.ToString("D"));
         TestData.Keep(window, "contact-other-company");
         await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
         await SyncService.SyncNowAsync();
@@ -297,7 +276,7 @@ public sealed class RecordPageTests : IDisposable
         Assert.Equal((form, "Laboe"), (window.CurrentPage, form.CityBox.Text));
 
         // the connection is gone: it stays as well
-        _biz.GoOffline();
+        Biz.GoOffline();
         await SyncService.SyncNowAsync();
         await TestData.UntilAsync(() => !form.SaveButton.IsEnabled);
         Assert.Equal((form, "Laboe"), (window.CurrentPage, form.CityBox.Text));
@@ -315,13 +294,13 @@ public sealed class RecordPageTests : IDisposable
     [AvaloniaFact]
     public async Task A_contact_that_documents_name_is_locked_instead_of_deleted()
     {
-        _biz.Records().Named.Add(Hotel);
+        Biz.Records().Named.Add(Hotel);
         var window = await OpenAsync();
         var list = await ShowAsync<ContactsPage>(window, ContactPages.Key);
         list.List.Table.SelectedItem = ContactService.Find(Hotel);
         WindowTests.Click(list.DeleteButton);
         await AnswerAsync(false);
-        Assert.DoesNotContain(_biz.Calls, call => call.Name.StartsWith("DELETE", StringComparison.Ordinal));
+        Assert.DoesNotContain(Biz.Calls, call => call.Name.StartsWith("DELETE", StringComparison.Ordinal));
         WindowTests.Click(list.DeleteButton);
         await AnswerAsync(true);
         await TestData.UntilAsync(() => list.Page.Message.HasMessage);
@@ -333,7 +312,7 @@ public sealed class RecordPageTests : IDisposable
         WindowTests.Click(list.EditButton);
         await SettledAsync(window);
         var form = Assert.IsType<ContactForm>(window.CurrentPage);
-        Assert.Equal(("Der Kontakt ist gesperrt, du kannst ihn nur lesen.", false), (form.Note, form.SaveButton.IsEnabled));
+        Assert.Equal(("Der Kontakt ist gesperrt, du kannst nur Notizen schreiben.", false), (form.Note, form.SaveButton.IsEnabled));
 
         // another one goes, and its form with it
         window.OpenRecord(ContactService.Type, SampleCompany.IdOf(12));
@@ -387,8 +366,8 @@ public sealed class RecordPageTests : IDisposable
     [AvaloniaFact]
     public async Task An_item_shows_what_it_costs_for_a_quantity_and_a_group()
     {
-        _biz.Records().Pictures[Turntable] = Picture();
-        _biz.Records().Store(_biz.Records().Items.Single(item => item.Id == Turntable) with { MainImageFileId = SampleCompany.IdOf(2) });
+        Biz.Records().Pictures[Turntable] = Picture();
+        Biz.Records().Store(Biz.Records().Items.Single(item => item.Id == Turntable) with { MainImageFileId = SampleCompany.IdOf(2) });
         var window = await OpenAsync();
         var list = await ShowAsync<ItemsPage>(window, ItemPages.Key);
         await TestData.UntilAsync(() => list.CategoryChoice.ItemCount == 5);
@@ -422,10 +401,10 @@ public sealed class RecordPageTests : IDisposable
         price.PriceBox.Text = "649,50";
         WindowTests.Click(price.SaveButton);
         await TestData.UntilAsync(() => window.CurrentPage == form && form.Prices.Items.Count == 4);
-        Assert.Equal(649.50m, _biz.Records().PricesOf(Turntable).Single(known => known.MinQuantity == 25).Price);
+        Assert.Equal(649.50m, Biz.Records().PricesOf(Turntable).Single(known => known.MinQuantity == 25).Price);
 
         // without the right there is no purchase price to be seen
-        _biz.Rights = [ItemService.ReadRight, ItemService.WriteRight];
+        Biz.Rights = [ItemService.ReadRight, ItemService.WriteRight];
         await Session.RefreshAsync();
         await TestData.UntilAsync(() => !form.ShowsPurchasePrice);
         WindowTests.Close(window);
@@ -449,7 +428,7 @@ public sealed class RecordPageTests : IDisposable
         ((TextBox)form.CustomFields.InputOf("garantie")!).Text = "12";
         WindowTests.Click(form.SaveButton);
         await TestData.UntilAsync(() => form.Page.Message.Text == "Gespeichert.");
-        var made = _biz.Records().Items.Single(item => item.Name == "Beratung");
+        var made = Biz.Records().Items.Single(item => item.Name == "Beratung");
         Assert.Equal((ItemKind.Service, "stunde", """{"garantie":12}"""), (made.Kind, made.Unit, made.CustomFields!.Value.GetRawText()));
         WindowTests.Close(window);
     }
@@ -463,6 +442,10 @@ public sealed class RecordPageTests : IDisposable
     [InlineData("1.200", "1200")] // in German a dot parts the thousands
     [InlineData("1.200.000", "1200000")]
     [InlineData("0.5", "0.5")]
+    [InlineData("0.125", "0.125")] // no thousands behind a leading 0
+    [InlineData("0.500", "0.5")]
+    [InlineData("-0.125", "-0.125")]
+    [InlineData("0,125", "0.125")]
     [InlineData(" 12 ", "12")]
     [InlineData("−3", "-3")]
     [InlineData("1,5,5", null)]
@@ -470,6 +453,24 @@ public sealed class RecordPageTests : IDisposable
     [InlineData("", null)]
     public void A_number_is_read_the_way_people_write_it(string typed, string? expected) =>
         Assert.Equal(expected is null ? null : decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture), Formats.ReadNumber(typed));
+
+    [Theory]
+    [InlineData("0,125", "0.125")]
+    [InlineData("1,200", "1200")]
+    [InlineData("0.125", "0.125")]
+    public void In_English_a_comma_behind_a_leading_0_parts_no_thousands(string typed, string expected)
+    {
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+            Assert.Equal(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture), Formats.ReadNumber(typed));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = before;
+        }
+    }
 
     [Fact]
     public void Amounts_keep_their_places()
@@ -495,52 +496,11 @@ public sealed class RecordPageTests : IDisposable
         Assert.NotNull(fields.Find("cf.newsletter"));
     }
 
-    // ---------------------------------------------------------------------------------------------------------------- helpers
-
-    private async Task<MainWindow> OpenAsync()
-    {
-        Assert.NotNull(await ConnectionService.ConnectAsync(Server, _ => { }, new Approval(_biz)));
-        SyncService.Start();
-        Lookups.Start();
-        Assert.True(await SyncService.SyncNowAsync());
-        var window = await TestData.WindowAsync();
-        await TestData.UntilAsync(() => !window.IsLoading && window.Model.Find(ContactPages.Key) is not null && Lookups.Units().Count > 0);
-        return window;
-    }
-
-    private static async Task<T> ShowAsync<T>(MainWindow window, string key)
-    {
-        window.Show(key);
-        await SettledAsync(window);
-        return Assert.IsType<T>(window.CurrentPage);
-    }
-
-    private static async Task SettledAsync(MainWindow window)
-    {
-        await TestData.SettleAsync(3);
-        await TestData.UntilAsync(() => !window.IsLoading);
-    }
-
-    private static async Task AnswerAsync(bool confirmed)
-    {
-        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
-        ConfirmDialog.Current!.Answer(confirmed);
-        await TestData.SettleAsync(4);
-    }
-
-    private static List<string> VisibleTabs(TabControl tabs) => [.. tabs.Items.OfType<TabItem>().Where(tab => tab.IsVisible).Select(tab => (string)tab.Header!)];
-
     private static byte[] Picture()
     {
         var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(new Avalonia.PixelSize(60, 40));
         using var stream = new MemoryStream();
         bitmap.Save(stream);
         return stream.ToArray();
-    }
-
-    /// <summary>The person allows this computer as soon as the code is shown.</summary>
-    private sealed class Approval(FakeMatBiz biz) : IProgress<MatDeviceStart>
-    {
-        public void Report(MatDeviceStart value) => biz.Approve();
     }
 }

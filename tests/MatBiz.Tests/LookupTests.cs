@@ -44,6 +44,7 @@ public sealed class LookupTests : SyncWorld
             Assert.NotEmpty(Lookups.FieldsOf(ItemService.Type));
             Assert.Equal("Händler", Lookups.LabelOf(ContactService.GroupList, "haendler"));
             Assert.Equal("nobody", Lookups.LabelOf(ContactService.GroupList, "nobody"));
+            Assert.Equal(("stueck", "DE"), (Lookups.NewItem?.GoodsUnit, Lookups.NewContact?.Country));
         }
     }
 

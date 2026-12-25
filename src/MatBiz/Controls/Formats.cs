@@ -67,7 +67,8 @@ public static class Formats
     public static string Date(DateOnly? value) => value?.ToString("d", Shown) ?? "";
 
     /// <summary>
-    /// What a person typed as a number, in either way of writing it: "1.234,50", "1234.5", "14,50". A sign that can only part thousands in the language of the program does ("1.200" in German).
+    /// What a person typed as a number, in either way of writing it: "1.234,50", "1234.5", "14,50". A sign that can only part thousands in the language of the program does ("1.200" in German); behind a
+    /// leading 0 it parts none ("0.125").
     /// Null: it is none.
     /// </summary>
     public static decimal? ReadNumber(string? text)
@@ -86,7 +87,7 @@ public static class Formats
         return typed.Length > 0 && decimal.TryParse(number, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value) ? value : null;
 
         static string Digits(string part) => part.Replace(".", "", StringComparison.Ordinal).Replace(",", "", StringComparison.Ordinal);
-        static bool IsGrouped(string typed, int last, char group) => typed[last] == group && typed.TrimStart('-').Split(group) is [{ Length: >= 1 and <= 3 }, .. var rest] && rest.All(part => part.Length == 3);
+        static bool IsGrouped(string typed, int last, char group) => typed[last] == group && typed.TrimStart('-').Split(group) is [{ Length: >= 1 and <= 3 } first, .. var rest] && first[0] != '0' && rest.All(part => part.Length == 3);
     }
 
     /// <summary>"640 KB", "2,4 MB".</summary>

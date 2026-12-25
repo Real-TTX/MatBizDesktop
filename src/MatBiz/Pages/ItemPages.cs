@@ -242,6 +242,18 @@ internal sealed class ItemForm : RecordForm<ItemDto>
 
     internal TextBox NameBox => _name;
 
+    internal ComboBox KindChoice => _kind;
+
+    internal ComboBox UnitChoice => _unit;
+
+    internal ComboBox RateClassChoice => _rateClass;
+
+    internal ComboBox PriceModeChoice => _priceMode;
+
+    internal TextBox SalesPriceBox => _salesPrice;
+
+    internal TextBox PurchasePriceBox => _purchasePrice;
+
     internal TextBox QuantityBox => _quantity;
 
     internal ComboBox PriceGroupChoice => _priceGroup;
@@ -275,12 +287,12 @@ internal sealed class ItemForm : RecordForm<ItemDto>
         _shortDescription.Text = input.ShortDescription;
         ChoiceBox.Set(_unit, Lookups.Units().Select(unit => new ChoiceEntry(unit.Key, unit.Label)), input.Unit, labelOfUnknown: Lookups.LabelOf(Lookups.UnitList, input.Unit) is { } label && label != input.Unit ? label : record?.UnitLabel);
         ChoiceBox.Set(_category, ItemPages.Categories(), input.CategoryId?.ToString("D"), T("Keine Kategorie", "No category"), record?.Category);
-        ChoiceBox.Set(_rateClass, ItemService.RateClasses(input.RateClass).Select(rate => new ChoiceEntry(rate.Key, rate.Name)), input.RateClass);
+        ChoiceBox.Set(_rateClass, ItemService.RateClasses(input.RateClass).Select(rate => new ChoiceEntry(rate.Key, rate.Name)), input.RateClass, input.RateClass is null ? CompanyDefault : null);
         _gtin.Text = input.Gtin;
         ChoiceBox.Set(_status, ChoiceBox.Of<ItemStatus>(BizCells.StateOf, ItemStatus.Active, ItemStatus.Inactive, ItemStatus.Discontinued), input.Status.ToString());
         _description.Text = input.Description;
         _salesPrice.Text = Formats.Number(input.SalesPrice, 2);
-        ChoiceBox.Set(_priceMode, ChoiceBox.Of(mode => mode == PriceMode.Gross ? T("brutto", "gross") : T("netto", "net"), PriceMode.Net, PriceMode.Gross), (input.PriceMode ?? PriceMode.Net).ToString());
+        ChoiceBox.Set(_priceMode, ChoiceBox.Of(mode => mode == PriceMode.Gross ? T("brutto", "gross") : T("netto", "net"), PriceMode.Net, PriceMode.Gross), input.PriceMode?.ToString(), input.PriceMode is null ? CompanyDefault : null);
         _purchasePrice.Text = Formats.Number(input.PurchasePrice, 2);
         _customFields.Show(input.CustomFields);
         _furtherPrices.IsVisible = record is not null;
@@ -308,12 +320,13 @@ internal sealed class ItemForm : RecordForm<ItemDto>
             Gtin = TextIn(_gtin),
             Description = TextIn(_description),
             SalesPrice = NumberIn(_salesPrice, "salesPrice"),
-            PriceMode = ChoiceBox.ValueOf(_priceMode, PriceMode.Net),
+            PriceMode = ChoiceBox.KeyOf(_priceMode) is null ? null : ChoiceBox.ValueOf(_priceMode, PriceMode.Net),
             PurchasePrice = ItemService.SeesPurchasePrices ? NumberIn(_purchasePrice, "purchasePrice") : before.PurchasePrice,
             TracksStock = kind == before.Kind ? before.TracksStock : null, // null: what is usual for the kind
             CustomFields = _customFields.Read(),
         };
-        return ItemService.SaveAsync(id, input, revision, Attempt);
+        var isPriceUnseen = Record is { PurchasePrice: null } && input.PurchasePrice is null;
+        return ItemService.SaveAsync(id, input, revision, Attempt, keepsPurchasePrice: isPriceUnseen);
     }
 
     protected override (string Title, string Message) QuestionBeforeDeleting(ItemDto record) => ItemPages.QuestionBeforeDeleting(record);
@@ -360,7 +373,7 @@ internal sealed class ItemForm : RecordForm<ItemDto>
         var other = kind == ItemKind.Goods ? ItemKind.Service : ItemKind.Goods;
         if (Record is null && ChoiceBox.KeyOf(_unit) == ItemService.New(other).Unit)
         {
-            ChoiceBox.Choose(_unit, ItemService.New(kind).Unit!);
+            ChoiceBox.Choose(_unit, ItemService.New(kind).Unit);
         }
     }
 
@@ -447,6 +460,8 @@ internal sealed class PriceForm : FormPage
     internal TextBox QuantityBox => _quantity;
 
     internal TextBox PriceBox => _price;
+
+    internal CalendarDatePicker FromPicker => _from;
 
     protected override bool IsThere => false; // the list removes it
 

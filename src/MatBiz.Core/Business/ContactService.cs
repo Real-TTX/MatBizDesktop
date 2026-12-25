@@ -71,26 +71,20 @@ public static class ContactService
 
     public static ContactDto? Find(Guid id) => Cache.Find<ContactDto>(id);
 
-    /// <summary>What stands below the name in a list: the company of a person, the first person of a company, or its addition.</summary>
+    /// <summary>What stands below the name in a list: the company a person mainly works for, the main contact person of a company, or the addition.</summary>
     public static string? LineBelow(ContactDto contact)
     {
         ArgumentNullException.ThrowIfNull(contact);
-        return contact.Kind == ContactKind.Person
-            ? contact.ParentId is { } parent ? Find(parent)?.Name : contact.Addition
-            : PersonsOf(contact.Id).FirstOrDefault()?.Name ?? contact.Addition;
+        return contact.MainContactId is { } main ? Find(main)?.Name ?? contact.MainContactName : contact.Addition;
     }
-
-    /// <summary>The people whose company this is, as far as the contacts say so themselves; the server knows more about them (<see cref="PersonsAsync"/>).</summary>
-    public static IReadOnlyList<ContactDto> PersonsOf(Guid company) =>
-        [.. Cache.All<ContactDto>().Where(contact => contact.Kind == ContactKind.Person && contact.ParentId == company).OrderBy(contact => contact.Name, StringComparer.CurrentCultureIgnoreCase)];
 
     /// <summary>The address of the server's page of a contact.</summary>
     public static string? WebUrlOf(Guid id) => ShellService.WebUrlOf(Type, id);
 
     // ---------------------------------------------------------------------------------------------------------------- a contact
 
-    /// <summary>What an empty form starts with.</summary>
-    public static ContactInput New(ContactKind kind) => new() { Kind = kind, IsCustomer = true, IsBusiness = kind == ContactKind.Company, Country = Session.Company?.Country };
+    /// <summary>What an empty form starts with; the country is the one the company set for new contacts, null where the server does not say it.</summary>
+    public static ContactInput New(ContactKind kind) => new() { Kind = kind, IsCustomer = true, IsBusiness = kind == ContactKind.Company, Country = Lookups.NewContact?.Country };
 
     /// <summary>A contact as the server wants it back: with everything it holds, also what no form here shows. What is left out would be cleared.</summary>
     public static ContactInput InputOf(ContactDto contact)
@@ -173,7 +167,10 @@ public static class ContactService
             throw new BusinessException(T("Gib einen Ort ein.", "Enter a city."), "city");
         }
 
-        await Records.SavePartAsync<ContactDto>(id, Addresses, addressId, RecordInput.Of(input, ContactJson.Default.AddressInput), revision, attempt, ct: ct).ConfigureAwait(false);
+        var words = RecordInput.Of(input, ContactJson.Default.AddressInput);
+        await (addressId is { } known
+            ? Records.SavePartAsync<ContactDto>(id, Addresses, known, words, revision, attempt, ct: ct)
+            : Records.CreatePartAsync<ContactDto>(id, Addresses, words, attempt, ct: ct)).ConfigureAwait(false);
     }
 
     public static async Task RemoveAddressAsync(Guid id, Guid addressId, WriteAttempt attempt, CancellationToken ct = default)
@@ -218,7 +215,7 @@ public static class ContactService
             throw new BusinessException(T("Schreib etwas in die Notiz.", "Write something in the note."), "text");
         }
 
-        await Records.SavePartAsync<ContactDto>(id, Notes, null, RecordInput.Of(input, ContactJson.Default.NoteInput), null, attempt, ct: ct).ConfigureAwait(false);
+        await Records.CreatePartAsync<ContactDto>(id, Notes, RecordInput.Of(input, ContactJson.Default.NoteInput), attempt, ct: ct).ConfigureAwait(false);
     }
 
     public static async Task RemoveNoteAsync(Guid id, Guid noteId, WriteAttempt attempt, CancellationToken ct = default)

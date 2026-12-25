@@ -46,13 +46,13 @@ internal static partial class SampleCompany
             Company(12, "Café Elbblick", "Elbchaussee 88", "22763", "Hamburg", "hallo@cafe-elbblick.example", "040 5550120", "gastronomie") with { Status = ContactStatus.Lead },
             Company(Hafenblick, "Hotel Hafenblick KG", "Kaistraße 3", "24103", "Kiel", "einkauf@hotel-hafenblick.example", "0431 555130", "gastronomie") with
             {
-                VatId = "DE999999999", BuyerReference = "04011000-12345-67", InvoiceEmail = "rechnung@hotel-hafenblick.example", PaymentTermDays = 30, Revision = 4,
+                MainContactId = IdOf(Petersen), MainContactName = "Miriam Petersen", VatId = "DE999999999", BuyerReference = "04011000-12345-67", InvoiceEmail = "rechnung@hotel-hafenblick.example", PaymentTermDays = 30, Revision = 4,
                 CustomFields = JsonElement.Parse("""{"kundenkarte":"HH-2204","newsletter":true,"kunde_seit":"2021-05-17","liefertag":"di"}"""),
             },
             Company(14, T("Nordwind Akustik GmbH", "Nordwind Acoustics Ltd"), "Am Fördeufer 7", "24937", "Flensburg", "info@nordwind-akustik.example", "0461 555140", "haendler") with { IsSupplier = true },
             Company(15, "Praxis Dr. Albers", "Lindenallee 21", "22869", "Schenefeld", "praxis@dr-albers.example", "040 5550150", "endkunde"),
             Person(16, "herr", "Thomas", "Brandt", "Lübeck", "thomas.brandt@example.com", "0451 555160") with { IsCustomer = true, Street = "Mühlenweg 5", PostalCode = "23552", Group = "endkunde" },
-            Person(Petersen, "frau", "Miriam", "Petersen", null, "m.petersen@hotel-hafenblick.example", "0431 555131") with { ParentId = IdOf(Hafenblick) },
+            Person(Petersen, "frau", "Miriam", "Petersen", null, "m.petersen@hotel-hafenblick.example", "0431 555131") with { MainContactId = IdOf(Hafenblick), MainContactName = "Hotel Hafenblick KG" },
             Company(18, T("Audiovertrieb Süd", "Audio Sales South"), "Industriestraße 40", "70565", "Stuttgart", "vertrieb@audio-sued.example", "0711 555180") with { IsCustomer = false, IsSupplier = true },
             Company(19, "Klangraum Altona", "Große Bergstraße 160", "22767", "Hamburg", "info@klangraum-altona.example", "040 5550190", "endkunde") with { Status = ContactStatus.Locked },
         ];
@@ -120,7 +120,7 @@ internal static partial class SampleCompany
         new(IdOf(903), T("Zubehör", "Accessories"), null, null, 20, 0, 2, 1),
     ];
 
-    /// <summary>The answers of <c>GET lookups</c>, <c>GET items/categories</c> and <c>GET fields/{recordType}</c> in one.</summary>
+    /// <summary>The answers of <c>GET lookups</c>, <c>GET items/categories</c>, <c>GET fields/{recordType}</c>, <c>GET items/defaults</c> and <c>GET contacts/defaults</c> in one.</summary>
     public static LookupData Lookups()
     {
         static LookupListDto List(string key, string label, string? module, params (string Key, string Label)[] values) =>
@@ -152,6 +152,10 @@ internal static partial class SampleCompany
                     Field(811, ItemService.Type, "garantie", T("Garantie in Monaten", "Warranty in months"), CustomFieldType.Number),
                     Field(812, ItemService.Type, "farbe", T("Farbe", "Colour"), CustomFieldType.Select, "farben"),
                 ],
-            });
+            })
+        {
+            NewItem = new ItemDefaultsDto(Domain.Tax.TaxRateClasses.Standard, Domain.PriceMode.Net, "stueck", "stunde", UsesPurchasePrices: true),
+            NewContact = new ContactDefaultsDto("DE"),
+        };
     }
 }

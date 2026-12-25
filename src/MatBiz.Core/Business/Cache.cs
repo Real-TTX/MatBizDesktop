@@ -75,6 +75,10 @@ public static class Cache
     }
 
     /// <summary>Tells the pages. One that fails does not end the sync.</summary>
+    /// <summary>Both records hold the same, field by field; the revision alone does not say it, what a person may see changes without one.</summary>
+    internal static bool IsSame<T>(T one, T other)
+        where T : class => CacheKinds.Of<T>(null).OfType<CacheKind<T>>().First().IsSame(one, other);
+
     internal static void Raise(IReadOnlySet<string> types, bool isEverything)
     {
         var change = new CacheChangedEventArgs(types, isEverything);

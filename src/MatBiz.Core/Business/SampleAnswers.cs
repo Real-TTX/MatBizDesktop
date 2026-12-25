@@ -47,10 +47,12 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
             ("POST", ["todos", var id, "close"]) when Guid.TryParse(id, out var todo) && SampleCompany.Close(todo, company) is { } closed => _closed.Add(todo) || true
                 ? Text(closed, ShellJson.Default.TodoDto)
                 : null,
+            ("GET", ["contacts", "defaults"]) => Text(SampleCompany.Lookups().NewContact!, LookupJson.Default.ContactDefaultsDto),
             ("GET", ["contacts", var id, "addresses"]) when Guid.TryParse(id, out var contact) => Text(SampleCompany.Addresses(contact), ContactJson.Default.ListAddressDto),
             ("GET", ["contacts", var id, "persons"]) when Guid.TryParse(id, out var contact) => Text(SampleCompany.Persons(contact), ContactJson.Default.ListContactLinkDto),
             ("GET", ["contacts", var id, "notes"]) when Guid.TryParse(id, out var contact) => Text(SampleCompany.Notes(contact), ContactJson.Default.ListNoteDto),
             ("GET", ["items", "categories"]) => Text(SampleCompany.Categories(), LookupJson.Default.ListCategoryDto),
+            ("GET", ["items", "defaults"]) => Text(SampleCompany.Lookups().NewItem!, LookupJson.Default.ItemDefaultsDto),
             ("GET", ["items", var id, "prices"]) when Guid.TryParse(id, out var item) => Text(SampleCompany.Prices(item), ItemJson.Default.ListItemPriceDto),
             ("GET", ["items", _, "images"]) => "[]",
             ("GET", ["lookups"]) => Text([.. SampleCompany.Lookups().Lists], LookupJson.Default.ListLookupListDto),

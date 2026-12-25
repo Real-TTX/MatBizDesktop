@@ -76,6 +76,72 @@ public sealed class ItemTests : SyncWorld
     }
 
     [Fact]
+    public async Task A_purchase_price_the_person_was_not_shown_stays()
+    {
+        Biz.Records().SeesPurchasePrices = false;
+        await Open();
+        var item = ItemService.Find(Turntable)!;
+        Assert.Null(item.PurchasePrice);
+        Biz.Records().SeesPurchasePrices = true; // the stream does not say so, the revision is the same
+        var saved = await ItemService.SaveAsync(item.Id, ItemService.InputOf(item) with { Name = "PS-201" }, item.Revision, new WriteAttempt(), keepsPurchasePrice: true);
+        Assert.Equal(("PS-201", 472.50m), (saved.Name, saved.PurchasePrice));
+
+        // somebody else was faster: nothing is overwritten
+        Biz.Records().Store(saved with { PurchasePrice = 480 });
+        await Assert.ThrowsAsync<ConflictException>(() => ItemService.SaveAsync(item.Id, ItemService.InputOf(item), saved.Revision, new WriteAttempt(), keepsPurchasePrice: true));
+        Assert.Equal(480, Biz.Records().Items.Single(known => known.Id == Turntable).PurchasePrice);
+    }
+
+    [Fact]
+    public async Task A_company_that_keeps_no_purchase_prices_shows_none_to_anybody()
+    {
+        Biz.Records().NewItem = Biz.Records().NewItem with { UsesPurchasePrices = false };
+        Lookups.Start();
+        await Open();
+        await Until(() => Lookups.NewItem is not null);
+        Assert.True(Session.Can(ItemRights.PurchasePrices));
+        Assert.False(ItemService.SeesPurchasePrices);
+        Assert.Null(ItemService.Find(Turntable)?.PurchasePrice);
+
+        // switched on: the stream begins anew, and with it comes the question who is signed in and what the company set
+        Biz.Records().NewItem = Biz.Records().NewItem with { UsesPurchasePrices = true };
+        await SyncService.SyncNowAsync();
+        await Until(() => ItemService.SeesPurchasePrices);
+        Assert.Equal(472.50m, ItemService.Find(Turntable)?.PurchasePrice);
+    }
+
+    [Fact]
+    public async Task A_new_item_starts_with_what_the_company_set()
+    {
+        Biz.Records().NewItem = new ItemDefaultsDto("reduced", PriceMode.Gross, "m", "gone", UsesPurchasePrices: true);
+        await Open();
+        await Lookups.RefreshAsync();
+        var goods = ItemService.New(ItemKind.Goods);
+        Assert.Equal((PriceMode.Gross, "reduced", "m"), (goods.PriceMode, goods.RateClass, goods.Unit));
+        Assert.Null(ItemService.New(ItemKind.Service).Unit); // nobody can choose it any more
+
+        // an older server does not say it: it fills in what it takes itself, and no price that was typed as gross becomes a net one
+        Biz.Shell.Missing.Add("items/defaults");
+        await Lookups.RefreshAsync();
+        goods = ItemService.New(ItemKind.Goods);
+        Assert.Equal((null, null, "stueck"), (goods.PriceMode, goods.RateClass, goods.Unit));
+        var made = await ItemService.SaveAsync(null, goods with { Name = "Kabel", SalesPrice = 119 }, 0, new WriteAttempt());
+        Assert.Equal((PriceMode.Gross, "reduced"), (made.PriceMode, made.RateClass));
+        Assert.True(ItemService.SeesPurchasePrices);
+    }
+
+    [Fact]
+    public async Task Other_words_for_a_price_after_no_answer_never_make_a_second_one()
+    {
+        await Open();
+        var attempt = new WriteAttempt();
+        Biz.LostAnswers = 2;
+        await Assert.ThrowsAsync<BusinessException>(() => ItemService.AddPriceAsync(Turntable, new ItemPriceInput(25, 649), attempt));
+        await Assert.ThrowsAsync<ConflictException>(() => ItemService.AddPriceAsync(Turntable, new ItemPriceInput(25, 639), attempt));
+        Assert.Equal(649, Biz.Records().PricesOf(Turntable).Single(price => price.MinQuantity == 25).Price);
+    }
+
+    [Fact]
     public async Task An_item_is_saved_and_the_list_is_chosen_and_ordered()
     {
         await Open();

@@ -10,8 +10,8 @@ namespace MatBiz.Controls;
 
 /// <summary>
 /// The parts of a record that have a path of their own at the server (the addresses, people and notes of a contact, the prices of an item) as a table inside its form. They are read online, each
-/// time the table is shown and whenever something changed. A new one and a change get a form page of their own, and removing one asks and is done at once. Without the server it shows what this
-/// computer knows itself, and says so in one sentence.
+/// time the table is shown and whenever something changed. A new one and a change get a form page of their own, and removing one asks and is done at once. Without the server it keeps what it had
+/// and says so in one sentence.
 /// </summary>
 /// <typeparam name="T">The DTO of a part.</typeparam>
 internal sealed class PartList<T> : UserControl
@@ -23,10 +23,11 @@ internal sealed class PartList<T> : UserControl
     private readonly FreshAnswer _answer;
     private readonly TextBlock _note = new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap, IsVisible = false, Margin = new Avalonia.Thickness(0, 0, 0, MatTokens.Size.Space2) }.Themed("MatText.Muted");
     private readonly MatActionBar _actions = new() { Margin = new Avalonia.Thickness(0, MatTokens.Size.Space3, 0, 0) };
-    private Func<IReadOnlyList<T>>? _known;
     private string _offlineNote = "";
     private string _emptyText = "";
     private bool _isBusy;
+    private bool _isAnswered; // what is shown came from the server: only that can be changed, a form filled with less would write over the rest
+    private bool _newNeedsList;
 
     /// <param name="name">What a screen reader calls the table.</param>
     /// <param name="load">Asks the server for all of them.</param>
@@ -58,16 +59,17 @@ internal sealed class PartList<T> : UserControl
     /// <summary>What it says above the table; null for nothing (tests).</summary>
     internal string? Note => _note.IsVisible ? _note.Text : null;
 
-    /// <summary>What the table says when there are none, and what it says and shows without the server.</summary>
-    public PartList<T> Texts(string empty, string offline, Func<IReadOnlyList<T>>? known = null)
+    /// <summary>What the table says when there are none, and what it says without the server.</summary>
+    public PartList<T> Texts(string empty, string offline)
     {
-        (_emptyText, _offlineNote, _known) = (empty, offline, known);
+        (_emptyText, _offlineNote) = (empty, offline);
         return this;
     }
 
-    /// <summary>The button for a new one, and what opens its form.</summary>
-    public PartList<T> WithNew(string text, Action open)
+    /// <summary>The button for a new one, and what opens its form. <paramref name="needsList"/>: the form has to know the others.</summary>
+    public PartList<T> WithNew(string text, Action open, bool needsList = false)
     {
+        _newNeedsList = needsList;
         NewButton = Ui.Button("plus", text);
         NewButton.Click += (_, _) => open();
         _actions.Children.Add(NewButton);
@@ -85,7 +87,7 @@ internal sealed class PartList<T> : UserControl
 
         void OpenChosen()
         {
-            if (Table.SelectedItem is { } entry && _canChange())
+            if (Table.SelectedItem is { } entry && _canChange() && _isAnswered)
             {
                 open(entry);
             }
@@ -137,7 +139,8 @@ internal sealed class PartList<T> : UserControl
     public void Refresh()
     {
         var canChange = _canChange() && !_isBusy;
-        foreach (var (button, isPossible) in new[] { (NewButton, canChange), (EditButton, canChange && Table.SelectedItem is not null), (RemoveButton, canChange && Table.SelectedItem is not null) })
+        var canChangeOne = canChange && _isAnswered && Table.SelectedItem is not null;
+        foreach (var (button, isPossible) in new[] { (NewButton, canChange && (_isAnswered || !_newNeedsList)), (EditButton, canChangeOne), (RemoveButton, canChangeOne) })
         {
             if (button is not null)
             {
@@ -158,13 +161,12 @@ internal sealed class PartList<T> : UserControl
         switch (answer.State)
         {
             case AnswerState.Here:
+                _isAnswered = true;
                 Show(answer.Value!, null);
                 break;
             case AnswerState.Missing:
+                _isAnswered = false;
                 Show([], CoreLanguage.T("Dieser Server kennt das noch nicht.", "This server does not know this yet."));
-                break;
-            case AnswerState.NotReached when Items.Count == 0:
-                Show(_known?.Invoke() ?? [], _offlineNote);
                 break;
             case AnswerState.NotReached:
                 Show(Items, _offlineNote);

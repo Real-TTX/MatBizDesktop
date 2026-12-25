@@ -285,6 +285,11 @@ internal sealed class FakeMatBiz : HttpMessageHandler
             return Error(HttpStatusCode.NotFound, ApiCodes.NotFound);
         }
 
+        if (Shell.Missing.Contains(path))
+        {
+            return Error(HttpStatusCode.NotFound, ApiCodes.NotFound); // an older server that has only the rest of the module
+        }
+
         if (_devices.Find(device => device.Host == uri.Authority && device.Key == key) is not { } known)
         {
             return Error(HttpStatusCode.Unauthorized, ApiCodes.Unauthorized);
@@ -375,7 +380,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
     {
         if (path == "changes")
         {
-            var changes = ChangesInstead?.Invoke(since) ?? notes.Changes(since, PageSize, string.Join(',', MoreModules));
+            var changes = ChangesInstead?.Invoke(since) ?? notes.Changes(since, PageSize, string.Join(',', MoreModules) + (notes.Modules.NewItem.UsesPurchasePrices ? "" : ",no-purchase-prices"));
             return Text(HttpStatusCode.OK, JsonSerializer.Serialize(changes, MatBizJson.Default.ChangesDto));
         }
 

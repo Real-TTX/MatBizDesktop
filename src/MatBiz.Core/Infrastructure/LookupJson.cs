@@ -1,15 +1,25 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using MatBiz.Contracts.Client;
+using MatBiz.Contracts.Contacts;
 using MatBiz.Contracts.Fields;
 using MatBiz.Contracts.Items;
 
 namespace MatBiz.Core.Infrastructure;
 
-/// <summary>What the forms of a company offer beside its records: the value lists, the categories of the items and the fields of its own by the kind of record. The cache keeps it as one JSON.</summary>
+/// <summary>
+/// What the forms of a company offer beside its records: the value lists, the categories of the items, the fields of its own by the kind of record and what a new record starts with. The cache
+/// keeps it as one JSON.
+/// </summary>
 internal sealed record LookupData(IReadOnlyList<LookupListDto> Lists, IReadOnlyList<CategoryDto> Categories, IReadOnlyDictionary<string, IReadOnlyList<CustomFieldDto>> Fields)
 {
     public static LookupData Empty { get; } = new([], [], new Dictionary<string, IReadOnlyList<CustomFieldDto>>());
+
+    /// <summary>What a new item starts with; null: the server does not say (an older one, or nothing is known yet).</summary>
+    public ItemDefaultsDto? NewItem { get; init; }
+
+    /// <summary>What a new contact starts with; null: the server does not say.</summary>
+    public ContactDefaultsDto? NewContact { get; init; }
 }
 
 /// <summary>
@@ -41,4 +51,6 @@ internal sealed class CustomFieldTypeConverter : JsonConverter<CustomFieldType>
 [JsonSerializable(typeof(List<LookupListDto>))]
 [JsonSerializable(typeof(List<CategoryDto>))]
 [JsonSerializable(typeof(List<CustomFieldDto>))]
+[JsonSerializable(typeof(ItemDefaultsDto))]
+[JsonSerializable(typeof(ContactDefaultsDto))]
 internal sealed partial class LookupJson : JsonSerializerContext;

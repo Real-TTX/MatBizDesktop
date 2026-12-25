@@ -392,6 +392,11 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         var addressPath = $"{contact}/addresses/{address["id"]}";
         await PartAsync("the address changed", "PUT", addressPath, new JsonObject { ["kind"] = "Shipping", ["city"] = "Laboe", ["revision"] = address["revision"]!.GetValue<long>() });
         await PartAsync("the address as it was", "PUT", addressPath, new JsonObject { ["kind"] = "Shipping", ["city"] = "Kiel", ["revision"] = address["revision"]!.GetValue<long>() });
+        var chosen = Guid.NewGuid().ToString("D");
+        var again = await PartAsync("an address with an id", "POST", contact + "/addresses", new JsonObject { ["id"] = chosen, ["kind"] = "Shipping", ["city"] = "Eutin" });
+        lines.Add($"it has the id: {again["id"]?.GetValue<string>() == chosen}");
+        again = await PartAsync("other words with its id", "POST", contact + "/addresses", new JsonObject { ["id"] = chosen, ["kind"] = "Shipping", ["city"] = "Malente" });
+        lines.Add($"it is the first one: {again["city"]}"); // what Records looks for after an answer that never came
         await PartAsync("the addresses", "GET", contact + "/addresses");
         await PartAsync("the address deleted", "DELETE", addressPath);
         await PartAsync("the address deleted again", "DELETE", addressPath);
@@ -399,10 +404,28 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await PartAsync("a person", "POST", "contacts", new JsonObject { ["id"] = person.Split('/')[1], ["kind"] = "Person", ["lastName"] = "Talk" });
         await PartAsync("the person in the company", "POST", contact + "/persons", new JsonObject { ["personId"] = person.Split('/')[1], ["position"] = "Test" });
         await PartAsync("the people", "GET", contact + "/persons");
+        foreach (var (who, other, path) in new[] { ("company", person, contact), ("person", contact, person) })
+        {
+            var linked = await PartAsync("the " + who + " that is linked", "GET", path);
+            lines.Add($"its main contact: {linked["mainContactId"]?.GetValue<string>() == other.Split('/')[1]} {linked["mainContactName"]} {linked["revision"]}");
+        }
+
         await PartAsync("the person out of it", "DELETE", $"{contact}/persons/{person.Split('/')[1]}");
         var note = await PartAsync("a note", "POST", contact + "/notes", new JsonObject { ["kind"] = "Call", ["text"] = "The talk of the tests" });
-        await PartAsync("the notes", "GET", contact + "/notes");
+        var notes = await PartAsync("the notes", "GET", contact + "/notes");
+        lines.Add($"the author is named: {notes[0]!["author"]?.GetValue<string>().Length > 0}");
         await PartAsync("the note deleted", "DELETE", $"{contact}/notes/{note["id"]}");
+        await PartAsync("a note with an id", "POST", contact + "/notes", new JsonObject { ["id"] = chosen, ["kind"] = "Note", ["text"] = "Once" });
+        again = await PartAsync("another note with its id", "POST", contact + "/notes", new JsonObject { ["id"] = chosen, ["kind"] = "Note", ["text"] = "Twice" });
+        lines.Add($"it is the first one: {again["text"]}");
+        await PartAsync("a note without words", "POST", contact + "/notes", new JsonObject { ["kind"] = "Note" });
+        var shut = $"contacts/{Guid.NewGuid():D}";
+        var closed = New(shut, "The talk of the tests");
+        closed["status"] = "Locked";
+        await PartAsync("a locked contact", "POST", "contacts", closed);
+        await PartAsync("a change of it", "PUT", shut, new JsonObject { ["kind"] = "Company", ["name"] = "Too late", ["revision"] = 1 });
+        await PartAsync("an address of it", "POST", shut + "/addresses", new JsonObject { ["kind"] = "Shipping", ["city"] = "Kiel" });
+        await PartAsync("a note about it", "POST", shut + "/notes", new JsonObject { ["kind"] = "Note", ["text"] = "It goes on" });
         await PartAsync("the person deleted", "DELETE", person);
         await PartAsync("the contact deleted", "DELETE", contact);
         await PartAsync("the addresses of nobody", "GET", contact + "/addresses");
@@ -412,10 +435,17 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await PartAsync("an item with a wrong GTIN", "POST", "items", gtin);
         var price = await PartAsync("a price", "POST", item + "/prices", new JsonObject { ["minQuantity"] = 10, ["price"] = 5 });
         await PartAsync("a price without one", "POST", item + "/prices", new JsonObject { ["minQuantity"] = 10 });
+        await PartAsync("a price below nothing", "POST", item + "/prices", new JsonObject { ["minQuantity"] = 10, ["price"] = -5 });
+        await PartAsync("a price that ends before it starts", "POST", item + "/prices", new JsonObject { ["minQuantity"] = 10, ["price"] = 5, ["validFrom"] = "2026-12-14", ["validTo"] = "2026-12-01" });
+        await PartAsync("a price with an id", "POST", item + "/prices", new JsonObject { ["id"] = chosen, ["minQuantity"] = 20, ["price"] = 4 });
+        again = await PartAsync("another price with its id", "POST", item + "/prices", new JsonObject { ["id"] = chosen, ["minQuantity"] = 20, ["price"] = 3 });
+        lines.Add($"it is the first one: {again["price"]?.GetValue<decimal>():0}");
         await PartAsync("the prices", "GET", item + "/prices");
         await PartAsync("the price deleted", "DELETE", $"{item}/prices/{price["id"]}");
         await PartAsync("the pictures", "GET", item + "/images");
         await PartAsync("the item deleted", "DELETE", item);
+        await PartAsync("what a new item starts with", "GET", "items/defaults");
+        await PartAsync("what a new contact starts with", "GET", "contacts/defaults");
         await PartAsync("the value lists", "GET", "lookups");
         await PartAsync("the fields of nothing", "GET", "fields/nobody.nothing");
         await AskAsync("the company of before", "GET", "me", key: key);

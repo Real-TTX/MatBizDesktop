@@ -8,8 +8,8 @@ using MatDesktop;
 namespace MatBiz.Pages;
 
 /// <summary>
-/// The form of a record of the cache (<see cref="FormPage"/> is its frame): it fills itself, stays open after saving with the answer of the server, shows what changed there while nothing is typed,
-/// and after a conflict the newer state when the person asks for it. A form calls <see cref="Load"/> at the end of its constructor.
+/// The form of a record of the cache (<see cref="FormPage"/> is its frame): it fills itself, stays open after saving with the answer of the server, shows what changed there while nothing is typed
+/// (also without a new revision: a right or a setting shows a field it hid before), and after a conflict the newer state when the person asks for it. A form calls <see cref="Load"/> at the end of its constructor.
 /// </summary>
 /// <typeparam name="T">The DTO of the record.</typeparam>
 internal abstract class RecordForm<T> : FormPage
@@ -85,6 +85,8 @@ internal abstract class RecordForm<T> : FormPage
         if ((conflict.Current as T ?? (_id is { } id ? Find(id) : null)) is { } now)
         {
             Fields.Clear();
+            _id = StateOf(now).Id; // a new record whose first try did arrive: from now on it is this one that is changed
+            Attempt.StartAnew();
             Take(now);
         }
 
@@ -99,13 +101,13 @@ internal abstract class RecordForm<T> : FormPage
         }
 
         var now = Find(id);
-        if (now is null != Record is null || (now is not null && StateOf(now).Revision > StateOf(Record!).Revision))
+        if (now is null != Record is null || (now is not null && IsNews(now, Record!)))
         {
             Take(now);
         }
     }
 
-    protected override void OnLookupsChanged() => Take(Record);
+    protected override void OnLookupsChanged() => Take(_id is { } id ? Find(id) ?? Record : null);
 
     protected sealed override async Task<bool> DeleteAsync()
     {
@@ -135,6 +137,12 @@ internal abstract class RecordForm<T> : FormPage
         Take(kept);
         Page.Message.Show(why, MatInfoSeverity.Info);
         return false;
+    }
+
+    private bool IsNews(T now, T shown)
+    {
+        var (revision, seen) = (StateOf(now).Revision, StateOf(shown).Revision);
+        return revision > seen || (revision == seen && !Cache.IsSame(now, shown));
     }
 
     private void Take(T? record)

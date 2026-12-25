@@ -48,7 +48,7 @@ public sealed class ContactTests : SyncWorld
         var input = ContactService.New(ContactKind.Company) with { Name = "Klangwerk", Email = "anna@klangwerk" };
         Assert.Empty(ContactService.ProblemsOf(input)); // only the server knows that this is no address
         var refused = await Assert.ThrowsAsync<BusinessException>(() => ContactService.SaveAsync(null, input, 0, new WriteAttempt()));
-        Assert.Equal("email", refused.Field);
+        Assert.Equal("Email", refused.Field);
         Assert.Empty(Cache.All<ContactDto>());
 
         // what is obvious never leaves this computer
@@ -104,6 +104,85 @@ public sealed class ContactTests : SyncWorld
         Assert.Equal(NoteKind.Call, note.Kind);
         await ContactService.RemoveNoteAsync(Hotel, note.Id, new WriteAttempt());
         Assert.Equal(2, (await ContactService.NotesAsync(Hotel)).Value!.Count);
+    }
+
+    [Fact]
+    public async Task The_line_below_a_name_follows_the_links_of_the_server()
+    {
+        Biz.Records().AddSample();
+        await Open();
+        var brandt = SampleCompany.IdOf(16);
+        Assert.Null(ContactService.LineBelow(ContactService.Find(brandt)!));
+        await ContactService.SavePersonAsync(Hotel, new LinkInput { PersonId = brandt, IsPrimary = true }, new WriteAttempt());
+        await SyncService.SyncNowAsync(); // the stream brings both, their revisions are the ones they had
+        Assert.Equal(("Thomas Brandt", "Hotel Hafenblick KG"), (ContactService.LineBelow(ContactService.Find(Hotel)!), ContactService.LineBelow(ContactService.Find(brandt)!)));
+        Assert.Equal((4L, 1L), (ContactService.Find(Hotel)!.Revision, ContactService.Find(brandt)!.Revision));
+
+        await ContactService.RemovePersonAsync(Hotel, brandt, new WriteAttempt());
+        await SyncService.SyncNowAsync();
+        Assert.Equal(("Miriam Petersen", null), (ContactService.LineBelow(ContactService.Find(Hotel)!), ContactService.LineBelow(ContactService.Find(brandt)!)));
+        Assert.Equal("Berta Muster", ContactService.LineBelow(new ContactDto { Name = "Nur hier", MainContactId = Guid.NewGuid(), MainContactName = "Berta Muster" })); // one the cache does not have
+    }
+
+    [Fact]
+    public async Task A_new_contact_has_the_country_of_the_server()
+    {
+        Biz.Records().NewContact = new ContactDefaultsDto("AT");
+        await Open();
+        await Lookups.RefreshAsync();
+        Assert.Equal("AT", ContactService.New(ContactKind.Person).Country);
+
+        Biz.Shell.Missing.Add("contacts/defaults"); // an older one does not say it, and fills it in itself
+        await Lookups.RefreshAsync();
+        var input = ContactService.New(ContactKind.Company);
+        Assert.Null(input.Country);
+        Assert.Equal("AT", (await ContactService.SaveAsync(null, input with { Name = "Tonstudio Kaiser" }, 0, new WriteAttempt())).Country);
+    }
+
+    [Fact]
+    public async Task Other_words_for_a_part_after_no_answer_never_make_a_second_one()
+    {
+        Biz.Records().AddSample();
+        await Open();
+        var address = new WriteAttempt();
+        Task SaveAddress(string city) => ContactService.SaveAddressAsync(Hotel, null, new AddressInput { Kind = AddressKind.Other, City = city }, null, address);
+        Biz.LostAnswers = 2; // the server did it, nobody heard of it
+        await Assert.ThrowsAsync<BusinessException>(() => SaveAddress("Plön"));
+        for (var press = 0; press < 2; press++)
+        {
+            var conflict = await Assert.ThrowsAsync<ConflictException>(() => SaveAddress("Laboe"));
+            Assert.Equal(("Dein erster Versuch ist schon gespeichert.", null), (conflict.Message, conflict.Current));
+        }
+
+        Assert.Equal(["Kiel", "Kiel", "Plön"], Biz.Records().AddressesOf(Hotel).Select(known => known.City));
+
+        var note = new WriteAttempt();
+        Task AddNote(string text) => ContactService.AddNoteAsync(Hotel, new Contracts.Contacts.NoteInput { Text = text }, note);
+        Biz.LostAnswers = 2;
+        await Assert.ThrowsAsync<BusinessException>(() => AddNote("Ruft an"));
+        await Assert.ThrowsAsync<ConflictException>(() => AddNote("Ruft morgen an"));
+        await AddNote("Ruft an"); // the same words: it is the same note
+        Assert.Equal(3, Biz.Records().NotesOf(Hotel).Count);
+
+        // it did not arrive: the new words are saved, and only they
+        Biz.Trouble = System.Net.HttpStatusCode.GatewayTimeout;
+        Biz.TroubleOnly = "POST";
+        await Assert.ThrowsAsync<BusinessException>(() => AddNote("Kommt am Montag"));
+        Biz.Trouble = null;
+        await AddNote("Kommt am Dienstag");
+        Assert.Equal((4, "Kommt am Dienstag"), (Biz.Records().NotesOf(Hotel).Count, Biz.Records().NotesOf(Hotel)[^1].Text));
+    }
+
+    [Fact]
+    public async Task A_locked_contact_takes_notes_and_nothing_else()
+    {
+        Biz.Records().AddSample();
+        await Open();
+        var locked = SampleCompany.IdOf(19);
+        await ContactService.AddNoteAsync(locked, new Contracts.Contacts.NoteInput { Text = "Hat angerufen" }, new WriteAttempt());
+        Assert.Single(Biz.Records().NotesOf(locked));
+        await Assert.ThrowsAsync<BusinessException>(() => ContactService.SaveAddressAsync(locked, null, new AddressInput { City = "Plön" }, null, new WriteAttempt()));
+        Assert.Empty(Biz.Records().AddressesOf(locked));
     }
 
     [Fact]

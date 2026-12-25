@@ -36,6 +36,28 @@ public static class Records
         return Task.Run(() => CreateAsync(kind, input, attempt, ct), CancellationToken.None);
     }
 
+    /// <summary>The record as the server has it at this moment, in the cache from now on; null: it is gone. Without an answer it is a <see cref="BusinessException"/>, as for a change.</summary>
+    public static Task<T?> FreshAsync<T>(Guid id, WriteAttempt attempt, string? type = null, CancellationToken ct = default)
+        where T : class
+    {
+        ArgumentNullException.ThrowIfNull(attempt);
+        var kind = CacheKinds.One<T>(type);
+        return Task.Run(RunAsync, CancellationToken.None);
+
+        async Task<T?> RunAsync()
+        {
+            var run = Writable(attempt);
+            try
+            {
+                return await ReadAsync(run, kind, id, seen: 0, ct).ConfigureAwait(false) is { } record ? run.Take(kind, id, record) : null;
+            }
+            catch (Exception exception) when (ApiErrors.IsServerFault(exception))
+            {
+                throw await ToldAsync(run, kind, id, attempt, exception, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     /// <summary>Saves a record the person changed. <paramref name="expectedRevision"/> is the one of the record the form was filled with.</summary>
     public static Task<T> SaveAsync<T>(Guid id, RecordInput input, long expectedRevision, WriteAttempt attempt, string? type = null, CancellationToken ct = default)
         where T : class
@@ -68,12 +90,12 @@ public static class Records
     }
 
     /// <summary>
-    /// Saves a part of a record that has a path of its own (an address of a contact, a price of an item): a new one, or the one of <paramref name="partId"/>. The server saves it at once, the record
-    /// itself stays as it is. The next question for the list of the parts brings it.
+    /// Saves a part of a record that has a path of its own: the one of <paramref name="partId"/>, or one that something else than an id tells from the others (a person of a company). The server saves
+    /// it at once, the record itself stays as it is. The next question for the list of the parts brings it.
     /// </summary>
     /// <param name="id">The record.</param>
     /// <param name="parts">The word of the path (<c>addresses</c>).</param>
-    /// <param name="partId">The part; null makes a new one.</param>
+    /// <param name="partId">The part; null: the input names it.</param>
     /// <param name="input">What the person typed.</param>
     /// <param name="revision">The revision the form was filled with, where the part has one.</param>
     /// <param name="attempt">The form's, made when it opened.</param>
@@ -84,6 +106,26 @@ public static class Records
     {
         ArgumentNullException.ThrowIfNull(input);
         return PartAsync(CacheKinds.One<T>(type), id, partId is null ? HttpMethod.Post : HttpMethod.Put, parts, partId, RecordInput.Body(input, null, revision), attempt, ct);
+    }
+
+    /// <summary>
+    /// Makes a new part of a record (an address of a contact, a price of an item). As a new record it gets its id here, so sending it again never makes a second one. A <see cref="ConflictException"/>
+    /// without a record says that an earlier try did arrive, with other words than these: the page goes back to the list of the parts.
+    /// </summary>
+    /// <param name="id">The record.</param>
+    /// <param name="parts">The word of the path (<c>addresses</c>).</param>
+    /// <param name="input">What the person typed.</param>
+    /// <param name="attempt">The form's, made when it opened.</param>
+    /// <param name="type">The kind of the record, where several have the same DTO.</param>
+    /// <param name="ct">Ends the waiting; the server may have done it all the same.</param>
+    public static Task CreatePartAsync<T>(Guid id, string parts, RecordInput input, WriteAttempt attempt, string? type = null, CancellationToken ct = default)
+        where T : class
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(parts);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(attempt);
+        var kind = CacheKinds.One<T>(type);
+        return Task.Run(() => CreatePartAsync(kind, id, $"{kind.Paths.Record(id)}/{parts}", input, attempt, ct), CancellationToken.None);
     }
 
     /// <summary>Deletes a part of a record; one that is gone already is no error. <paramref name="revision"/> is the one the person saw, where the part has one.</summary>
@@ -121,6 +163,44 @@ public static class Records
             attempt.StartAnew();
             run.Wake(); // the record may tell of its parts
         }
+    }
+
+    private static async Task CreatePartAsync<T>(CacheKind<T> kind, Guid id, string path, RecordInput input, WriteAttempt attempt, CancellationToken ct)
+        where T : class
+    {
+        var run = Writable(attempt);
+        for (var isAgain = false; ; isAgain = true)
+        {
+            var call = attempt.CallFor(HttpMethod.Post, path, RecordInput.Body(input, attempt.NewId, null));
+            try
+            {
+                if (attempt.Open is { } open && open != call && !await WasRefusedAsync(run, attempt, open, ct).ConfigureAwait(false) && await HasPartAsync(run, path, attempt.NewId, ct).ConfigureAwait(false))
+                {
+                    throw new ConflictException(SavedAlready, null);
+                }
+
+                await SendAsync(run, attempt, call, ct).ConfigureAwait(false);
+                break;
+            }
+            catch (MatBizApiException exception) when (exception.Code == "id_taken" && !isAgain)
+            {
+                attempt.StartAnew();
+            }
+            catch (Exception exception) when (ApiErrors.IsServerFault(exception))
+            {
+                throw await ToldAsync(run, kind, id, attempt, exception, ct).ConfigureAwait(false);
+            }
+        }
+
+        attempt.StartAnew();
+        run.Wake(); // the record may tell of its parts
+    }
+
+    /// <summary>The list of the parts has one with this id.</summary>
+    private static async Task<bool> HasPartAsync(SyncRun run, string path, Guid part, CancellationToken ct)
+    {
+        var list = await run.Client.GetAsync(path, MatBizJson.Default.JsonElement, ct).ConfigureAwait(false);
+        return list.ValueKind == JsonValueKind.Array && list.EnumerateArray().Any(entry => SyncRun.IdOf(entry) == part);
     }
 
     private static async Task<T> CreateAsync<T>(CacheKind<T> kind, RecordInput input, WriteAttempt attempt, CancellationToken ct)
@@ -263,21 +343,28 @@ public static class Records
     private static async Task RefuseWhenThereAsync<T>(SyncRun run, CacheKind<T> kind, Guid id, WriteAttempt attempt, WriteCall open, CancellationToken ct)
         where T : class
     {
-        if (attempt.State == AttemptState.Running)
-        {
-            try
-            {
-                await SendAsync(run, attempt, open, ct, isAskedAnew: false).ConfigureAwait(false);
-            }
-            catch (MatBizApiException) when (attempt.State == AttemptState.Settled)
-            {
-                return; // the first words were refused: these may go
-            }
-        }
-
-        if (await ReadAsync(run, kind, id, seen: 0, ct).ConfigureAwait(false) is { } there)
+        if (!await WasRefusedAsync(run, attempt, open, ct).ConfigureAwait(false) && await ReadAsync(run, kind, id, seen: 0, ct).ConfigureAwait(false) is { } there)
         {
             throw Conflict(run, kind, id, there);
+        }
+    }
+
+    /// <summary>The server was still working on an open call and says now that it did nothing: other words may go. False: a look has to tell.</summary>
+    private static async Task<bool> WasRefusedAsync(SyncRun run, WriteAttempt attempt, WriteCall open, CancellationToken ct)
+    {
+        if (attempt.State != AttemptState.Running)
+        {
+            return false;
+        }
+
+        try
+        {
+            await SendAsync(run, attempt, open, ct, isAskedAnew: false).ConfigureAwait(false);
+            return false;
+        }
+        catch (MatBizApiException) when (attempt.State == AttemptState.Settled)
+        {
+            return true;
         }
     }
 
@@ -323,6 +410,8 @@ public static class Records
     }
 
     private static string ChangedMeanwhile => T("Dieser Datensatz wurde inzwischen geändert.", "This record has been changed meanwhile.");
+
+    private static string SavedAlready => T("Dein erster Versuch ist schon gespeichert.", "Your first try is saved already.");
 
     private static ConflictException Conflict<T>(SyncRun run, CacheKind<T> kind, Guid id, JsonElement current)
         where T : class =>

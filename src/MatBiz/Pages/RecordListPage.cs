@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Input;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
@@ -13,7 +14,7 @@ namespace MatBiz.Pages;
 /// and draws itself again when a record of its kind changes; the chosen row stays the chosen one. Without the server or the right the buttons that change something are off and a sentence says why.
 /// </summary>
 /// <typeparam name="T">The DTO of the records.</typeparam>
-internal abstract class RecordListPage<T> : UserControl
+internal abstract class RecordListPage<T> : UserControl, ITakesFocus
     where T : class
 {
     private readonly string _writeRight;
@@ -57,7 +58,10 @@ internal abstract class RecordListPage<T> : UserControl
 
     internal Button DeleteButton { get; } = Ui.Button("trash", CoreLanguage.T("Löschen", "Delete"), "MatButton.Danger");
 
-    /// <summary>What the empty table says: there is nothing yet, or nothing that fits the search.</summary>
+    /// <summary>The keyboard goes on at the chosen row.</summary>
+    public void TakeFocus(NavigationMethod method) => List.Table.FocusChosen(method);
+
+    /// <summary>What the empty table says when the company has none of these records.</summary>
     protected abstract string EmptyText { get; }
 
     /// <summary>Opens the form of a record; null: of a new one.</summary>
@@ -75,7 +79,6 @@ internal abstract class RecordListPage<T> : UserControl
     /// <summary>Reads the cache again.</summary>
     protected virtual void Refresh()
     {
-        List.Table.EmptyText = Cache.All<T>().Count > 0 ? CoreLanguage.T("Nichts gefunden", "Nothing found") : SyncService.Status.IsFilling ? CoreLanguage.T("Wird geladen …", "Loading …") : EmptyText;
         List.Refresh();
         UpdateActions();
     }
@@ -115,8 +118,13 @@ internal abstract class RecordListPage<T> : UserControl
         }
     }
 
+    /// <summary>There is nothing yet, or nothing that fits the search; while the records are still on their way nobody can say so.</summary>
+    private void ShowEmptyText() => List.Table.EmptyText = Cache.All<T>().Count > 0 ? CoreLanguage.T("Nichts gefunden", "Nothing found")
+        : SyncService.Status is { IsFilling: true } or { State: SyncState.Syncing, LastSync: null } ? CoreLanguage.T("Wird geladen …", "Loading …") : EmptyText;
+
     private void UpdateActions()
     {
+        ShowEmptyText();
         var isChosen = List.Table.SelectedItem is not null;
         NewButton.IsEnabled = WriteAccess.Has(_writeRight);
         EditButton.IsEnabled = isChosen;

@@ -1,4 +1,5 @@
 using MatBiz.Contracts.Client;
+using MatBiz.Contracts.Contacts;
 using MatBiz.Contracts.Fields;
 using MatBiz.Contracts.Items;
 using MatBiz.Core.Infrastructure;
@@ -7,8 +8,8 @@ using MatBiz.Core.Models;
 namespace MatBiz.Core.Business;
 
 /// <summary>
-/// What the forms of the open company offer beside its records: the value lists (units, groups, salutations), the categories of the items and the fields the company made itself. The stream of the
-/// changes does not have them: they are asked for when a company opens and with every new answer about who is signed in, and the cache keeps them, so a form can be read without the server.
+/// What the forms of the open company offer beside its records: the value lists (units, groups, salutations), the categories of the items, the fields the company made itself and what a new record
+/// starts with. The stream of the changes does not have them: they are asked for when a company opens and with every new answer about who is signed in, and the cache keeps them, so a form can be read without the server.
 /// Reading never waits.
 /// </summary>
 public static class Lookups
@@ -67,6 +68,12 @@ public static class Lookups
     public static IReadOnlyList<CustomFieldDto> FieldsOf(string recordType) =>
         [.. (Now.Fields.GetValueOrDefault(recordType) ?? []).Where(field => field.Active).OrderBy(field => field.SortOrder).ThenBy(field => field.Label, StringComparer.CurrentCulture)];
 
+    /// <summary>What a new item of the company starts with, and whether it keeps purchase prices; null: the server does not say.</summary>
+    public static ItemDefaultsDto? NewItem => Now.NewItem;
+
+    /// <summary>What a new contact of the company starts with; null: the server does not say.</summary>
+    public static ContactDefaultsDto? NewContact => Now.NewContact;
+
     /// <summary>Asks the server for everything again. What it does not answer stays as it was. False: another company is open by now, or the server was not reached.</summary>
     public static async Task<bool> RefreshAsync(CancellationToken ct = default)
     {
@@ -80,7 +87,9 @@ public static class Lookups
         var lists = ShellService.AskAsync("lookups", LookupJson.Default.ListLookupListDto, ct);
         var categories = Session.HasModule("items") ? ShellService.AskAsync("items/categories", LookupJson.Default.ListCategoryDto, ct) : Task.FromResult(new ServerAnswer<List<CategoryDto>>(AnswerState.Missing));
         var fields = types.ToDictionary(type => type, type => ShellService.AskAsync("fields/" + Uri.EscapeDataString(type), LookupJson.Default.ListCustomFieldDto, ct));
-        await Task.WhenAll([lists, categories, .. fields.Values]).ConfigureAwait(false);
+        var newItem = Session.HasModule("items") ? ShellService.AskAsync("items/defaults", LookupJson.Default.ItemDefaultsDto, ct) : Task.FromResult(new ServerAnswer<ItemDefaultsDto>(AnswerState.Missing));
+        var newContact = Session.HasModule("contacts") ? ShellService.AskAsync("contacts/defaults", LookupJson.Default.ContactDefaultsDto, ct) : Task.FromResult(new ServerAnswer<ContactDefaultsDto>(AnswerState.Missing));
+        await Task.WhenAll([lists, categories, newItem, newContact, .. fields.Values]).ConfigureAwait(false);
         if (!Session.IsCurrent(access.Client))
         {
             return false;
@@ -89,7 +98,11 @@ public static class Lookups
         var data = new LookupData(
             Or(await lists.ConfigureAwait(false), before.Lists),
             Or(await categories.ConfigureAwait(false), before.Categories),
-            fields.ToDictionary(field => field.Key, field => Or(field.Value.Result, before.Fields.GetValueOrDefault(field.Key) ?? [])));
+            fields.ToDictionary(field => field.Key, field => Or(field.Value.Result, before.Fields.GetValueOrDefault(field.Key) ?? [])))
+        {
+            NewItem = OrOne(await newItem.ConfigureAwait(false), before.NewItem),
+            NewContact = OrOne(await newContact.ConfigureAwait(false), before.NewContact),
+        };
         Remember(access.KeyId, company, data);
         Changed?.Invoke(null, EventArgs.Empty);
         return lists.Result.State == AnswerState.Here;
@@ -98,6 +111,14 @@ public static class Lookups
         {
             AnswerState.Here => answer.Value!,
             AnswerState.Missing => [],
+            _ => known,
+        };
+
+        static T? OrOne<T>(ServerAnswer<T> answer, T? known)
+            where T : class => answer.State switch
+        {
+            AnswerState.Here => answer.Value,
+            AnswerState.Missing => null,
             _ => known,
         };
     }

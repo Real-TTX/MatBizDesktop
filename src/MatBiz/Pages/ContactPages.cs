@@ -123,6 +123,8 @@ internal sealed class ContactForm : RecordForm<ContactDto>
     private readonly TabItem _noteTab = new() { Header = T("Notizen", "Notes") };
     private readonly TabItem _fieldTab = new() { Header = T("Eigene Felder", "Custom fields") };
     private readonly CustomFieldsPanel _customFields;
+    private bool _isFollowing; // the switch is set by the form, not by the person
+    private bool _isBusinessChosen;
 
     /// <param name="id">The contact; null: a new one.</param>
     /// <param name="kind">What a new one starts as.</param>
@@ -181,8 +183,16 @@ internal sealed class ContactForm : RecordForm<ContactDto>
                 MatFormFields.Pair(Fields.Add("vatId", T("USt-IdNr.", "VAT ID"), _vatId, tab: _generalTab), Fields.Add("buyerReference", T("Leitweg-ID", "Buyer reference"), _buyerReference, tab: _generalTab)),
             },
         };
-        _kind.SelectionChanged += (_, _) => ShowParts();
-        _isBusiness.IsCheckedChanged += (_, _) => ShowParts();
+        _kind.SelectionChanged += (_, _) =>
+        {
+            FollowKind();
+            ShowParts();
+        };
+        _isBusiness.IsCheckedChanged += (_, _) =>
+        {
+            _isBusinessChosen |= !_isFollowing;
+            ShowParts();
+        };
         _generalTab.Content = Rows(
             MatFormFields.Pair(Fields.Add("kind", T("Art", "Type"), _kind, tab: _generalTab), _numberField),
             _company,
@@ -213,8 +223,8 @@ internal sealed class ContactForm : RecordForm<ContactDto>
             _furtherAddresses);
 
         Persons = new PartList<ContactLinkDto>(T("Personen", "People"), AtHome(ct => ContactService.PersonsAsync(Record!.Id, ct)), person => person.PersonId, () => CanChange)
-            .Texts(T("Noch keine Personen", "No people yet"), T("Offline stehen hier nur die Personen, die auf diesem Computer sind.", "Offline, only the people on this computer are shown here."), KnownPersons)
-            .WithNew(T("Person hinzufügen", "Add person"), () => Open(new PersonForm(Record!, null, [.. Persons!.Items.Select(link => link.PersonId)])))
+            .Texts(T("Noch keine Personen", "No people yet"), T("Personen zeigt nur der Server.", "Only the server shows people."))
+            .WithNew(T("Person hinzufügen", "Add person"), () => Open(new PersonForm(Record!, null, [.. Persons!.Items.Select(link => link.PersonId)])), needsList: true)
             .WithEdit(person => Open(new PersonForm(Record!, person, [])))
             .WithRemove(Page, T("Zuordnung lösen", "End link"), person => (F("Zuordnung von „{0}“ lösen?", "End the link to “{0}”?", person.PersonName), T("Die Person bleibt erhalten.", "The person stays.")),
                 (person, attempt) => ContactService.RemovePersonAsync(Record!.Id, person.PersonId, attempt));
@@ -225,15 +235,14 @@ internal sealed class ContactForm : RecordForm<ContactDto>
             .AddColumn(T("Haupt", "Main"), "70", person => BizCells.Check(person.IsPrimary, T("Hauptansprechpartner", "Main contact person")));
         _personTab.Content = Rows(Persons);
 
-        Notes = new PartList<NoteDto>(T("Notizen", "Notes"), AtHome(ct => ContactService.NotesAsync(Record!.Id, ct)), note => note.Id, () => CanChange)
+        Notes = new PartList<NoteDto>(T("Notizen", "Notes"), AtHome(ct => ContactService.NotesAsync(Record!.Id, ct)), note => note.Id, () => IsAtHome && WriteAccess.Has(ContactService.WriteRight))
             .Texts(T("Noch keine Notizen", "No notes yet"), T("Notizen zeigt nur der Server.", "Only the server shows notes."))
             .WithNew(T("Neue Notiz", "New note"), () => Open(new NoteForm(Record!)))
             .WithRemove(Page, T("Löschen", "Delete"), note => (T("Notiz löschen?", "Delete the note?"), note.Text.Length > 120 ? note.Text[..120] + " …" : note.Text), (note, attempt) => ContactService.RemoveNoteAsync(Record!.Id, note.Id, attempt));
         Notes.Table
-            .AddColumn(T("Wann", "When"), "150", note => MatTable.TextCell(Formats.When(new DateTimeOffset(DateTime.SpecifyKind(note.OccurredAt, DateTimeKind.Utc))), "Mat.TextMuted"))
+            .AddColumn(T("Wann", "When"), "160", note => MatTable.TwoLineCell(Formats.When(new DateTimeOffset(DateTime.SpecifyKind(note.OccurredAt, DateTimeKind.Utc))), note.Author ?? ""))
             .AddColumn(T("Art", "Type"), "80", note => MatTable.TextCell(BizCells.NameOf(note.Kind)))
-            .AddColumn("Text", "*", note => BizCells.Long(note.Text))
-            .AddColumn(T("Von", "By"), "120", note => MatTable.TextCell(note.Author ?? "", "Mat.TextMuted"));
+            .AddColumn("Text", "*", note => BizCells.Long(note.Text));
         _noteTab.Content = Rows(Notes);
         _fieldTab.Content = Rows(_customFields);
         Tabs = new TabControl { Items = { _generalTab, _addressTab, _personTab, _noteTab, _fieldTab } };
@@ -252,6 +261,12 @@ internal sealed class ContactForm : RecordForm<ContactDto>
 
     internal CustomFieldsPanel CustomFields => _customFields;
 
+    internal ComboBox KindChoice => _kind;
+
+    internal ComboBox CountryChoice => _country;
+
+    internal ToggleSwitch BusinessSwitch => _isBusiness;
+
     internal TextBox NameBox => _name;
 
     internal TextBox NumberBox => _number;
@@ -264,7 +279,9 @@ internal sealed class ContactForm : RecordForm<ContactDto>
 
     protected override string? WebUrl => Record is { } contact ? ContactService.WebUrlOf(contact.Id) : null;
 
-    protected override string? ReasonNotToSave => Record?.Status == ContactStatus.Locked ? T("Der Kontakt ist gesperrt, du kannst ihn nur lesen.", "The contact is locked, you can only read it.") : null;
+    /// <summary>The server takes notes about a locked contact, nothing else. Who can change nothing here anyway reads why in the note itself.</summary>
+    protected override string? ReasonNotToSave => Record?.Status == ContactStatus.Locked && WriteAccess.Has(ContactService.WriteRight)
+        ? T("Der Kontakt ist gesperrt, du kannst nur Notizen schreiben.", "The contact is locked, you can only write notes.") : null;
 
     protected override (Guid Id, long Revision) StateOf(ContactDto record) => (record.Id, record.Revision);
 
@@ -272,6 +289,7 @@ internal sealed class ContactForm : RecordForm<ContactDto>
 
     protected override void Fill(ContactDto? record)
     {
+        (_isFollowing, _isBusinessChosen) = (true, false);
         var input = record is null ? ContactService.New(_firstKind) : ContactService.InputOf(record);
         if (record is null && _firstRole == ContactRole.Supplier)
         {
@@ -304,8 +322,9 @@ internal sealed class ContactForm : RecordForm<ContactDto>
         _street.Text = input.Street;
         _postalCode.Text = input.PostalCode;
         _city.Text = input.City;
-        ChoiceBox.Set(_country, Countries.All, input.Country, "–");
+        ChoiceBox.Set(_country, Countries.All, input.Country, record is null ? CompanyDefault : "–");
         _customFields.Show(input.CustomFields);
+        _isFollowing = false;
         ShowParts();
     }
 
@@ -366,6 +385,17 @@ internal sealed class ContactForm : RecordForm<ContactDto>
 
     private static string LineOf(AddressDto address) => string.Join(", ", new[] { address.Street, CityOf(address) }.Where(part => !string.IsNullOrWhiteSpace(part)));
 
+    /// <summary>A new company is a business customer and a new person is none, until somebody says otherwise.</summary>
+    private void FollowKind()
+    {
+        if (Record is null && !_isFollowing && !_isBusinessChosen)
+        {
+            _isFollowing = true;
+            _isBusiness.IsChecked = ChoiceBox.ValueOf(_kind, ContactKind.Company) == ContactKind.Company;
+            _isFollowing = false;
+        }
+    }
+
     /// <summary>The parts that belong to a company or a person, and those that only a saved contact has.</summary>
     private void ShowParts()
     {
@@ -380,9 +410,6 @@ internal sealed class ContactForm : RecordForm<ContactDto>
             Tabs.SelectedItem = _generalTab;
         }
     }
-
-    private IReadOnlyList<ContactLinkDto> KnownPersons() => Record is not { } company ? []
-        : [.. ContactService.PersonsOf(company.Id).Select(person => new ContactLinkDto(person.Id, person.Id, person.Name, company.Id, company.Name, null, null, person.Email, person.Phone, false, 0))];
 
     private void Open(Control form) => Ui.MainOf(this)?.Show(ContactPages.Key, form);
 }
@@ -439,9 +466,16 @@ internal sealed class AddressForm : FormPage
 
     protected override async Task ReloadAsync(ConflictException conflict)
     {
+        if (_address is null)
+        {
+            await base.ReloadAsync(conflict); // the first try of a new one did arrive
+            return;
+        }
+
         var answer = await ContactService.AddressesAsync(_contact.Id);
         if (answer.Value?.Find(address => address.Id == _address?.Id) is { } now)
         {
+            Fields.Clear();
             Fill(now);
         }
         else
@@ -459,7 +493,7 @@ internal sealed class AddressForm : FormPage
         _street.Text = address?.Street;
         _postalCode.Text = address?.PostalCode;
         _city.Text = address?.City;
-        ChoiceBox.Set(_country, Countries.All, address?.Country ?? _contact.Country ?? Session.Company?.Country, "–");
+        ChoiceBox.Set(_country, Countries.All, address?.Country ?? _contact.Country ?? Lookups.NewContact?.Country, address is null ? CompanyDefault : "–");
         _isDefault.IsChecked = address?.IsDefault == true;
         MarkClean();
     }

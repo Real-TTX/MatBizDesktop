@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Input;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
 using MatBiz.Core.Models;
@@ -14,6 +15,12 @@ internal interface IKeepsInput
     bool HasUnsavedInput { get; }
 }
 
+/// <summary>A page that knows where the keyboard goes on when it takes the place of a page that had it.</summary>
+internal interface ITakesFocus
+{
+    void TakeFocus(NavigationMethod method);
+}
+
 /// <summary>
 /// The frame of every form that saves something at the server: "Speichern", "Zurück", "Im Browser öffnen" and, away from them, "Löschen"; the error at its field, the bar for a record somebody else
 /// changed, the sentence that says why nothing can be saved. It belongs to the company that was open when it was made. What a person typed stays until they save it or say that it may go, also when
@@ -21,13 +28,13 @@ internal interface IKeepsInput
 /// <para>A form registers its fields with <see cref="Fields"/> and its inputs with <see cref="Input{T}"/>, calls <see cref="Show"/> once in its constructor and <see cref="MarkClean"/> whenever it
 /// was filled. The form of a record of the cache is a <see cref="RecordForm{T}"/>; this one alone is the frame for a part of a record (an address, a price).</para>
 /// </summary>
-internal abstract class FormPage : UserControl, IKeepsInput
+internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
 {
     private readonly string _writeRight;
     private readonly string? _deleteRight;
     private readonly (Guid? Connection, Guid? Company) _home = Here;
     private readonly string _company = Session.Company?.Name ?? "";
-    private readonly List<Func<string?>> _inputs = [];
+    private readonly List<(Control Control, Func<string?> Shown)> _inputs = [];
     private readonly OfflineNote _note;
     private string _clean = "";
     private bool _isBusy;
@@ -98,6 +105,13 @@ internal abstract class FormPage : UserControl, IKeepsInput
         ? T("Ohne Verbindung zum Server lässt sich nichts speichern, deine Eingaben bleiben hier stehen.", "Nothing can be saved without a connection to the server, your input stays here.")
         : F("Das gehört zu {0}, wechsle zum Speichern dorthin.", "This belongs to {0}, switch there to save it.", _company);
 
+    /// <summary>The first choice of a new record while the server does not say what the company set: it fills it in when it saves.</summary>
+    protected static string CompanyDefault => T("Vorgabe der Firma", "Company default");
+
+    /// <summary>The keyboard goes on at the first input.</summary>
+    public void TakeFocus(NavigationMethod method) =>
+        _inputs.Select(input => input.Control).FirstOrDefault(control => control is { Focusable: true, IsEffectivelyVisible: true, IsEffectivelyEnabled: true })?.Focus(method);
+
     /// <summary>Asks whether what was typed may go.</summary>
     internal static Task<bool> AskToDiscardAsync(Window? owner) => ConfirmDialog.AskAsync(owner, T("Änderungen verwerfen?", "Discard changes?"),
         T("Was du eingegeben hast, ist noch nicht gespeichert.", "What you entered has not been saved yet."), T("Verwerfen", "Discard"), isDestructive: true);
@@ -133,8 +147,13 @@ internal abstract class FormPage : UserControl, IKeepsInput
     /// <summary>The server has it. <paramref name="isUntouched"/>: nothing was typed while it was on its way, so the form can be filled with the answer.</summary>
     protected abstract void OnSaved(bool isUntouched);
 
-    /// <summary>"Neu laden": the form shows the record as it is now, the input goes.</summary>
-    protected virtual Task ReloadAsync(ConflictException conflict) => Task.CompletedTask;
+    /// <summary>"Neu laden": the form shows the record as it is now, the input goes. A part of a record that cannot be shown again goes back to the list, which has it.</summary>
+    protected virtual Task ReloadAsync(ConflictException conflict)
+    {
+        MarkClean();
+        Ui.MainOf(this)?.GoBack();
+        return Task.CompletedTask;
+    }
 
     /// <summary>Asks and deletes; true when the record is gone and the form can go too.</summary>
     protected virtual Task<bool> DeleteAsync() => Task.FromResult(false);
@@ -162,7 +181,7 @@ internal abstract class FormPage : UserControl, IKeepsInput
             CustomFieldsPanel fields => () => fields.Signature,
             _ => throw new ArgumentException($"A {control.GetType().Name} is no input this form can compare.", nameof(control)),
         };
-        _inputs.Add(shown);
+        _inputs.Add((control, shown));
         return control;
     }
 
@@ -190,7 +209,7 @@ internal abstract class FormPage : UserControl, IKeepsInput
         _note.Refresh();
     }
 
-    private string Signature() => string.Join('\u001f', _inputs.Select(input => input() ?? ""));
+    private string Signature() => string.Join('\u001f', _inputs.Select(input => input.Shown() ?? ""));
 
     private async Task RunSaveAsync()
     {
@@ -298,5 +317,7 @@ internal abstract class FormPage : UserControl, IKeepsInput
         {
             OnLookupsChanged();
         }
+
+        Refresh(); // what the company set may show or hide a field
     });
 }

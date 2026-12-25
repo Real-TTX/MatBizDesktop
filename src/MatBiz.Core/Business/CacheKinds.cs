@@ -77,6 +77,9 @@ public sealed class CacheKind<T> : CacheKind
         }
     }
 
+    /// <summary>Both hold the same, field by field.</summary>
+    internal bool IsSame(T one, T other) => ReferenceEquals(one, other) || JsonSerializer.Serialize(one, _json) == JsonSerializer.Serialize(other, _json);
+
     /// <summary>The title or the search text of a record. One that cannot be made is empty: the record keeps its place in the list.</summary>
     internal string WordsOf(Func<T, string> make, T record)
     {
