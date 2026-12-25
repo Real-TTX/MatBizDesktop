@@ -30,7 +30,7 @@ public sealed partial class LanguageTests : IDisposable
     private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { "Deutsch" };
 
     /// <summary>Places of the sample company: data of the server, no text of the program.</summary>
-    private static readonly string[] Places = ["Lübeck", "Kaistraße"];
+    private static readonly string[] Places = ["Lübeck", "Kaistraße", "Mühlenweg"];
 
     private readonly TestData _data;
 

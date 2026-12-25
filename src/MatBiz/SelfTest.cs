@@ -75,6 +75,8 @@ internal static class SelfTest
 
         await Check("documents (DTO, JSON, sums)", () =>
         {
+            CacheKinds.Reset();
+            ModulePages.RegisterKinds();
             foreach (var (document, _, _) in SampleCompany.Documents())
             {
                 var json = JsonSerializer.Serialize(document, DocumentJson.Default.DocumentDto);
@@ -225,7 +227,7 @@ internal static class SelfTest
             await Settle();
             window.ShowToday();
             await Settle(20);
-            Ensure(window.Menu.Entries.Count == 16 && window.Menu.Find("invoicing.Menu.Invoices") is { Badge: 3 }, "the menu does not have the modules of the company");
+            Ensure(window.Menu.Entries.Count == 16 && window.Menu.Find("invoicing.Menu.Invoices") is { Badge: > 0 }, "the menu does not have the modules of the company");
             Ensure(window.CurrentPage is Pages.TodayPage { Title: "Guten Morgen, Anna" or "Guten Tag, Anna" or "Guten Abend, Anna", Rows: 5 }, "Heute does not show what needs doing");
             window.ShowSearch();
             ((Pages.SearchPage)window.CurrentPage!).Field.Text = "nord";

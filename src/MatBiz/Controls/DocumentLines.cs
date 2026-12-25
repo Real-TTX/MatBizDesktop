@@ -151,13 +151,13 @@ internal sealed class DocumentLines : UserControl
     private MatTable<LineRow> Build(Guid? chosen = null)
     {
         var table = new MatTable<LineRow>(T("Positionen", "Lines")) { MinHeight = 120, EmptyText = T("Noch keine Positionen", "No lines yet") };
-        table.AddColumn(T("Pos.", "No."), "34", row => MatTable.TextCell(row.Position.ToString(System.Globalization.CultureInfo.CurrentCulture), "Mat.TextMuted"));
+        table.AddColumn(T("Pos.", "No."), "30", row => MatTable.TextCell(row.Position.ToString(System.Globalization.CultureInfo.CurrentCulture), "Mat.TextMuted"));
         table.AddColumn(T("Artikel", "Item"), "*", row => MatTable.TwoLineCell(row.Line.Name ?? "", string.Join(" · ", new[] { row.Line.ItemNumber, FirstLine(row.Line.Description) }.Where(word => !string.IsNullOrWhiteSpace(word)))));
         if (_isWide)
         {
             table.AddColumn(T("Menge", "Quantity"), "62", row => Number(row, Formats.Quantity(row.Line.Quantity)), alignRight: true);
             table.AddColumn(T("Einheit", "Unit"), "80", row => MatTable.TextCell(row.IsText ? "" : row.Line.Unit ?? "", "Mat.TextMuted"));
-            table.AddColumn(T("Einzelpreis", "Unit price"), "96", row => Number(row, Price(row)), alignRight: true);
+            table.AddColumn(T("Einzelpreis", "Unit price"), "92", row => Number(row, Price(row)), alignRight: true);
             table.AddColumn(T("Rabatt", "Discount"), "58", row => Number(row, row.Line.DiscountPercent == 0 ? "–" : Formats.Quantity(row.Line.DiscountPercent) + " %"), alignRight: true);
             if (_showsTax)
             {
