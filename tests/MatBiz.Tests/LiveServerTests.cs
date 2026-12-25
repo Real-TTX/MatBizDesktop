@@ -497,6 +497,43 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         lines.Add($"now: {turned["input"]?["priceMode"]} {string.Join(' ', turned["input"]!["lines"]!.AsArray().Select(line => $"{line!["unitPrice"]!.GetValue<decimal>():0.00}{(turned["kept"]!.AsArray().Any(kept => kept!.GetValue<string>() == line["id"]?.GetValue<string>()) ? " kept" : "")}"))}");
         await PartAsync("a document nobody has", "GET", $"sales/orders/{Guid.NewGuid():D}");
 
+        // the goods of an item: its places, a booking in and out, a count, a move, a stocktake, an order to a supplier, a delivery note. Only with a server that has these modules.
+        async Task TalkOfStockAsync()
+        {
+            var modules = (await AskAsync("the modules", "GET", "me", key: key, company: company))!["modules"]!.AsArray().Select(module => module!["id"]!.GetValue<string>()).ToList();
+            lines.RemoveAt(lines.Count - 1);
+            if (!modules.Contains("stock") || !modules.Contains("purchasing"))
+            {
+                return;
+            }
+
+            await PartAsync("the state of the stock", "GET", "stock/summary");
+            await PartAsync("the levels", "GET", "stock/levels?pageSize=1");
+            var places = (await PartAsync("the locations", "GET", "stock/locations")).AsArray();
+            var goods = Guid.NewGuid().ToString("D");
+            await PartAsync("goods", "POST", "items", new JsonObject { ["id"] = goods, ["name"] = "The talk of the tests", ["kind"] = "Product", ["tracksStock"] = true });
+            JsonObject Booking(int quantity) => new() { ["id"] = Guid.NewGuid().ToString("D"), ["itemId"] = goods, ["quantity"] = quantity };
+            await PartAsync("goods in", "POST", "stock/bookings", Booking(5));
+            await PartAsync("goods out", "POST", "stock/bookings", Booking(-2));
+            await PartAsync("more out than there is", "POST", "stock/bookings", Booking(-100));
+            await PartAsync("counted", "POST", "stock/counts", new JsonObject { ["id"] = Guid.NewGuid().ToString("D"), ["itemId"] = goods, ["counted"] = 4, ["note"] = "Count" });
+            if (places.Count > 1)
+            {
+                await PartAsync("a move", "POST", "stock/transfers", new JsonObject { ["id"] = Guid.NewGuid().ToString("D"), ["itemId"] = goods, ["quantity"] = 1, ["fromLocationId"] = places[0]!["id"]!.GetValue<string>(), ["toLocationId"] = places[1]!["id"]!.GetValue<string>() });
+            }
+
+            await PartAsync("the movements", "GET", $"stock/movements?item={goods}&pageSize=1");
+            await PartAsync("the stocktakes", "GET", "stock/stocktakes?pageSize=1");
+            await PartAsync("the orders to suppliers", "GET", "purchasing/orders?pageSize=1");
+            await PartAsync("what a new order starts with", "POST", "purchasing/orders/prepare", []);
+            await PartAsync("the terms", "GET", "purchasing/conditions?pageSize=1");
+            await PartAsync("what is expected", "GET", "purchasing/receipts/expected");
+            await PartAsync("the proposal", "GET", "purchasing/reorder-proposal");
+            await PartAsync("a receipt nobody has", "GET", $"purchasing/receipts/{Guid.NewGuid():D}");
+            await PartAsync("the delivery notes", "GET", "sales/deliveries?pageSize=1");
+            await PartAsync("a delivery note nobody has", "GET", $"sales/deliveries/{Guid.NewGuid():D}");
+        }
+
         var (contact, item) = ($"contacts/{Guid.NewGuid():D}", $"items/{Guid.NewGuid():D}");
         JsonObject New(string path, string words) => new() { ["id"] = path.Split('/')[1], ["name"] = words };
         await PartAsync("a contact", "POST", "contacts", New(contact, "The talk of the tests"));
@@ -557,6 +594,7 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await PartAsync("the prices", "GET", item + "/prices");
         await PartAsync("the price deleted", "DELETE", $"{item}/prices/{price["id"]}");
         await PartAsync("the pictures", "GET", item + "/images");
+        await TalkOfStockAsync();
         await PartAsync("the item deleted", "DELETE", item);
         await PartAsync("what a new item starts with", "GET", "items/defaults");
         await PartAsync("what a new contact starts with", "GET", "contacts/defaults");

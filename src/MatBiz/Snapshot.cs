@@ -293,7 +293,7 @@ internal static class Snapshot
         Shot("stock-booking");
         window.Show(StockService.MenuKey, new StocktakeForm(SampleStock.OpenStocktake));
         Shot("stocktake");
-        window.Show(StockService.MenuKey, new StocktakeCountForm(SampleStock.OpenStocktake, null));
+        window.Show(StockService.MenuKey, new StocktakeCountForm(SampleStock.OpenStocktake, SampleStock.Belt));
         Shot("stocktake-count");
         window.Show(StockService.MenuKey, new MovementsPage());
         Shot("movements");

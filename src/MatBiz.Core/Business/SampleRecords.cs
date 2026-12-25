@@ -36,6 +36,7 @@ internal static partial class SampleCompany
         var stock = new SampleStock();
         return stock.Locations.Select(location => (StockService.LocationType, location.Id, (object)location))
             .Concat(stock.ReorderLevels.Keys.Select(item => (StockService.LevelType, item, (object)stock.LevelOf(item))))
+            .Append((StockService.OverviewType, stock.Overview().Id, stock.Overview()))
             .Concat(stock.Stocktakes.Values.Select(stocktake => (StocktakeService.Type, stocktake.Id, (object)stocktake)))
             .Concat(stock.Conditions.Select(condition => (PurchasingService.ConditionType, condition.Id, (object)condition)))
             .Concat(SampleStock.PurchaseOrders().SelectMany(known => new (string, Guid, object)[]

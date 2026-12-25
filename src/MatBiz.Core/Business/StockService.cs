@@ -82,7 +82,7 @@ public static class StockService
     /// <summary>The journal can be read back this far for a period: the server has no filter for one.</summary>
     internal const int MostMovements = 1000;
 
-    private const string OverviewType = "stock.overview";
+    internal const string OverviewType = "stock.overview";
     private const int MovementPageSize = 200;
 
     private static readonly Guid OverviewId = new("0198c1a0-0000-7000-8000-0000005700c4");
@@ -161,6 +161,11 @@ public static class StockService
     /// <summary>The address of the server's page of the stock.</summary>
     public static string? WebUrl => ShellService.WebUrlOf("/stock");
 
+    /// <summary>The figures as they are kept, with the time they are from.</summary>
+    internal static StockOverview OverviewOf(StockSummaryDto figures, IReadOnlyList<StockOnOrder> onOrder) => new(OverviewId, AppClock.UtcNow.UtcTicks, AppClock.UtcNow, figures, onOrder);
+
+    internal static IReadOnlyList<StockOnOrder> OnOrder(IEnumerable<StockRowDto> rows) => [.. rows.Where(row => row.Ordered is > 0).Select(row => new StockOnOrder(row.ItemId, row.Ordered!.Value, row.OrderNumber, row.OrderId))];
+
     /// <summary>Asks the server for the figures and for what is on order; <see cref="Summary"/> has them afterwards. Nothing changes when they are the same as a moment ago.</summary>
     public static async Task<AnswerState> RefreshSummaryAsync(CancellationToken ct = default)
     {
@@ -180,10 +185,10 @@ public static class StockService
                 return ordered.State;
             }
 
-            onOrder = [.. (ordered.Value?.Items ?? []).Where(row => row.Ordered is > 0).Select(row => new StockOnOrder(row.ItemId, row.Ordered!.Value, row.OrderNumber, row.OrderId))];
+            onOrder = OnOrder(ordered.Value?.Items ?? []);
         }
 
-        var now = new StockOverview(OverviewId, AppClock.UtcNow.UtcTicks, AppClock.UtcNow, figures, onOrder);
+        var now = OverviewOf(figures, onOrder);
         if (Summary() is not { } before || !Cache.IsSame(before with { Revision = 0, At = default }, now with { Revision = 0, At = default }) || (now.At - before.At).Duration() >= OverviewIsWritten)
         {
             run?.Take(CacheKinds.One<StockOverview>(null), OverviewId, JsonSerializer.SerializeToElement(now, StockJson.Default.StockOverview));

@@ -330,7 +330,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(picture) { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png") } } };
         }
 
-        if (Records(wanted ?? LastCompany).Documents.File(path, uri.Query) is { } file)
+        if (Records(wanted ?? LastCompany).Documents.File(path, uri.Query) is { } file || (file = Records(wanted ?? LastCompany).Stock.File(path)) is not null)
         {
             return file;
         }

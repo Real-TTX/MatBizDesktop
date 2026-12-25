@@ -30,6 +30,10 @@ internal sealed class FakeStock(FakeNotes stream, FakeModules modules)
 
     public SampleStock Data { get; private set; } = new(isEmpty: true);
 
+    /// <summary>The PDF of a delivery note; null for any other path.</summary>
+    internal HttpResponseMessage? File(string path) => path.Split('/') is ["sales", "deliveries", var id, "pdf"] && Guid.TryParse(id, out var wanted) && Data.Deliveries.TryGetValue(wanted, out var delivery)
+        ? new HttpResponseMessage { Content = new ByteArrayContent(SampleCompany.Pdf(delivery.Number ?? "")) { Headers = { ContentType = new("application/pdf") } } } : null;
+
     /// <summary>The paths that are answered here and not by the documents.</summary>
     public static bool IsPath(string path) => path.Split('/') is ["stock", _, ..] or ["purchasing", "receipts" or "reorder-proposal" or "conditions", ..] or ["purchasing", "orders", _, "receipts"] or ["sales", "deliveries", ..] or ["sales", "orders", _, "deliveries"];
 

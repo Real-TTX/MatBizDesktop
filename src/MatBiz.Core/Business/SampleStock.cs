@@ -176,6 +176,9 @@ internal sealed class SampleStock
         };
     }
 
+    /// <summary>The figures and what is on order, as the client keeps them.</summary>
+    public StockOverview Overview() => StockService.OverviewOf(Summary(), StockService.OnOrder(Rows("ordered")));
+
     public StockSummaryDto Summary()
     {
         var levels = Items().Where(item => item is { Kind: ItemKind.Goods, TracksStock: true }).Select(item => LevelOf(item.Id)).ToList();

@@ -137,7 +137,8 @@ internal sealed class StocktakeForm : FormPage
         AddButton.Click += (_, _) => Count(null);
         PostButton.Click += async (_, _) => await PostAsync();
         DiscardButton.Click += async (_, _) => await DiscardAsync();
-        SetFurtherButtons([CountButton, OneButton, AddButton, PostButton], [], [DiscardButton]);
+        SetFurtherButtons([CountButton, OneButton, PostButton], [], [DiscardButton]);
+        Page.AddHeaderButton(AddButton);
         Page.AddHeaderButton(_pill);
         Page.SetToolbar(_list.Toolbar);
         Show(_list.Table);

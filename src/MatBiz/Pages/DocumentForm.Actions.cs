@@ -108,7 +108,7 @@ internal sealed partial class DocumentForm
         foreach (var next in DocumentService.SuccessorsOf(document))
         {
             var target = DocumentKinds.Of(next.Type);
-            Add(actions, next.Type, target.Icon, next.AsksQuantities ? target.Name() : F("{0} anlegen", "Create {0}", CoreName(target)), document.Actions.Any(action => action.Effect == DocumentEffect.Issue) ? null : "MatButton.Primary",
+            Add(actions, next.Type, target.Icon, next.AsksQuantities ? target.Name() : F("{0} anlegen", "Create {0}", CoreName(target)), document.Actions.Any(action => action.Effect == DocumentEffect.Issue) || !target.HasPrices ? null : "MatButton.Primary",
                 button => next.AsksQuantities ? OpenPartsAsync(next.Type) : ConvertAsync(button, next.Type));
         }
 

@@ -160,7 +160,12 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
 
         _previewTab.Content = PreviewTab();
         _historyTab.Content = Rows(_history);
-        Tabs = new TabControl { Items = { _lineTab, _headTab, _deliveryTab, _receiptTab, _previewTab, _historyTab } };
+        Tabs = new TabControl { Items = { _lineTab, _headTab, _deliveryTab, _previewTab, _historyTab } };
+        if (_type.IsPurchase)
+        {
+            Tabs.Items.Insert(3, _receiptTab);
+        }
+
         Tabs.SelectionChanged += (_, e) =>
         {
             if (e.Source == Tabs)

@@ -30,7 +30,7 @@ public sealed partial class LanguageTests : IDisposable
     private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { "Deutsch" };
 
     /// <summary>Places of the sample company: data of the server, no text of the program.</summary>
-    private static readonly string[] Places = ["Lübeck", "Kaistraße", "Mühlenweg"];
+    private static readonly string[] Places = ["Lübeck", "Kaistraße", "Mühlenweg", "Am Fördeufer"];
 
     private readonly TestData _data;
 
@@ -94,7 +94,7 @@ public sealed partial class LanguageTests : IDisposable
             show();
             await TestData.UntilAsync(() => !window.IsLoading);
             await Look(page.Name);
-            var tabs = (window.CurrentPage as ContactForm)?.Tabs ?? (window.CurrentPage as ItemForm)?.Tabs ?? (window.CurrentPage as DocumentForm)?.Tabs;
+            var tabs = (window.CurrentPage as ContactForm)?.Tabs ?? (window.CurrentPage as ItemForm)?.Tabs ?? (window.CurrentPage as DocumentForm)?.Tabs ?? (window.CurrentPage as DeliveryForm)?.Tabs;
             for (var tab = 1; tab < tabs?.ItemCount; tab++)
             {
                 tabs.SelectedIndex = tab;
