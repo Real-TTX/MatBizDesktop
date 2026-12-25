@@ -23,7 +23,7 @@ internal enum SyncResult
 /// The sync of one company with one key, from its opening to its end: the cache file, the records in memory and the loop that asks <c>GET changes</c>. It belongs to one client and never changes
 /// company, so whatever comes late lands in its own cache or nowhere. All of it runs in the background; <see cref="SyncService"/> starts and ends it and tells the pages.
 /// </summary>
-internal sealed class SyncRun
+internal sealed partial class SyncRun
 {
     /// <summary>The answers one sync takes at most (2000 records each); what is left comes with the next one.</summary>
     internal const int MostAnswers = 200;
@@ -80,6 +80,9 @@ internal sealed class SyncRun
     public IReadOnlyDictionary<CacheKind, CacheTable> Tables { get; }
 
     public SyncStatus Status { get; private set; }
+
+    /// <summary>The folder for the files of documents; null: nothing is kept (the cache has no file, or is not open).</summary>
+    public string? Files => _store?.Files;
 
     /// <summary>A full answer has begun and not all of it is here, also when it broke off before this start of the program.</summary>
     private bool IsFilling => _lastSync is null && _store?.Cursor is not null;
@@ -158,7 +161,7 @@ internal sealed class SyncRun
         var read = kind.Read(json) as T;
         if (IdOf(record) == id && RevisionOf(record) is { } revision)
         {
-            EditOwn(() => _store?.Take(kind.Module, kind.Type, id, revision, json, isOwnChange: true) == true ? [new CacheEdit(kind.Type, id, json)] : []);
+            EditOwn(() => _store is { } store ? Put(store, kind, id, revision, json, read, isOwnChange: true) : []);
         }
 
         return read;
@@ -170,9 +173,32 @@ internal sealed class SyncRun
     /// </summary>
     public void Remove(CacheKind kind, Guid id, long seen) => EditOwn(() =>
     {
-        var revision = Math.Max(_store?.RevisionOf(kind.Type, id) ?? 0, seen);
-        return revision > 0 && _store?.Remove(kind.Module, kind.Type, id, revision) == true ? [new CacheEdit(kind.Type, id, null)] : [];
+        var row = kind.Row is { } rows ? _store?.RevisionOf(rows.Kind.Type, id) ?? 0 : 0;
+        var revision = Math.Max(Math.Max(_store?.RevisionOf(kind.Type, id) ?? 0, row), seen);
+        return revision > 0 && _store is { } store ? Drop(store, kind, id, revision) : [];
     });
+
+    /// <summary>Puts a record into the file, and the row of it (<see cref="CacheKind.Row"/>).</summary>
+    private List<CacheEdit> Put(CacheStore store, CacheKind kind, Guid id, long revision, string json, object? record, bool isOwnChange)
+    {
+        if (!store.Take(kind.Module, kind.Type, id, revision, json, isOwnChange))
+        {
+            return [];
+        }
+
+        var edits = new List<CacheEdit> { new(kind.Type, id, json) };
+        if (record is not null && kind.Row is { } row && row.Of(record, Tables[row.Kind], id) is { } made
+            && store.Take(row.Kind.Module, row.Kind.Type, id, made.Revision, made.Json, isOwnChange))
+        {
+            edits.Add(new CacheEdit(row.Kind.Type, id, made.Json));
+        }
+
+        return edits;
+    }
+
+    /// <summary>Takes a record out of the file, and the row of it.</summary>
+    private static List<CacheEdit> Drop(CacheStore store, CacheKind kind, Guid id, long revision) =>
+        [.. new[] { kind, kind.Row?.Kind }.OfType<CacheKind>().Where(gone => store.Remove(gone.Module, gone.Type, id, revision)).Select(gone => new CacheEdit(gone.Type, id, null))];
 
     public static Guid? IdOf(JsonElement record) =>
         record.ValueKind == JsonValueKind.Object && record.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String && id.TryGetGuid(out var value) ? value : null;
@@ -340,6 +366,7 @@ internal sealed class SyncRun
             if (isFull)
             {
                 _givenUp.Clear();
+                _listsFailedAt = null;
             }
 
             if (isFull && cursor is not null)
@@ -368,6 +395,12 @@ internal sealed class SyncRun
             {
                 return SyncResult.Filling;
             }
+        }
+
+        await FetchDocumentsAsync(store, ct).ConfigureAwait(false); // before it is told that everything is here: a list of invoices without its rows is not
+        if (!Session.IsCurrent(Client))
+        {
+            return SyncResult.NotReached;
         }
 
         _lastSync = AppClock.UtcNow;
@@ -406,7 +439,7 @@ internal sealed class SyncRun
         IReadOnlyList<CacheEdit> edits;
         lock (_writing)
         {
-            edits = store.Apply(answer.Changes, answer.Cursor, isFull, asked);
+            edits = store.Apply(WithDocuments(answer.Changes), answer.Cursor, isFull, asked);
             if (isFull)
             {
                 (_lastSync, _writtenSync) = (null, null); // what was complete is gone, and the rest of the answer may never come

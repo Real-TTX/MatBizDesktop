@@ -12,6 +12,7 @@ internal static class ModulePages
         ShellService.RegisterKinds();
         ContactService.RegisterKinds();
         ItemService.RegisterKinds();
+        DocumentService.RegisterKinds();
     }
 
     /// <summary>The pages, before the main window is made.</summary>
@@ -19,5 +20,6 @@ internal static class ModulePages
     {
         ContactPages.Register();
         ItemPages.Register();
+        DocumentPages.Register();
     }
 }

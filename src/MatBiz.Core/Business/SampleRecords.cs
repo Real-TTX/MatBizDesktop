@@ -24,7 +24,11 @@ internal static partial class SampleCompany
 
     /// <summary>Every record a client can keep, by its kind.</summary>
     public static IEnumerable<(string Type, Guid Id, object Record)> Records() =>
-        Contacts().Select(contact => (ContactService.Type, contact.Id, (object)contact)).Concat(Items().Select(item => (ItemService.Type, item.Id, (object)item)));
+        Contacts().Select(contact => (ContactService.Type, contact.Id, (object)contact)).Concat(Items().Select(item => (ItemService.Type, item.Id, (object)item)))
+            .Concat(Documents().SelectMany(known => new (string, Guid, object)[]
+            {
+                (known.Document.TypeId, known.Document.Id, RowOf(known.Document, known.Paid)), (known.Document.TypeId + DocumentKinds.Full, known.Document.Id, known.Document),
+            }));
 
     public static IReadOnlyList<ContactDto> Contacts()
     {

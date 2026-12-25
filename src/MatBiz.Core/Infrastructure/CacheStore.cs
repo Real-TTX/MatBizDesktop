@@ -17,6 +17,12 @@ internal sealed record CacheEdit(string Type, Guid Id, string? Json);
 /// <summary>A record whose newest state is still to be fetched from its module.</summary>
 internal sealed record MissingRecord(string Module, string Type, Guid Id, long Revision);
 
+/// <summary>A record as it goes into the file.</summary>
+internal sealed record StoredRecord(string Module, string Type, Guid Id, long Revision, string Json);
+
+/// <summary>A record the stream only named; <paramref name="Note"/> is what this client wrote down about it.</summary>
+internal sealed record NamedRecord(Guid Id, long Revision, string? Note);
+
 /// <summary>The file of a cache failed. <see cref="IsBroken"/>: its content is damaged, a new file helps; else the disk or a lock.</summary>
 internal sealed class CacheStoreException(SqliteException inner) : Exception($"SQLite {inner.SqliteErrorCode}", inner)
 {
@@ -71,6 +77,9 @@ internal sealed class CacheStore : IDisposable
     internal static string FolderOf(Guid connection) => Path.Combine(AppPaths.CacheDirectory, connection.ToString("D"));
 
     internal static string FileOf(Guid connection, Guid company) => Path.Combine(FolderOf(connection), company.ToString("D") + ".db");
+
+    /// <summary>Where the files of the documents of this company lie (<see cref="DocumentFiles"/>): they go when the cache goes. Null: it lives in memory, and nothing of it stays on the disk.</summary>
+    public string? Files => _path is null ? null : FilesBeside(_path);
 
     /// <summary>
     /// Opens the cache of <paramref name="owner"/>, a new one when there is none that fits. <paramref name="discard"/> starts with an empty file, <paramref name="inMemory"/> without one.
@@ -366,7 +375,14 @@ internal sealed class CacheStore : IDisposable
         {
             File.Delete(file);
         }
+
+        if (Directory.Exists(FilesBeside(path)))
+        {
+            Directory.Delete(FilesBeside(path), recursive: true);
+        }
     }
+
+    private static string FilesBeside(string path) => Path.Combine(Path.GetDirectoryName(path)!, "files", Path.GetFileNameWithoutExtension(path));
 
     private static string Reason(Exception exception) => exception is SqliteException sqlite ? $"SQLite {sqlite.SqliteErrorCode}" : exception.GetType().Name;
 
@@ -494,6 +510,26 @@ internal sealed class CacheStore : IDisposable
             }
         };
     }).Count > 0;
+
+    /// <summary>Takes many records the server sent beside the stream in one transaction (the rows of a list). Returns those that are different now.</summary>
+    public IReadOnlyList<CacheEdit> TakeAll(IEnumerable<StoredRecord> records) => Change(edits =>
+    {
+        foreach (var record in records)
+        {
+            var isGone = _own.TryGetValue((record.Type, record.Id), out var own) && own.IsDeleted && record.Revision <= own.Revision;
+            if (!isGone && Put(record.Module, record.Type, record.Id, record.Revision, record.Json, Text(AppClock.UtcNow)))
+            {
+                edits.Add(new CacheEdit(record.Type, record.Id, record.Json));
+            }
+        }
+
+        return null;
+    });
+
+    /// <summary>The records of a kind whose newest state is still to be looked at, with what was noted about them before.</summary>
+    public IReadOnlyList<NamedRecord> Named(string type) =>
+        Query("SELECT Id, Revision, Json FROM Record WHERE Type = $type AND IsMissing = 1",
+            reader => new NamedRecord(Guid.Parse(reader.GetString(0)), reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2)), ("$type", type));
 
     /// <summary>Removes a record this computer deleted at the server, or one its module does not know any more.</summary>
     public bool Remove(string module, string type, Guid id, long revision) => Change(edits =>

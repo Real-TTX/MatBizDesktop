@@ -83,7 +83,7 @@ public static class Lookups
         }
 
         var before = Now;
-        var types = CacheKinds.All.Where(kind => kind.Module != "kernel" && Session.HasModule(kind.Module)).Select(kind => kind.Type).ToList();
+        var types = CacheKinds.All.Where(kind => kind.Module != "kernel" && DocumentKinds.All.All(document => document.Type != kind.Type && document.FullType != kind.Type) && Session.HasModule(kind.Module)).Select(kind => kind.Type).ToList();
         var lists = ShellService.AskAsync("lookups", LookupJson.Default.ListLookupListDto, ct);
         var categories = Session.HasModule("items") ? ShellService.AskAsync("items/categories", LookupJson.Default.ListCategoryDto, ct) : Task.FromResult(new ServerAnswer<List<CategoryDto>>(AnswerState.Missing));
         var fields = types.ToDictionary(type => type, type => ShellService.AskAsync("fields/" + Uri.EscapeDataString(type), LookupJson.Default.ListCustomFieldDto, ct));

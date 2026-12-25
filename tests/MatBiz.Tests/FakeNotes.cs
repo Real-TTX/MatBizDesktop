@@ -176,12 +176,12 @@ internal sealed class FakeNotes(Lock gate, Guid company)
     }
 
     /// <summary>The endpoints; a code instead of a body is a problem.</summary>
-    public (HttpStatusCode Status, JsonNode? Answer, string? Code, string? Field) Answer(string method, string path, JsonObject? body, string? idempotencyKey)
+    public (HttpStatusCode Status, JsonNode? Answer, string? Code, string? Field) Answer(string method, string path, JsonObject? body, string? idempotencyKey, string query = "")
     {
         var request = $"{method} {path} {body?.ToJsonString()}";
         if (idempotencyKey is null)
         {
-            return Do(method, path, body);
+            return Do(method, path, body, query);
         }
 
         if (StillRunning > 0)
@@ -213,11 +213,11 @@ internal sealed class FakeNotes(Lock gate, Guid company)
     private void Remember(string key, string request, (HttpStatusCode Status, JsonNode? Answer, string? Code, string? Field) answer) =>
         _done[key] = (request, answer.Status, answer.Answer?.ToJsonString(), answer.Code, answer.Field);
 
-    private (HttpStatusCode Status, JsonNode? Answer, string? Code, string? Field) Do(string method, string path, JsonObject? body)
+    private (HttpStatusCode Status, JsonNode? Answer, string? Code, string? Field) Do(string method, string path, JsonObject? body, string query = "")
     {
         if (FakeModules.Has(path))
         {
-            var (status, answer, code, field) = Modules.Answer(method, path, body);
+            var (status, answer, code, field) = Modules.Answer(method, path, body, query);
             return (status, answer, code, field);
         }
 
@@ -297,11 +297,11 @@ internal sealed class FakeNotes(Lock gate, Guid company)
     {
         var note = _notes.GetValueOrDefault(line.Id);
         var ofModule = Modules.Record(line.Type, line.Id);
-        var isDeleted = line.IsDeleted || (line.Type == Type && note is null) || (line.Type is ContactService.Type or ItemService.Type && ofModule is null);
+        var isDeleted = line.IsDeleted || (line.Type == Type && note is null) || (line.Type is ContactService.Type or ItemService.Type && ofModule is null) || (line.Type == "kernel.document" && !Modules.Documents.IsThere(line.Id));
         JsonElement? record = isDeleted || NamesOnly ? null
             : ofModule is not null ? JsonSerializer.SerializeToElement(ofModule)
             : note is not null ? JsonSerializer.SerializeToElement(note, NoteJson.Default.NoteDto)
-            : line.Type.EndsWith(".empty", StringComparison.Ordinal) ? null
+            : line.Type.EndsWith(".empty", StringComparison.Ordinal) || line.Type == "kernel.document" ? null
             : JsonSerializer.SerializeToElement(new JsonObject { ["id"] = line.Id, ["revision"] = line.Revision, ["fromTheFuture"] = true });
         return new ChangeEntryDto(line.Type.Split('.')[0], line.Type, line.Id, line.Revision, isDeleted, Now, record);
     }

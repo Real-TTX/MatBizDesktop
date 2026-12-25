@@ -312,9 +312,14 @@ internal sealed class FakeMatBiz : HttpMessageHandler
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(picture) { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png") } } };
         }
 
+        if (Records(wanted ?? LastCompany).Documents.File(path, uri.Query) is { } file)
+        {
+            return file;
+        }
+
         if (path == "changes" || FakeNotes.Has(path))
         {
-            return Records(method.Method, path, HttpUtility.ParseQueryString(uri.Query)["since"], body, idempotencyKey, Notes(wanted ?? LastCompany));
+            return Records(method.Method, path, uri.Query, body, idempotencyKey, Notes(wanted ?? LastCompany));
         }
 
         if (path == "home" && HomeInstead is { } home)
@@ -376,15 +381,16 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         return Text(HttpStatusCode.OK, JsonSerializer.Serialize(_ownTodos[at], ShellJson.Default.TodoDto));
     }
 
-    private HttpResponseMessage Records(string method, string path, string? since, JsonObject? body, string? idempotencyKey, FakeNotes notes)
+    private HttpResponseMessage Records(string method, string path, string query, JsonObject? body, string? idempotencyKey, FakeNotes notes)
     {
         if (path == "changes")
         {
+            var since = HttpUtility.ParseQueryString(query)["since"];
             var changes = ChangesInstead?.Invoke(since) ?? notes.Changes(since, PageSize, string.Join(',', MoreModules) + (notes.Modules.NewItem.UsesPurchasePrices ? "" : ",no-purchase-prices"));
             return Text(HttpStatusCode.OK, JsonSerializer.Serialize(changes, MatBizJson.Default.ChangesDto));
         }
 
-        var (status, answer, code, field) = notes.Answer(method, path, body, idempotencyKey);
+        var (status, answer, code, field) = notes.Answer(method, path, body, idempotencyKey, query);
         return code is null ? Text(status, answer?.ToJsonString()) : Error(status, code, field: field, current: answer);
     }
 

@@ -147,7 +147,7 @@ internal static partial class SampleCompany
                     [.. new ListRow[]
                     {
                         new(["RE-2026-0431", "Hotel Hafenblick KG", Money(3867.50m)], "/Open/invoicing.invoice/0198c1a0-0000-7000-8000-000000000431", T("Versendet", "Sent"), TileTone.Info),
-                        new(["AU-2026-0297", "Thomas Brandt", Money(1249)], "/Open/sales.order/0198c1a0-0000-7000-8000-000000000297", T("Bestätigt", "Confirmed"), TileTone.Accent),
+                        new(["AU-2026-0297", "Thomas Brandt", Money(1249)], "/Open/sales.order/0198c1a0-0000-7000-8000-000000000297", T("Offen", "Open"), TileTone.Accent),
                         new(["RE-2026-0430", "Studio Nordlicht", Money(892.50m)], "/Open/invoicing.invoice/0198c1a0-0000-7000-8000-000000000430", T("Bezahlt", "Paid"), TileTone.Ok),
                         new(["AN-2026-0193", "Café Elbblick", Money(6480)], "/Open/sales.quote/0198c1a0-0000-7000-8000-000000000193", T("Entwurf", "Draft")),
                         new(["GS-2026-0012", "Praxis Dr. Albers", Money(-238)], "/Open/invoicing.creditNote/0198c1a0-0000-7000-8000-000000000012", T("Gutschrift", "Credit note"), TileTone.Info),

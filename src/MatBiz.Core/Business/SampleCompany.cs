@@ -73,6 +73,7 @@ internal static partial class SampleCompany
                 .. modules.SelectMany(module => module.Id == "sales" ? new[] { "sales.quotes", "sales.orders" } : [module.Id]).SelectMany(area => isOther ? new[] { area + ".read" } : [area + ".read", area + ".write"]),
                 .. modules.Where(module => !isOther && module.Id is ("contacts" or "items")).Select(module => module.Id + ".delete"),
                 .. modules.Where(module => !isOther && module.Id == "items").Select(_ => ItemRights.PurchasePrices),
+                .. modules.Where(module => !isOther && module.Id is "sales" or "invoicing").SelectMany(module => module.Id == "sales" ? new[] { "sales.quotes.issue", "sales.orders.issue" } : ["invoicing.issue"]),
             ],
             modules,
             modules.Any(module => module.Id == "purchasing") ? ["purchasing.orders"] : []);

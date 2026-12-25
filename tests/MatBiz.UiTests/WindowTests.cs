@@ -338,6 +338,9 @@ public sealed class WindowTests : IDisposable
         (typeof(ItemsPage), () => window.Show(ItemPages.Key)),
         (typeof(ItemForm), () => window.OpenRecord(ItemService.Type, SampleCompany.IdOf(SampleCompany.Turntable))),
         (typeof(PriceForm), () => window.Show(ItemPages.Key, new PriceForm(ItemService.Find(SampleCompany.IdOf(SampleCompany.Turntable))!))),
+        (typeof(DocumentListPage), () => window.Show(DocumentKinds.QuotesKey)),
+        (typeof(DocumentListPage), () => window.Show(DocumentKinds.OrdersKey)),
+        (typeof(DocumentListPage), () => window.Show(DocumentKinds.InvoicesKey)),
     ];
 
     private static void SearchFor(MainWindow window, string words)

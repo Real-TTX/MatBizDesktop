@@ -39,6 +39,29 @@ public abstract class CacheKind
     internal abstract object? Read(string json);
 
     internal abstract CacheTable NewTable();
+
+    /// <summary>The kind of short rows every record of this kind also is in; null: none.</summary>
+    internal CacheRow? Row { get; set; }
+}
+
+/// <summary>A record that is in a second kind as well, shorter: a document and its row in the list. Whatever puts the record into the cache puts the row there too.</summary>
+internal abstract class CacheRow(CacheKind kind)
+{
+    public CacheKind Kind { get; } = kind;
+
+    /// <summary>The row of a record as JSON with the revision it goes into the file with; null: the row that is there already says the same or more.</summary>
+    public abstract (string Json, long Revision)? Of(object record, CacheTable rows, Guid id);
+}
+
+/// <inheritdoc />
+/// <param name="kind">The kind of the rows.</param>
+/// <param name="make">The row of a record; the second is the one that is there. The number is the revision of the file: a smaller one than the record's lets the sync ask the server for the row.</param>
+internal sealed class CacheRow<T, TRow>(CacheKind<TRow> kind, Func<T, TRow?, (TRow Row, long Revision)?> make) : CacheRow(kind)
+    where T : class
+    where TRow : class
+{
+    public override (string Json, long Revision)? Of(object record, CacheTable rows, Guid id) =>
+        make((T)record, ((CacheTable<TRow>)rows).Find(id)) is { } made ? (kind.Write(made.Row), made.Revision) : null;
 }
 
 /// <summary>A kind whose records are a <typeparamref name="T"/>.</summary>
@@ -76,6 +99,8 @@ public sealed class CacheKind<T> : CacheKind
             return null;
         }
     }
+
+    internal string Write(T record) => JsonSerializer.Serialize(record, _json);
 
     /// <summary>Both hold the same, field by field.</summary>
     internal bool IsSame(T one, T other) => ReferenceEquals(one, other) || JsonSerializer.Serialize(one, _json) == JsonSerializer.Serialize(other, _json);
@@ -151,7 +176,11 @@ public static class CacheKinds
     };
 
     /// <summary>Between two tests.</summary>
-    internal static void Reset() => _all = [];
+    internal static void Reset()
+    {
+        _all = [];
+        DocumentKinds.Reset(); // each type of documents has its kinds here
+    }
 
     /// <summary>A text as a search compares it: small letters without accents, so "müller" and "MULLER" are the same. It takes any text.</summary>
     [return: NotNullIfNotNull(nameof(text))]

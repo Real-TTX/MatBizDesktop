@@ -141,7 +141,7 @@ public partial class MainWindow : MatWindow
     public string CurrentKey => _place.Key;
 
     /// <summary>The menu or the open page waits for the server (the pictures and the tests wait for them).</summary>
-    internal bool IsLoading => _menu.IsAsking || _place.Page is TodayPage { IsLoading: true } or SearchPage { IsLoading: true } or FormPage { IsLoading: true };
+    internal bool IsLoading => _menu.IsAsking || _place.Page is TodayPage { IsLoading: true } or SearchPage { IsLoading: true } or FormPage { IsLoading: true } or DocumentListPage { IsLoading: true };
 
     /// <summary>Something is typed that nobody saved, on the open page or on one "Zurück" leads to. Whatever ends MatBiz asks here first.</summary>
     internal bool HasUnsavedInput => PlaceWithInput is not null;

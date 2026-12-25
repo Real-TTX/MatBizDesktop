@@ -9,6 +9,8 @@ internal static class ServerHttp
 
     private static readonly AsyncLocal<RetryAfter?> Asked = new();
 
+    private static readonly AsyncLocal<PageCount?> Counted = new();
+
     private static HttpClient? _forTests;
 
     public static HttpClient Client => _forTests ?? Shared.Value;
@@ -33,9 +35,12 @@ internal static class ServerHttp
     /// <summary>From now on the calls of the caller note here how long a server asks to wait (<c>Retry-After</c>): <see cref="Contracts.Client.MatBizClient"/> does not pass the header on.</summary>
     public static RetryAfter WatchRetryAfter() => Asked.Value = new RetryAfter();
 
+    /// <summary>From now on the calls of the caller note here how many pages a document has (<c>X-Page-Count</c> of its preview): <see cref="Contracts.Client.MatBizClient"/> does not pass the header on.</summary>
+    public static PageCount WatchPageCount() => Counted.Value = new PageCount();
+
     internal static HttpClient Create(HttpMessageHandler handler)
     {
-        var client = new HttpClient(new RetryAfterReader(handler), disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
+        var client = new HttpClient(new HeaderReader(handler), disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
         client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgent);
         return client;
     }
@@ -46,16 +51,27 @@ internal static class ServerHttp
         public TimeSpan? Time { get; set; }
     }
 
-    private sealed class RetryAfterReader(HttpMessageHandler inner) : DelegatingHandler(inner)
+    /// <summary>The pages of the document the last picture is of; null when the server did not say.</summary>
+    internal sealed class PageCount
+    {
+        public int? Pages { get; set; }
+    }
+
+    private sealed class HeaderReader(HttpMessageHandler inner) : DelegatingHandler(inner)
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var asked = Asked.Value;
+            var (asked, counted) = (Asked.Value, Counted.Value);
             var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
             if (asked is not null && !response.IsSuccessStatusCode && response.Headers.RetryAfter is { } header)
             {
                 // a moment is measured with the clock of the server: the one of this computer may be wrong
                 asked.Time = header.Delta ?? header.Date - (response.Headers.Date ?? DateTimeOffset.UtcNow);
+            }
+
+            if (counted is not null && response.Headers.TryGetValues("X-Page-Count", out var pages) && int.TryParse(pages.First(), out var count) && count > 0)
+            {
+                counted.Pages = count;
             }
 
             return response;

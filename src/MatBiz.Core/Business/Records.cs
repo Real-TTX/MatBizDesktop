@@ -33,7 +33,21 @@ public static class Records
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(attempt);
         var kind = CacheKinds.One<T>(type);
-        return Task.Run(() => CreateAsync(kind, input, attempt, ct), CancellationToken.None);
+        return Task.Run(() => CreateAsync(kind, kind.Paths.List, input, attempt, ct), CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Creates a record that comes from another one, at the path the server has for it (<c>sales/quotes/{id}/order</c>). As every new record it gets its id here: pressing the button again after an
+    /// answer that never came leads to the same record, not to a second one.
+    /// </summary>
+    public static Task<T> CreateAtAsync<T>(string path, RecordInput input, WriteAttempt attempt, string? type = null, CancellationToken ct = default)
+        where T : class
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(attempt);
+        var kind = CacheKinds.One<T>(type);
+        return Task.Run(() => CreateAsync(kind, path, input, attempt, ct), CancellationToken.None);
     }
 
     /// <summary>The record as the server has it at this moment, in the cache from now on; null: it is gone. Without an answer it is a <see cref="BusinessException"/>, as for a change.</summary>
@@ -203,14 +217,14 @@ public static class Records
         return list.ValueKind == JsonValueKind.Array && list.EnumerateArray().Any(entry => SyncRun.IdOf(entry) == part);
     }
 
-    private static async Task<T> CreateAsync<T>(CacheKind<T> kind, RecordInput input, WriteAttempt attempt, CancellationToken ct)
+    private static async Task<T> CreateAsync<T>(CacheKind<T> kind, string path, RecordInput input, WriteAttempt attempt, CancellationToken ct)
         where T : class
     {
         var run = Writable(attempt);
         for (var isAgain = false; ; isAgain = true)
         {
             var id = attempt.NewId;
-            var call = attempt.CallFor(HttpMethod.Post, kind.Paths.List, RecordInput.Body(input, id, null));
+            var call = attempt.CallFor(HttpMethod.Post, path, RecordInput.Body(input, id, null));
             try
             {
                 if (attempt.Open is { } open && open != call)

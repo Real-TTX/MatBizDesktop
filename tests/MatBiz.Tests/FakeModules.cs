@@ -40,9 +40,13 @@ internal sealed class FakeModules
     public FakeModules(Lock gate, FakeNotes stream)
     {
         _gate = gate;
+        Documents = new FakeDocuments(gate, stream, this);
         _contacts = new FakeTable<ContactDto>(stream, ContactService.Type, ContactJson.Default.ContactDto, contact => contact.Revision);
         _items = new FakeTable<ItemDto>(stream, ItemService.Type, ItemJson.Default.ItemDto, item => item.Revision) { Seen = item => SeesPurchasePrices && NewItem.UsesPurchasePrices ? item : item with { PurchasePrice = null, Margin = null } };
     }
+
+    /// <summary>The quotes, orders, invoices and credit notes.</summary>
+    public FakeDocuments Documents { get; }
 
     /// <summary>False: the person has no right to the purchase prices, no answer has them.</summary>
     public bool SeesPurchasePrices { get; set; } = true;
@@ -63,8 +67,8 @@ internal sealed class FakeModules
 
     public IReadOnlyList<ItemDto> Items => Locked(() => _items.All);
 
-    /// <summary>The paths of the two modules; the categories are an answer of the sample company.</summary>
-    public static bool Has(string path) => path.Split('/') is ["contacts", ..] or ["items"] or ["items", not "categories", ..];
+    /// <summary>The paths of the modules; the categories are an answer of the sample company.</summary>
+    public static bool Has(string path) => FakeDocuments.IsPath(path) || path.Split('/') is ["contacts", ..] or ["items"] or ["items", not "categories", ..];
 
     /// <summary>The contacts and items of the sample company, with everything below them.</summary>
     public void AddSample() => Locked(() =>
@@ -115,8 +119,13 @@ internal sealed class FakeModules
         _ => null,
     };
 
-    internal FakeAnswer Answer(string method, string path, JsonObject? body)
+    internal FakeAnswer Answer(string method, string path, JsonObject? body, string query)
     {
+        if (FakeDocuments.IsPath(path))
+        {
+            return Documents.Answer(method, path, query, body);
+        }
+
         var parts = path.Split('/');
         if (parts.Length == 1)
         {

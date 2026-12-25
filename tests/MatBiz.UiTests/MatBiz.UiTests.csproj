@@ -29,6 +29,7 @@
     <Compile Include="..\MatBiz.Tests\FakeMatBiz.cs" Link="FakeMatBiz.cs" />
     <Compile Include="..\MatBiz.Tests\FakeNotes.cs" Link="FakeNotes.cs" />
     <Compile Include="..\MatBiz.Tests\FakeModules.cs" Link="FakeModules.cs" />
+    <Compile Include="..\MatBiz.Tests\FakeDocuments.cs" Link="FakeDocuments.cs" />
   </ItemGroup>
 
   <ItemGroup>

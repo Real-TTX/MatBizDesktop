@@ -1,0 +1,734 @@
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using MatBiz.Contracts.Contacts;
+using MatBiz.Contracts.Documents;
+using MatBiz.Contracts.Invoicing;
+using MatBiz.Contracts.Sales;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
+using MatBiz.Domain;
+using MatBiz.Domain.Documents;
+using MatBiz.Domain.Tax;
+
+namespace MatBiz.Core.Business;
+
+/// <summary>How a list of documents is ordered.</summary>
+public enum DocumentOrder
+{
+    Newest = 0,
+    Number = 1,
+    Due = 2,
+    Gross = 3,
+}
+
+/// <summary>The days a list shows.</summary>
+public enum DocumentPeriod
+{
+    All = 0,
+    Last30Days = 1,
+    ThisMonth = 2,
+    LastMonth = 3,
+    ThisYear = 4,
+    LastYear = 5,
+}
+
+/// <summary>Which documents a list shows; null: all of them. <paramref name="Choice"/> is one of <see cref="DocumentService.ChoicesOf"/>.</summary>
+public sealed record DocumentFilter(string Search = "", string? Choice = null, DocumentPeriod Period = DocumentPeriod.All, Guid? Contact = null, DocumentOrder Order = DocumentOrder.Newest);
+
+/// <summary>The sums of a document as a page shows them.</summary>
+/// <param name="Totals">Net, tax and gross with a line for each rate.</param>
+/// <param name="CashDiscount">What is taken off for paying early; null: nothing.</param>
+/// <param name="Notes">What has to stand on the document because of its tax case.</param>
+public sealed record DocumentSums(DocumentTotals Totals, CashDiscount? CashDiscount, IReadOnlyList<string> Notes)
+{
+    /// <summary>A rate stands on the document: without one (small business, reverse charge) the column of the rates goes and the note says why.</summary>
+    public bool ShowsTax => Totals.TaxLines.Count == 0 || Totals.TaxLines.Any(line => line.Percent != 0m);
+}
+
+/// <summary>A picture of a page of a document.</summary>
+public sealed record DocumentSheet(byte[] Image, int Page, int Pages);
+
+/// <summary>The PDF of a document. <paramref name="IsKept"/>: it is on this computer and can be read without the server.</summary>
+public sealed record DocumentPdf(byte[] Content, string FileName, bool IsKept);
+
+/// <summary>
+/// The quotes, orders, invoices and credit notes of the open company; what tells them apart is in <see cref="DocumentKinds"/>. Lists, counts and searches read the rows of the cache, a form the whole
+/// document, which the server is asked for when it opens. A draft is saved as a whole (the server has no path for a line), everything with a meaning in law (issue, cancel, turn into) happens at the
+/// server alone: never without it, and never kept for later. The sums of what is being typed come from <c>MatBiz.Domain</c>, with the rules the server uses; once it is saved, its numbers count.
+/// </summary>
+public static class DocumentService
+{
+    /// <summary>A preview is sharp enough for the screen with this; a printer gets <see cref="PrintDpi"/>.</summary>
+    internal const int ScreenDpi = 110;
+
+    internal const int PrintDpi = 300;
+
+    /// <summary>The server draws no more pages than these.</summary>
+    internal const int MostPages = 100;
+
+    /// <summary>The types of the program, before <see cref="SyncService.Start"/>.</summary>
+    public static void RegisterKinds() => DocumentKinds.RegisterKinds();
+
+    // ---------------------------------------------------------------------------------------------------------------- the lists
+
+    /// <summary>The rows of the list at a menu entry, in its order.</summary>
+    public static IReadOnlyList<InvoiceListItem> List(string menuKey, DocumentFilter? filter = null)
+    {
+        var wanted = filter ?? new DocumentFilter();
+        return [.. Arrange(DocumentKinds.ListedAt(menuKey).SelectMany(type => Cache.All<InvoiceListItem>(type.Type)).Where(row => Matches(row, wanted.Search)), menuKey, wanted)];
+    }
+
+    /// <summary>The documents of a contact, the newest first, whatever their type.</summary>
+    public static IReadOnlyList<InvoiceListItem> OfContact(Guid contact) =>
+        [.. Newest(DocumentKinds.All.SelectMany(type => Cache.All<InvoiceListItem>(type.Type)).Where(row => row.ContactId == contact))];
+
+    /// <summary>The choices and the order of a list, without its search.</summary>
+    public static IEnumerable<InvoiceListItem> Arrange(IEnumerable<InvoiceListItem> rows, string menuKey, DocumentFilter filter)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+        var choice = filter.Choice is null ? null : ChoicesOf(menuKey).FirstOrDefault(known => known.Key == filter.Choice);
+        var (from, to) = DaysOf(filter.Period);
+        var chosen = rows.Where(row => choice?.Has(row) != false && (filter.Contact is null || row.ContactId == filter.Contact) && !(row.DocumentDate < from) && !(row.DocumentDate > to));
+        return filter.Order switch
+        {
+            DocumentOrder.Number => chosen.OrderByDescending(row => row.Number is null).ThenByDescending(row => row.Number, StringComparer.OrdinalIgnoreCase),
+            DocumentOrder.Due => chosen.OrderBy(row => DueOf(row) is null).ThenBy(DueOf).ThenBy(row => row.Number, StringComparer.OrdinalIgnoreCase),
+            DocumentOrder.Gross => chosen.OrderByDescending(row => row.GrossTotal).ThenByDescending(row => row.DocumentDate),
+            _ => Newest(chosen),
+        };
+    }
+
+    /// <summary>What the list at a menu entry can be narrowed to.</summary>
+    public static IReadOnlyList<DocumentChoice> ChoicesOf(string menuKey) => DocumentKinds.ListedAt(menuKey) is [var type, ..]
+        ? type.Choices?.Invoke() ?? [.. type.States().Select(state => new DocumentChoice(state.Key, state.Name, row => row.State == state.Key))]
+        : [];
+
+    /// <summary>Every word of a search stands in the row, without regard to case and accents.</summary>
+    public static bool Matches(InvoiceListItem row, string search)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        return SearchWords.Match(search, row.Number, row.Subject, row.ContactName, row.PartnerNumber);
+    }
+
+    /// <summary>The first and the last day of a period; null: no end on this side.</summary>
+    public static (DateOnly? From, DateOnly? To) DaysOf(DocumentPeriod period)
+    {
+        var today = AppClock.Today;
+        var month = new DateOnly(today.Year, today.Month, 1);
+        return period switch
+        {
+            DocumentPeriod.Last30Days => (today.AddDays(-30), null),
+            DocumentPeriod.ThisMonth => (month, month.AddMonths(1).AddDays(-1)),
+            DocumentPeriod.LastMonth => (month.AddMonths(-1), month.AddDays(-1)),
+            DocumentPeriod.ThisYear => (new DateOnly(today.Year, 1, 1), new DateOnly(today.Year, 12, 31)),
+            DocumentPeriod.LastYear => (new DateOnly(today.Year - 1, 1, 1), new DateOnly(today.Year - 1, 12, 31)),
+            _ => (null, null),
+        };
+    }
+
+    /// <summary>The number, or what a draft without one is called ("Entwurf").</summary>
+    public static string TitleOf(InvoiceListItem row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        return row.Number is { Length: > 0 } number ? number : row.Subject is { Length: > 0 } subject ? F("Entwurf: {0}", "Draft: {0}", subject) : T("Entwurf", "Draft");
+    }
+
+    /// <summary>The word for a document: an invoice that takes a whole other one back has one of its own.</summary>
+    public static string NameOf(string type, DocumentKind kind) => type == DocumentKinds.CreditNote && kind == DocumentKind.Cancellation
+        ? T("Stornorechnung", "Cancellation invoice")
+        : DocumentKinds.Find(type)?.Name() ?? OtherNameOf(type);
+
+    /// <summary>The state as the pill of a list: overdue and sent are none of the server's states, and what a person wants to know first.</summary>
+    public static DocumentStateLook LookOf(InvoiceListItem row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        return IsOverdue(row)
+            ? new DocumentStateLook(row.State, T("Überfällig", "Overdue"), DocumentTone.Danger, "alert")
+            : LookOf(row.TypeId, row.State, null, row.LastSentDate is not null);
+    }
+
+    public static DocumentStateLook LookOf(string type, string state, string? label, bool isSent) => DocumentKinds.Find(type) is not { } known
+        ? new DocumentStateLook(state, label ?? state, DocumentTone.Neutral, "file")
+        : isSent && state == InvoiceStates.Issued && known.Module == "invoicing"
+            ? new DocumentStateLook(state, T("Versendet", "Sent"), DocumentTone.Info, "mail")
+            : known.StateOf(state, label);
+
+    /// <summary>An invoice with something still to be paid.</summary>
+    public static bool IsOpen(InvoiceListItem row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        return row.TypeId == DocumentKinds.Invoice && row.Phase == DocumentPhase.Issued && row.Open > 0;
+    }
+
+    /// <summary>The same, and its day has passed: also when the day came while the server was away.</summary>
+    public static bool IsOverdue(InvoiceListItem row) => IsOpen(row) && (row.Overdue || row.DueDate < AppClock.Today);
+
+    /// <summary>The count at a menu entry: quotes without an answer, orders nobody confirmed, invoices that are overdue.</summary>
+    public static int CountAt(string menuKey) => menuKey switch
+    {
+        DocumentKinds.QuotesKey => Cache.All<InvoiceListItem>(DocumentKinds.Quote).Count(row => row.State == QuoteStates.Sent),
+        DocumentKinds.OrdersKey => Cache.All<InvoiceListItem>(DocumentKinds.Order).Count(row => row.State == OrderStates.Open),
+        DocumentKinds.InvoicesKey => Cache.All<InvoiceListItem>(DocumentKinds.Invoice).Count(IsOverdue),
+        _ => 0,
+    };
+
+    // ---------------------------------------------------------------------------------------------------------------- one document
+
+    /// <summary>The row of a document; null: this computer does not know it.</summary>
+    public static InvoiceListItem? RowOf(Guid id) => DocumentKinds.All.Select(type => Cache.Find<InvoiceListItem>(id, type.Type)).FirstOrDefault(row => row is not null);
+
+    /// <summary>The whole document, as it was when somebody opened it here last; null: nobody did (<see cref="FreshAsync"/>).</summary>
+    public static DocumentDto? Find(Guid id, string type) => Cache.Find<DocumentDto>(id, DocumentKinds.Of(type).FullType);
+
+    /// <summary>The document as the server has it now. It is a question, not a change: the state says when there is no answer.</summary>
+    public static async Task<ServerAnswer<DocumentDto>> FreshAsync(Guid id, string type, CancellationToken ct = default)
+    {
+        var known = DocumentKinds.Of(type);
+        var run = SyncService.Open;
+        var answer = await ShellService.AskAsync($"{known.Path}/{id:D}", DocumentJson.Default.DocumentDto, ct).ConfigureAwait(false);
+        // the same once more is no news: the pages ask again whenever something changed
+        if (answer is { State: AnswerState.Here, Value: { } document } && !(Find(id, type) is { } here && here.Revision >= document.Revision && Cache.IsSame(here, document)))
+        {
+            run?.Take(CacheKinds.One<DocumentDto>(known.FullType), id, JsonSerializer.SerializeToElement(document, DocumentJson.Default.DocumentDto));
+        }
+
+        return answer;
+    }
+
+    /// <summary>The documents before and after it.</summary>
+    public static Task<ServerAnswer<DocumentChainDto>> ChainAsync(Guid id, string type, CancellationToken ct = default) =>
+        ShellService.AskAsync($"{DocumentKinds.Of(type).Path}/{id:D}/chain", DocumentJson.Default.DocumentChainDto, ct);
+
+    /// <summary>What of each line has not become a document of another type yet.</summary>
+    public static Task<ServerAnswer<List<DocumentOpenQuantity>>> OpenQuantitiesAsync(Guid id, string type, string target, CancellationToken ct = default) =>
+        ShellService.AskAsync($"{DocumentKinds.Of(type).Path}/{id:D}/open-quantities?target={Uri.EscapeDataString(target)}", DocumentJson.Default.ListDocumentOpenQuantity, ct);
+
+    /// <summary>The terms of payment the company offers.</summary>
+    public static Task<ServerAnswer<List<PaymentTermDto>>> PaymentTermsAsync(CancellationToken ct = default) => ShellService.AskAsync("payment-terms", DocumentJson.Default.ListPaymentTermDto, ct);
+
+    /// <summary>The address of the server's page of a document.</summary>
+    public static string? WebUrlOf(string type, Guid id) => ShellService.WebUrlOf(type, id);
+
+    /// <summary>The address of the page that sends a document by mail; null when it cannot be sent.</summary>
+    public static string? SendUrlOf(InvoiceListItem? row) =>
+        row is { Phase: DocumentPhase.Issued } && DocumentKinds.Find(row.TypeId)?.CanBeSent == true ? ShellService.WebUrlOf($"/doc/Send?id={row.Id:D}") : null;
+
+    // ---------------------------------------------------------------------------------------------------------------- a draft
+
+    /// <summary>
+    /// What a new document starts with, as the company set it: the server says it (texts, terms, the days a quote is good for, everything of the contact). <paramref name="copyOf"/>: the words and
+    /// the lines of another one.
+    /// </summary>
+    /// <exception cref="BusinessException">The server did not say it.</exception>
+    public static async Task<DocumentInput> NewAsync(string type, Guid? contact = null, Guid? copyOf = null, WriteAttempt? attempt = null, CancellationToken ct = default)
+    {
+        var known = DocumentKinds.Of(type);
+        WriteAccess.Demand(known.WriteRight, attempt ?? new WriteAttempt());
+        return await AskAsync($"{known.Path}/prepare", new PrepareInput(contact, CopyOf: copyOf), DocumentJson.Default.PrepareInput, DocumentJson.Default.DocumentInput, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The input with everything another contact brings: its name, its addresses, its tax case, its terms and its language. What was typed beside that stays.</summary>
+    public static async Task<DocumentInput> WithContactAsync(string type, DocumentInput input, Guid? contact, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        if (contact == input.ContactId)
+        {
+            return input;
+        }
+
+        if (contact is not { } chosen)
+        {
+            return input with { ContactId = null, Contact = null, BillingAddress = null, ShippingAddress = null, TaxCase = null, BuyerReference = null };
+        }
+
+        var its = await NewAsync(type, chosen, ct: ct).ConfigureAwait(false);
+        return input with
+        {
+            ContactId = its.ContactId, Contact = its.Contact, BillingAddress = its.BillingAddress, ShippingAddress = its.ShippingAddress, TaxCase = its.TaxCase, ExemptionReason = null,
+            Language = its.Language, PaymentTermDays = its.PaymentTermDays, CashDiscountPercent = its.CashDiscountPercent, CashDiscountDays = its.CashDiscountDays, DueDate = null,
+            BuyerReference = its.BuyerReference, EInvoiceFormat = its.EInvoiceFormat,
+        };
+    }
+
+    /// <summary>A document as the server wants it back: with everything it holds, also what no page here shows (<see cref="DocumentInput.Fields"/>, the extensions of a line). What is left out would be cleared.</summary>
+    public static DocumentInput InputOf(DocumentDto document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return new DocumentInput
+        {
+            Id = document.Id, Revision = document.Revision, DocumentDate = document.DocumentDate, SupplyDate = document.SupplyDate, SupplyDateTo = document.SupplyDateTo,
+            // the day that follows from the terms is not one somebody chose: sent back, it would no longer follow them
+            DueDate = document.DueDate == DocumentMath.DueDate(document.DocumentDate, document.PaymentTermDays) ? null : document.DueDate,
+            ValidUntil = document.ValidUntil, ContactId = document.ContactId, Contact = document.Contact, BillingAddress = document.BillingAddress, ShippingAddress = document.ShippingAddress,
+            Currency = document.Currency, PriceMode = document.PriceMode, TaxCase = document.TaxCase, ExemptionReason = document.ExemptionReason, EInvoiceFormat = document.EInvoiceFormat,
+            BuyerReference = document.BuyerReference, DiscountPercent = document.DiscountPercent, DiscountAmount = document.DiscountAmount, DiscountLabel = document.DiscountLabel,
+            PaymentTermDays = document.PaymentTermDays, CashDiscountPercent = document.CashDiscountPercent, CashDiscountDays = document.CashDiscountDays, Reference = document.Reference,
+            Subject = document.Subject, IntroText = document.IntroText, ClosingText = document.ClosingText, Language = document.Language, Fields = document.Fields, Stated = document.Stated,
+            Lines = [.. document.Lines.Select(LineInputOf)],
+        };
+    }
+
+    public static DocumentLineInput LineInputOf(DocumentLineDto line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        return new DocumentLineInput
+        {
+            Id = line.Id, Kind = line.Kind, ItemId = line.ItemId, ItemNumber = line.ItemNumber, Name = line.Name, Description = line.Description, Quantity = line.Quantity, Unit = line.Unit,
+            UnitPrice = line.UnitPrice, DiscountPercent = line.DiscountPercent, StatedAmount = line.StatedAmount, TaxCase = line.OwnTaxCase, RateClass = line.RateClass, SourceLineId = line.SourceLineId,
+            Fields = line.Fields, Extensions = line.Extensions,
+        };
+    }
+
+    /// <summary>The sums of what is being typed, calculated as the server does when it saves.</summary>
+    public static DocumentSums TotalsOf(DocumentInput input, string type)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var decided = (input.Lines ?? []).Where(line => line.Kind == DocumentLineKind.Item)
+            .Select(line => (Decision: DecisionOf(input, line), Amount: AmountOf(line))).Where(line => line.Decision is not null).ToList();
+        var hasBothDiscounts = (input.DiscountPercent ?? 0) != 0 && (input.DiscountAmount ?? 0) != 0; // no document has both, and ProblemsOf says so
+        var totals = DocumentMath.Totals(
+            decided.Select(line => new DocumentAmount(line.Decision!, line.Amount)), input.PriceMode,
+            new DocumentDiscount(input.DiscountPercent is { } percent ? Rounding.Commercial(percent, 2) : null, input.DiscountAmount is { } amount && !hasBothDiscounts ? Rounding.Commercial(amount, 2) : null), Profile);
+        var early = DocumentKinds.Of(type).HasDueDate && input.CashDiscountPercent > 0
+            ? CashDiscount.Of(totals.Payable, Rounding.Commercial(input.CashDiscountPercent, 2), input.CashDiscountDays, input.DocumentDate ?? AppClock.Today)
+            : null;
+        return new DocumentSums(totals, early, [.. decided.Select(line => line.Decision!.NoteKey).OfType<string>().Distinct(StringComparer.Ordinal).Select(key => TaxTexts.Get(key, input.Language ?? Language))]);
+    }
+
+    /// <summary>The sums of a saved document: the server's own numbers.</summary>
+    public static DocumentSums SumsOf(DocumentDto document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var sums = document.Totals;
+        return new DocumentSums(
+            new DocumentTotals(sums.LinesTotal, sums.Discount, sums.Net, sums.Tax, sums.Gross,
+                [.. sums.TaxLines.Select(line => new TaxLine(line.TaxCase, line.Percent, line.Category, line.Net, line.Tax, line.Gross, line.SelfAssessedTax))])
+            {
+                Rounding = sums.Rounding, Prepaid = sums.Prepaid,
+            },
+            sums.CashDiscount is { } early ? new CashDiscount(early.Amount, early.Payable, early.Until) : null,
+            [.. document.Notes.Select(note => note.Text)]);
+    }
+
+    /// <summary>What a line comes to, in the price mode of its document.</summary>
+    public static decimal AmountOf(DocumentLineInput line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        return line.Kind == DocumentLineKind.Text ? 0 : line.StatedAmount
+            ?? DocumentMath.LineAmount(Rounding.Commercial(line.Quantity, 3), Rounding.Commercial(line.UnitPrice, 4), Rounding.Commercial(line.DiscountPercent, 2));
+    }
+
+    /// <summary>The rate of a line; null: none is known for it.</summary>
+    public static decimal? PercentOf(DocumentInput input, DocumentLineInput line)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(line);
+        return DecisionOf(input, line)?.Percent;
+    }
+
+    /// <summary>
+    /// What an item costs in a document: its price for the quantity, the group of the customer and the day of the document (<see cref="ItemService.PriceFor(Contracts.Items.ItemDto,
+    /// IEnumerable{Contracts.Items.ItemPriceDto}, decimal, string?, DateOnly)"/>), net or gross as the document is written. Null: it has none.
+    /// </summary>
+    public static decimal? PriceFor(DocumentInput input, Contracts.Items.ItemDto item, IEnumerable<Contracts.Items.ItemPriceDto> tiers, decimal quantity)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(item);
+        var group = input.ContactId is { } contact && ContactService.Find(contact) is { } customer ? customer.PriceGroup ?? customer.Group : null;
+        if (ItemService.PriceFor(item, tiers, quantity, group, input.DocumentDate ?? AppClock.Today) is not { } price)
+        {
+            return null;
+        }
+
+        return item.PriceMode == input.PriceMode ? price
+            : DecisionOf(input, new DocumentLineInput { RateClass = item.RateClass }) is { } decision ? Domain.Items.ItemMath.Convert(price, item.PriceMode, input.PriceMode, decision.SelfAssessed ? 0 : decision.Percent)
+            : null;
+    }
+
+    /// <summary>The tax cases a person can choose for what the company sells; <paramref name="known"/> is the one of the document and offered whatever it is. <paramref name="isLine"/>: also those only a line may have.</summary>
+    public static IReadOnlyList<(string Key, string Name)> TaxCases(string? known = null, bool isLine = false) =>
+    [
+        .. Profile.Cases.Where(taxCase => (taxCase.Direction == TaxDirection.Output && (isLine || !taxCase.Requires.HasFlag(TaxRequirement.LineOnly))) || taxCase.Key == known)
+            .OrderBy(taxCase => taxCase.Sort).Select(taxCase => (taxCase.Key, TaxTexts.Get(Profile.CaseNameKey(taxCase.Key), Language))),
+    ];
+
+    /// <summary>A tax case needs the reason why no tax is charged.</summary>
+    public static bool NeedsReason(string? taxCase) => Profile.Case(taxCase)?.Requires.HasFlag(TaxRequirement.ExemptionReason) == true;
+
+    /// <summary>What obviously stands in the way; everything else the server says, also what only stands in the way of the issue (<see cref="DocumentDto.Problems"/>).</summary>
+    public static IReadOnlyList<FieldProblem> ProblemsOf(DocumentInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var problems = new List<FieldProblem>();
+        if (input.DiscountPercent is < 0 or > 100)
+        {
+            problems.Add(new FieldProblem("discountPercent", Percent));
+        }
+        else if ((input.DiscountPercent ?? 0) != 0 && (input.DiscountAmount ?? 0) != 0)
+        {
+            problems.Add(new FieldProblem("discountAmount", T("Gib den Rabatt entweder in Prozent oder als Betrag an.", "Enter the discount either in percent or as an amount.")));
+        }
+
+        if (input.CashDiscountPercent is < 0 or > 100)
+        {
+            problems.Add(new FieldProblem("cashDiscountPercent", Percent));
+        }
+
+        if (input.PaymentTermDays is < 0 or > 3650)
+        {
+            problems.Add(new FieldProblem("paymentTermDays", Days));
+        }
+
+        if (input.CashDiscountDays is < 0 or > 3650)
+        {
+            problems.Add(new FieldProblem("cashDiscountDays", Days));
+        }
+
+        if (input.SupplyDateTo < input.SupplyDate)
+        {
+            problems.Add(new FieldProblem("supplyDateTo", T("Das Ende liegt vor dem Anfang.", "The end is before the beginning.")));
+        }
+
+        return problems;
+    }
+
+    /// <summary>The same for a line; the fields have the names of the server without <c>lines.</c> before them.</summary>
+    public static IReadOnlyList<FieldProblem> ProblemsOf(DocumentLineInput line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        var problems = new List<FieldProblem>();
+        if (string.IsNullOrWhiteSpace(line.Name))
+        {
+            problems.Add(new FieldProblem("name", line.Kind == DocumentLineKind.Text ? T("Gib einen Text ein.", "Enter a text.") : T("Gib einen Artikel oder eine Bezeichnung ein.", "Enter an item or a name.")));
+        }
+
+        if (line.DiscountPercent is < 0 or > 100)
+        {
+            problems.Add(new FieldProblem("discountPercent", Percent));
+        }
+
+        return problems;
+    }
+
+    /// <summary>Saves a draft as a whole; without an <paramref name="id"/> a new one.</summary>
+    /// <param name="type">Its type.</param>
+    /// <param name="id">The document; null: a new one.</param>
+    /// <param name="input">Everything of it (<see cref="InputOf"/>).</param>
+    /// <param name="revision">The state the form was filled with; of no meaning for a new one.</param>
+    /// <param name="attempt">The form's.</param>
+    /// <param name="ct">Ends the waiting.</param>
+    public static async Task<DocumentDto> SaveDraftAsync(string type, Guid? id, DocumentInput input, long revision, WriteAttempt attempt, CancellationToken ct = default)
+    {
+        var known = DocumentKinds.Of(type);
+        WriteAccess.Demand(known.WriteRight, attempt);
+        if (id is { } there)
+        {
+            DemandDraft(there, type);
+        }
+
+        FieldProblem.Demand(ProblemsOf(input));
+        var words = RecordInput.Of(input, DocumentJson.Default.DocumentInput);
+        return id is { } record
+            ? await Records.SaveAsync<DocumentDto>(record, words, revision, attempt, known.FullType, ct).ConfigureAwait(false)
+            : await Records.CreateAsync<DocumentDto>(words, attempt, known.FullType, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Deletes a draft. Null: it is gone.</summary>
+    public static async Task<DocumentDto?> DeleteDraftAsync(string type, Guid id, long revision, WriteAttempt attempt, CancellationToken ct = default)
+    {
+        var known = DocumentKinds.Of(type);
+        WriteAccess.Demand(known.WriteRight, attempt);
+        DemandDraft(id, type);
+        return await Records.DeleteAsync<DocumentDto>(id, revision, attempt, known.FullType, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The input with its prices the other way, net or gross; the server converts them and says which lines it could not.</summary>
+    public static Task<PriceModeResult> WithPriceModeAsync(string type, DocumentInput input, PriceMode mode, CancellationToken ct = default) =>
+        AskAsync($"{DocumentKinds.Of(type).Path}/price-mode", new PriceModeInput(input, mode), DocumentJson.Default.PriceModeInput, DocumentJson.Default.PriceModeResult, ct);
+
+    // ---------------------------------------------------------------------------------------------------------------- what happens at the server alone
+
+    /// <summary>Runs an action the server offers for a document (<see cref="DocumentDto.Actions"/>).</summary>
+    /// <param name="type">The type of the document.</param>
+    /// <param name="id">The document.</param>
+    /// <param name="action">The action, as the server calls it.</param>
+    /// <param name="revision">The state the person saw.</param>
+    /// <param name="reason">Why, where the action asks for it.</param>
+    /// <param name="attempt">One for each thing the person does.</param>
+    /// <param name="ct">Ends the waiting; the server may have done it all the same.</param>
+    public static Task<DocumentDto> RunAsync(string type, Guid id, string action, long revision, string? reason, WriteAttempt attempt, CancellationToken ct = default)
+    {
+        var known = DocumentKinds.Of(type);
+        WriteAccess.Demand(known.ReadRight, attempt); // which right an action takes the server knows: it only offers those the person has
+        return Records.ActionAsync<DocumentDto>(id, action, attempt, RecordInput.Of(new DocumentActionInput(revision, string.IsNullOrWhiteSpace(reason) ? null : reason.Trim()), DocumentJson.Default.DocumentActionInput), known.FullType, ct);
+    }
+
+    /// <summary>Fixes a draft: it gets its number and its PDF, and nobody changes it any more.</summary>
+    public static Task<DocumentDto> IssueAsync(string type, Guid id, long revision, WriteAttempt attempt, CancellationToken ct = default) =>
+        RunAsync(type, id, DocumentKinds.Of(type).IssueAction ?? throw new InvalidOperationException($"{type} is not issued."), revision, null, attempt, ct);
+
+    /// <summary>Cancels a document. An issued invoice is taken back by a document of its own, which the server writes and issues in the same step.</summary>
+    public static Task<DocumentDto> CancelAsync(string type, Guid id, string reason, long revision, WriteAttempt attempt, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            throw new BusinessException(T("Schreib dazu, warum.", "Say why."), "reason");
+        }
+
+        return RunAsync(type, id, InvoiceActions.Cancel, revision, reason, attempt, ct);
+    }
+
+    /// <summary>Makes a document of another type from this one, of everything that is still open or of <paramref name="lines"/>. It is a draft.</summary>
+    public static Task<DocumentDto> ConvertAsync(string type, Guid id, string target, IReadOnlyList<SuccessorLineInput>? lines, WriteAttempt attempt, CancellationToken ct = default)
+    {
+        var (known, wanted) = (DocumentKinds.Of(type), DocumentKinds.Of(target));
+        var way = known.Successors.FirstOrDefault(successor => successor.Type == target) ?? throw new InvalidOperationException($"{type} does not become {target}.");
+        WriteAccess.Demand(wanted.WriteRight, attempt);
+        var (path, words) = way.Action is { } action
+            ? ($"{known.Path}/{id:D}/{action}", RecordInput.Of(new QuoteToOrderInput(lines), DocumentJson.Default.QuoteToOrderInput))
+            : ($"{wanted.Path}/from", RecordInput.Of(new SuccessorInput(target, [id], lines), DocumentJson.Default.SuccessorInput));
+        return Records.CreateAtAsync<DocumentDto>(path, words, attempt, wanted.FullType, ct);
+    }
+
+    /// <summary>Begins a credit note to an issued document, of all of it or of <paramref name="lines"/>. It is a draft: the server takes no reason here, that one is written into its text.</summary>
+    public static Task<DocumentDto> CreditAsync(string type, Guid id, IReadOnlyList<CounterLineInput>? lines, WriteAttempt attempt, CancellationToken ct = default)
+    {
+        var known = DocumentKinds.Of(type);
+        WriteAccess.Demand(known.IssueRight, attempt);
+        return Records.CreateAtAsync<DocumentDto>($"{known.Path}/{id:D}/counter", RecordInput.Of(new CounterInput(lines), DocumentJson.Default.CounterInput), attempt,
+            DocumentKinds.Of(known.CounterType ?? type).FullType, ct);
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- the paper
+
+    /// <summary>
+    /// The PDF of a document. An issued one is kept on this computer and is there without the server; of a draft there is only the one of this moment, from the server. Without an answer the state
+    /// says so.
+    /// </summary>
+    public static async Task<ServerAnswer<DocumentPdf>> PdfAsync(Guid id, CancellationToken ct = default)
+    {
+        if (RowOf(id) is not { } row || DocumentKinds.Find(row.TypeId) is not { } type)
+        {
+            return new ServerAnswer<DocumentPdf>(AnswerState.Missing);
+        }
+
+        var isKept = row.Phase != DocumentPhase.Draft;
+        var folder = isKept ? SyncService.Open?.Files : null;
+        var name = $"{TitleOf(row)}.pdf";
+        if (await Task.Run(() => DocumentFiles.Pdf(folder, id, IsAway ? null : row.Revision), ct).ConfigureAwait(false) is { } here)
+        {
+            return new ServerAnswer<DocumentPdf>(AnswerState.Here, new DocumentPdf(here, name, IsKept: true));
+        }
+
+        var (state, file, fileName, _) = await FileAsync($"{type.Path}/{id:D}/pdf", ct).ConfigureAwait(false);
+        if (file is null)
+        {
+            return state == AnswerState.NotReached && await Task.Run(() => DocumentFiles.Pdf(folder, id, null), ct).ConfigureAwait(false) is { } older
+                ? new ServerAnswer<DocumentPdf>(AnswerState.Here, new DocumentPdf(older, name, IsKept: true))
+                : new ServerAnswer<DocumentPdf>(state);
+        }
+
+        await Task.Run(() => DocumentFiles.KeepPdf(folder, id, row.Revision, file), ct).ConfigureAwait(false);
+        return new ServerAnswer<DocumentPdf>(AnswerState.Here, new DocumentPdf(file, fileName ?? name, isKept));
+    }
+
+    /// <summary>The PDF as a file for the program of the system that shows such files; null: it is not here and the server did not give it.</summary>
+    public static async Task<string?> PdfFileAsync(Guid id, CancellationToken ct = default)
+    {
+        if ((await PdfAsync(id, ct).ConfigureAwait(false)).Value is not { } pdf)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await Task.Run(() => DocumentFiles.ForOpening(pdf.FileName, pdf.Content), ct).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning($"A PDF could not be written: {exception.GetType().Name}");
+            throw new BusinessException(T("Die PDF-Datei ließ sich nicht ablegen, prüf den freien Speicher.", "The PDF file could not be written, check the free space."));
+        }
+    }
+
+    /// <summary>The picture of a page, for the screen; of an issued document it is kept as its PDF is.</summary>
+    public static async Task<ServerAnswer<DocumentSheet>> PreviewAsync(Guid id, int page = 1, CancellationToken ct = default)
+    {
+        if (RowOf(id) is not { } row || DocumentKinds.Find(row.TypeId) is not { } type)
+        {
+            return new ServerAnswer<DocumentSheet>(AnswerState.Missing);
+        }
+
+        var folder = row.Phase == DocumentPhase.Draft ? null : SyncService.Open?.Files;
+        if (await Task.Run(() => DocumentFiles.Page(folder, id, IsAway ? null : row.Revision, page), ct).ConfigureAwait(false) is { } here)
+        {
+            return new ServerAnswer<DocumentSheet>(AnswerState.Here, new DocumentSheet(here.Image, page, here.Pages));
+        }
+
+        var (state, image, _, pages) = await FileAsync(PreviewPath(type, id, page, ScreenDpi), ct).ConfigureAwait(false);
+        if (image is null)
+        {
+            return state == AnswerState.NotReached && await Task.Run(() => DocumentFiles.Page(folder, id, null, page), ct).ConfigureAwait(false) is { } older
+                ? new ServerAnswer<DocumentSheet>(AnswerState.Here, new DocumentSheet(older.Image, page, older.Pages))
+                : new ServerAnswer<DocumentSheet>(state);
+        }
+
+        await Task.Run(() => DocumentFiles.KeepPage(folder, id, row.Revision, page, pages ?? 1, image), ct).ConfigureAwait(false);
+        return new ServerAnswer<DocumentSheet>(AnswerState.Here, new DocumentSheet(image, page, pages ?? 1));
+    }
+
+    /// <summary>The pictures of all pages, for the screen.</summary>
+    public static async Task<ServerAnswer<IReadOnlyList<byte[]>>> PagesAsync(Guid id, CancellationToken ct = default) => await AllPagesAsync(page => PreviewAsync(id, page, ct)).ConfigureAwait(false);
+
+    /// <summary>The pictures of all pages for a printer; they are not kept.</summary>
+    internal static async Task<ServerAnswer<IReadOnlyList<byte[]>>> PrintPagesAsync(Guid id, CancellationToken ct = default)
+    {
+        if (RowOf(id) is not { } row || DocumentKinds.Find(row.TypeId) is not { } type)
+        {
+            return new ServerAnswer<IReadOnlyList<byte[]>>(AnswerState.Missing);
+        }
+
+        return await AllPagesAsync(async page =>
+        {
+            var (state, image, _, pages) = await FileAsync(PreviewPath(type, id, page, PrintDpi), ct).ConfigureAwait(false);
+            return image is null ? new ServerAnswer<DocumentSheet>(state) : new ServerAnswer<DocumentSheet>(AnswerState.Here, new DocumentSheet(image, page, pages ?? 1));
+        }).ConfigureAwait(false);
+    }
+
+    private static async Task<ServerAnswer<IReadOnlyList<byte[]>>> AllPagesAsync(Func<int, Task<ServerAnswer<DocumentSheet>>> ask)
+    {
+        var images = new List<byte[]>();
+        for (var (page, pages) = (1, 1); page <= Math.Min(pages, MostPages); page++)
+        {
+            var answer = await ask(page).ConfigureAwait(false);
+            if (answer.Value is not { } picture)
+            {
+                return new ServerAnswer<IReadOnlyList<byte[]>>(answer.State); // half a document looks like a whole one
+            }
+
+            images.Add(picture.Image);
+            pages = picture.Pages;
+        }
+
+        return new ServerAnswer<IReadOnlyList<byte[]>>(AnswerState.Here, images);
+    }
+
+    private static string PreviewPath(DocumentTypeInfo type, Guid id, int page, int dpi) => $"{type.Path}/{id:D}/preview?page={page}&dpi={dpi}";
+
+    private static async Task<(AnswerState State, byte[]? Content, string? FileName, int? Pages)> FileAsync(string path, CancellationToken ct)
+    {
+        if (Session.Client is not { } client)
+        {
+            return (AnswerState.NotReached, null, null, null);
+        }
+
+        try
+        {
+            var count = ServerHttp.WatchPageCount();
+            using var file = await client.GetFileAsync(path, ct).ConfigureAwait(false);
+            using var content = new MemoryStream();
+            await file.Content.CopyToAsync(content, ct).ConfigureAwait(false);
+            return Session.IsCurrent(client) ? (AnswerState.Here, content.ToArray(), file.FileName, count.Pages) : (AnswerState.Outdated, null, null, null);
+        }
+        catch (Exception exception) when (ApiErrors.IsServerFault(exception))
+        {
+            ct.ThrowIfCancellationRequested();
+            Log.Info($"A document was not drawn: {ApiErrors.Kind(exception)}");
+            return (!Session.IsCurrent(client) ? AnswerState.Outdated : exception is Contracts.Client.MatBizApiException { Status: 404 } ? AnswerState.Missing : AnswerState.NotReached, null, null, null);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------- for the business layer
+
+    /// <summary>
+    /// The row of a whole document, as the list of the server would have it. What was paid on an invoice is not in the document: it is known when nothing can have been (just issued, cancelled);
+    /// otherwise the revision for the file stays one behind, and the sync asks the server.
+    /// </summary>
+    internal static (InvoiceListItem Row, long Revision)? RowOf(DocumentDto document, InvoiceListItem? before)
+    {
+        if (before is not null && before.Revision >= document.Revision)
+        {
+            return null;
+        }
+
+        var isKnown = document.TypeId != DocumentKinds.Invoice || document.Phase != DocumentPhase.Issued
+            || (document.State == InvoiceStates.Issued && before is null or { Phase: DocumentPhase.Draft });
+        return (RowOf(document, before, null), isKnown ? document.Revision : document.Revision - 1);
+    }
+
+    internal static InvoiceListItem RowOf(DocumentDto document, InvoiceListItem? before, InvoiceBalanceDto? balance)
+    {
+        var isOpen = document.TypeId == DocumentKinds.Invoice && document.Phase == DocumentPhase.Issued;
+        return new InvoiceListItem
+        {
+            Id = document.Id, TypeId = document.TypeId, Kind = document.Kind, Phase = document.Phase, State = document.State, Number = document.Number, DocumentDate = document.DocumentDate,
+            DueDate = document.DueDate, ValidUntil = document.ValidUntil, ContactId = document.ContactId, ContactName = document.Contact?.Name, Subject = document.Subject,
+            PartnerNumber = before?.PartnerNumber, NetTotal = document.Totals.Net, GrossTotal = document.Totals.Gross, Currency = document.Currency, LastSentDate = document.LastSentDate,
+            Revision = document.Revision, Updated = document.Updated,
+            Open = !isOpen ? 0 : balance?.Open ?? (before is { Phase: DocumentPhase.Issued } ? before.Open : document.Totals.Payable),
+            Paid = !isOpen ? 0 : balance?.Paid ?? before?.Paid ?? 0,
+            DunningLevel = !isOpen ? 0 : balance?.DunningLevel ?? before?.DunningLevel ?? 0, DunningName = isOpen ? before?.DunningName : null,
+        };
+    }
+
+    /// <summary>A question that takes a body: nothing is changed at the server, so it needs no attempt.</summary>
+    private static async Task<TAnswer> AskAsync<TInput, TAnswer>(string path, TInput input, JsonTypeInfo<TInput> inputJson, JsonTypeInfo<TAnswer> json, CancellationToken ct)
+    {
+        if (Session.Client is not { } client)
+        {
+            throw new BusinessException(ApiErrors.Offline);
+        }
+
+        try
+        {
+            using var content = Contracts.Client.MatBizClient.Json(input, inputJson);
+            var answer = await client.PostAsync(path, content, json, ct: ct).ConfigureAwait(false);
+            return Session.IsCurrent(client) ? answer : throw new BusinessException(T("Du arbeitest inzwischen in einer anderen Firma.", "You are working in another company by now."));
+        }
+        catch (Exception exception) when (ApiErrors.IsServerFault(exception))
+        {
+            ct.ThrowIfCancellationRequested();
+            Log.Info($"{path.Split('/')[^1]} was not answered: {ApiErrors.Kind(exception)}");
+            throw ApiErrors.ToBusiness(exception, isOpen: false);
+        }
+    }
+
+    private static void DemandDraft(Guid id, string type)
+    {
+        if ((Find(id, type)?.Phase ?? Cache.Find<InvoiceListItem>(id, type)?.Phase) is { } phase && phase != DocumentPhase.Draft)
+        {
+            throw new BusinessException(T("Dieser Beleg ist festgeschrieben und lässt sich nicht mehr ändern.", "This document is final and can’t be changed any more."));
+        }
+    }
+
+    private static TaxDecision? DecisionOf(DocumentInput input, DocumentLineInput line) => TaxEngine.Decide(
+        Profile,
+        string.IsNullOrWhiteSpace(line.TaxCase) ? string.IsNullOrWhiteSpace(input.TaxCase) ? TaxCaseKeys.Taxable : input.TaxCase : line.TaxCase,
+        string.IsNullOrWhiteSpace(line.RateClass) ? TaxRateClasses.Standard : line.RateClass,
+        input.SupplyDate ?? input.DocumentDate ?? AppClock.Today, input.Contact?.Country).Value;
+
+    private static IOrderedEnumerable<InvoiceListItem> Newest(IEnumerable<InvoiceListItem> rows) =>
+        rows.OrderByDescending(row => row.DocumentDate).ThenByDescending(row => row.Number is null).ThenByDescending(row => row.Number, StringComparer.OrdinalIgnoreCase).ThenByDescending(row => row.Updated);
+
+    /// <summary>The day somebody has to do something: pay, or answer a quote.</summary>
+    private static DateOnly? DueOf(InvoiceListItem row) => row.Phase == DocumentPhase.Cancelled || (row.TypeId == DocumentKinds.Invoice && !IsOpen(row)) ? null : row.DueDate ?? row.ValidUntil;
+
+    /// <summary>The documents this client has no pages for yet, as a chain may name them.</summary>
+    private static string OtherNameOf(string type) => type switch
+    {
+        SalesDocuments.Delivery => T("Lieferschein", "Delivery note"),
+        _ => T("Beleg", "Document"),
+    };
+
+    /// <summary>The server was away a moment ago: nobody waits for that once more when the file is here.</summary>
+    private static bool IsAway => SyncService.Status.State == SyncState.Offline;
+
+    private static string Language => CoreLanguage.IsGerman ? "de" : "en";
+
+    /// <summary>A company in a country without rules of its own works with the German ones, as at the server.</summary>
+    private static TaxProfile Profile => TaxProfiles.Find(Session.Company?.Country) ?? TaxProfiles.Germany;
+
+    private static string Percent => T("Gib einen Wert von 0 bis 100 ein.", "Enter a value from 0 to 100.");
+
+    private static string Days => T("Gib eine Zahl von Tagen ein.", "Enter a number of days.");
+}

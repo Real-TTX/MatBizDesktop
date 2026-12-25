@@ -292,6 +292,7 @@ public static class SyncService
         try
         {
             CacheStore.DeleteOrphans(ConnectionService.List);
+            DocumentFiles.DeleteOpened();
         }
         catch (Exception exception)
         {

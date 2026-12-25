@@ -48,7 +48,7 @@ internal static class Snapshot
         .. new[]
         {
             "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
-            "main-start", "connection-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
+            "main-start", "connection-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "invoices", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
         }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
     ];
 
@@ -261,6 +261,13 @@ internal static class Snapshot
         window.OpenRecord(ItemService.Type, SampleCompany.IdOf(SampleCompany.Turntable));
         ((ItemForm)window.CurrentPage!).Tabs.SelectedIndex = 1; // the prices say more than the names
         Shot("item-form");
+        foreach (var (name, key, id) in new[] { ("quotes", DocumentKinds.QuotesKey, SampleCompany.SentQuote), ("orders", DocumentKinds.OrdersKey, SampleCompany.OpenOrder), ("invoices", DocumentKinds.InvoicesKey, SampleCompany.LatestInvoice) })
+        {
+            window.Show(key);
+            ((DocumentListPage)window.CurrentPage!).List.Table.SelectedItem = DocumentService.RowOf(SampleCompany.IdOf(id));
+            Shot(name);
+        }
+
         window.ShowToday();
 
         // a small company, and a server without "Heute"
@@ -330,6 +337,7 @@ internal static class Snapshot
         CacheKinds.Reset();
         ModulePages.RegisterKinds();
         ModulePages.Register();
+        SamplePaper.Use();
         return new Restore(() =>
         {
             PageRegistry.Reset();

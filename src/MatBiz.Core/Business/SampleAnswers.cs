@@ -1,9 +1,12 @@
+using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 using MatBiz.Contracts.Client;
+using MatBiz.Contracts.Documents;
 using MatBiz.Contracts.Home;
 using MatBiz.Core.Infrastructure;
 
@@ -29,7 +32,10 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
     public HashSet<string> Missing { get; } = [.. missing ?? []];
 
     /// <summary>What is answered here, by the first word of the path.</summary>
-    public static IReadOnlyList<string> Paths { get; } = ["menu", "home", "search", "todos", "contacts", "items", "lookups", "fields"];
+    public static IReadOnlyList<string> Paths { get; } = ["menu", "home", "search", "todos", "contacts", "items", "lookups", "fields", "sales", "invoicing", "payment-terms"];
+
+    /// <summary>Draws a page of a document (the program does it, this library has no paper): the document, the page, the dots per inch.</summary>
+    public static Func<DocumentDto, int, int, byte[]>? Paper { get; set; }
 
     /// <summary>The answer to a question about a company as JSON; null: there is no such thing.</summary>
     public string? Answer(string method, string path, string query, Guid? company)
@@ -57,8 +63,38 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
             ("GET", ["items", _, "images"]) => "[]",
             ("GET", ["lookups"]) => Text([.. SampleCompany.Lookups().Lists], LookupJson.Default.ListLookupListDto),
             ("GET", ["fields", var type]) => SampleCompany.Lookups().Fields.GetValueOrDefault(Uri.UnescapeDataString(type)) is { } fields ? Text([.. fields], LookupJson.Default.ListCustomFieldDto) : null,
+            ("GET", ["payment-terms"]) => Text(SampleCompany.PaymentTerms(), DocumentJson.Default.ListPaymentTermDto),
+            ("GET", ["sales" or "invoicing", _, var id]) => Document(id) is { } known ? Text(known.Document, DocumentJson.Default.DocumentDto) : null,
+            ("GET", ["sales" or "invoicing", _, var id, "chain"]) => Document(id) is { } known ? Text(SampleCompany.ChainOf(known.Document.Id, SampleCompany.Documents()), DocumentJson.Default.DocumentChainDto) : null,
+            ("GET", ["invoicing", _, var id, "balance"]) => Document(id) is { } known ? Text(SampleCompany.BalanceOf(known.Document, known.Paid), DocumentJson.Default.InvoiceBalanceDto) : null,
             _ => null,
         };
+    }
+
+    /// <summary>The PDF or the picture of a page of a document; null: the path names none.</summary>
+    internal static HttpResponseMessage? File(string path, string query, Func<string, DocumentDto?> find)
+    {
+        if (path.Split('/') is not ["sales" or "invoicing", _, var id, "pdf" or "preview"] || find(id) is not { } document)
+        {
+            return null;
+        }
+
+        var isPdf = path.EndsWith("/pdf", StringComparison.Ordinal);
+        var answer = new HttpResponseMessage
+        {
+            Content = new ByteArrayContent(isPdf ? SampleCompany.Pdf(document.Number ?? "") : Paper?.Invoke(document, int.Parse(ValueOf(query, "page") ?? "1", CultureInfo.InvariantCulture), int.Parse(ValueOf(query, "dpi") ?? "110", CultureInfo.InvariantCulture)) ?? Blank),
+        };
+        answer.Content.Headers.ContentType = new MediaTypeHeaderValue(isPdf ? "application/pdf" : "image/png");
+        if (isPdf)
+        {
+            answer.Content.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment") { FileName = $"{document.Number ?? "Entwurf"}.pdf" };
+        }
+        else
+        {
+            answer.Headers.Add("X-Page-Count", "1");
+        }
+
+        return answer;
     }
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -71,6 +107,11 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
         }
 
         Guid? company = request.Headers.TryGetValues(ApiHeaders.Company, out var values) && Guid.TryParse(values.First(), out var id) ? id : null;
+        if (!Missing.Contains(path.Split('/')[0]) && File(path, uri.Query, id => Document(id)?.Document) is { } file)
+        {
+            return Task.FromResult(file);
+        }
+
         return Task.FromResult(Answer(request.Method.Method, path, uri.Query, company) is { } answer
             ? new HttpResponseMessage { Content = new StringContent(answer, Encoding.UTF8, "application/json") }
             : new HttpResponseMessage(HttpStatusCode.NotFound)
@@ -78,6 +119,11 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
                 Content = new StringContent(new JsonObject { ["status"] = 404, ["code"] = ApiCodes.NotFound }.ToJsonString(), Encoding.UTF8, "application/problem+json"),
             });
     }
+
+    /// <summary>A white picture of one dot, for whoever draws no paper.</summary>
+    private static byte[] Blank { get; } = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==");
+
+    private static SampleDocument? Document(string id) => Guid.TryParse(id, out var wanted) ? SampleCompany.Documents().FirstOrDefault(known => known.Document.Id == wanted) : null;
 
     private static string Text<T>(T value, JsonTypeInfo<T> json) => JsonSerializer.Serialize(value, json);
 
