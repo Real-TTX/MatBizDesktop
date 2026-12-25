@@ -50,7 +50,7 @@ internal static class Snapshot
         .. new[]
         {
             "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
-            "main-start", "connection-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
+            "main-start", "connection-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "stock", "stock-booking", "stocktake", "stocktake-count", "movements", "item-stock", "purchase-orders", "purchase-order", "receipt", "reorder", "order-stock", "delivery", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
         }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
     ];
 
@@ -285,6 +285,35 @@ internal static class Snapshot
         Shot("invoice-form");
         ((DocumentForm)window.CurrentPage!).Tabs.SelectedIndex = 3;
         Shot("invoice-preview");
+
+        // the stock, what is bought and what is sent
+        window.Show(StockService.MenuKey);
+        Shot("stock");
+        window.Show(StockService.MenuKey, new StockBookingForm(true, SampleStock.Belt, SampleStock.MainStore));
+        Shot("stock-booking");
+        window.Show(StockService.MenuKey, new StocktakeForm(SampleStock.OpenStocktake));
+        Shot("stocktake");
+        window.Show(StockService.MenuKey, new StocktakeCountForm(SampleStock.OpenStocktake, null));
+        Shot("stocktake-count");
+        window.Show(StockService.MenuKey, new MovementsPage());
+        Shot("movements");
+        window.OpenRecord(ItemService.Type, SampleStock.Belt);
+        var item = ((ItemForm)window.CurrentPage!).Tabs;
+        item.SelectedIndex = item.Items.OfType<TabItem>().ToList().FindIndex(tab => tab.Header as string == T("Bestand", "Stock"));
+        Shot("item-stock");
+        window.Show(DocumentKinds.PurchasesKey);
+        ((DocumentListPage)window.CurrentPage!).List.Table.SelectedItem = DocumentService.RowOf(SampleStock.PartlyReceivedOrder);
+        Shot("purchase-orders");
+        window.OpenRecord(DocumentKinds.PurchaseOrder, SampleStock.PartlyReceivedOrder);
+        Shot("purchase-order");
+        window.Show(DocumentKinds.PurchasesKey, new ReceiptForm(SampleStock.PartlyReceivedOrder));
+        Shot("receipt");
+        window.Show(DocumentKinds.PurchasesKey, new ReorderPage());
+        Shot("reorder");
+        window.OpenRecord(DocumentKinds.Order, SampleCompany.IdOf(SampleCompany.ConfirmedOrder));
+        Shot("order-stock");
+        window.OpenRecord(DocumentKinds.Delivery, SampleStock.DraftDelivery);
+        Shot("delivery");
         window.ShowToday();
 
         // a small company, and a server without "Heute"

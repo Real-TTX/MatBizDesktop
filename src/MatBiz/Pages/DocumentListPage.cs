@@ -38,16 +38,20 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         _choice = List.Toolbar.AddChoice(T("Zustand", "State"), [T("Alle Zustände", "All states"), .. _choices.Select(choice => choice.Name)], 140);
         _period = List.Toolbar.AddChoice(T("Zeitraum", "Period"),
             [T("Alle Zeiträume", "All periods"), T("Letzte 30 Tage", "Last 30 days"), T("Dieser Monat", "This month"), T("Letzter Monat", "Last month"), T("Dieses Jahr", "This year"), T("Letztes Jahr", "Last year")], 140);
-        _order = List.Toolbar.AddChoice(T("Sortierung", "Sort"),
-            [T("Neueste zuerst", "Newest first"), T("Nummer", "Number"), Type.HasValidUntil ? T("Gültigkeit", "Validity") : T("Fälligkeit", "Due date"), T("Betrag", "Amount")], 140);
+        _order = List.Toolbar.AddChoice(T("Sortierung", "Sort"), !Type.HasPrices ? [T("Neueste zuerst", "Newest first"), T("Nummer", "Number")]
+            : [T("Neueste zuerst", "Newest first"), T("Nummer", "Number"), Type.HasValidUntil ? T("Gültigkeit", "Validity") : T("Fälligkeit", "Due date"), T("Betrag", "Amount")], 140);
         List.Toolbar.SearchBox.Width = 216; // with the details beside it the row has just enough room for all four
         List.Arrange = rows => DocumentService.Arrange(rows, _key, Filter);
         List.Table
             .AddColumn(T("Nummer", "Number"), "*", row => MatTable.TwoLineCell(row.Number ?? T("Entwurf", "Draft"), Below(row)))
-            .AddColumn(T("Kunde", "Customer"), "*", row => MatTable.TextCell(row.ContactName ?? "–", isStrong: true))
-            .AddColumn(T("Datum", "Date"), "86", row => BizCells.Date(row.DocumentDate))
-            .AddColumn(T("Brutto", "Gross"), "106", row => MatTable.NumberCell(Formats.Money(row.GrossTotal, row.Currency), isStrong: true), alignRight: true)
-            .AddColumn(T("Status", "Status"), "150", row => BizCells.InCell(DocumentParts.Pill(DocumentService.LookOf(row))));
+            .AddColumn(Type.PartnerName, "*", row => MatTable.TextCell(row.ContactName ?? "–", isStrong: true))
+            .AddColumn(T("Datum", "Date"), "86", row => BizCells.Date(row.DocumentDate));
+        if (Type.HasPrices)
+        {
+            List.Table.AddColumn(T("Brutto", "Gross"), "106", row => MatTable.NumberCell(Formats.Money(row.GrossTotal, row.Currency), isStrong: true), alignRight: true);
+        }
+
+        List.Table.AddColumn(T("Status", "Status"), "150", row => BizCells.InCell(DocumentParts.Pill(DocumentService.LookOf(row))));
         List.Table.ItemActivated += (_, _) => OpenChosen();
         List.Table.SelectionChanged += (_, _) => OnChosen();
 
@@ -66,13 +70,24 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
             }
         };
         ToolTip.SetTip(PrintButton, Shortcuts.Name("P"));
+        PrintButton.IsVisible = Type.HasPrices; // it is printed from the pictures of its pages, and of the others there are none
+        ReceiveButton.IsVisible = ProposalButton.IsVisible = Type.IsPurchase;
+        ReceiveButton.Click += (_, _) =>
+        {
+            if (List.Table.SelectedItem is { } row)
+            {
+                Ui.MainOf(this)?.Show(_key, new ReceiptForm(row.Id));
+            }
+        };
+        ProposalButton.Click += (_, _) => Ui.MainOf(this)?.Show(_key, new ReorderPage());
         SendButton.Click += (_, _) => DocumentPages.Send(List.Table.SelectedItem);
         DetailButton.Click += (_, _) => _split!.IsDetailOpen = true;
         Page.AddHeaderButton(DetailButton);
+        Page.AddHeaderButton(ProposalButton);
         Note = new OfflineNote(Type.WriteRight);
         Page.SetToolbar(List.Toolbar);
         Page.Body = new DockPanel { Children = { Ui.Docked(Note, Dock.Top), List.Table } };
-        Page.SetFooter(new MatActionBar { Children = { NewButton, PdfButton, PrintButton, SendButton } }, List.Pager);
+        Page.SetFooter(new MatActionBar { Children = { NewButton, ReceiveButton, PdfButton, PrintButton, SendButton } }, List.Pager);
 
         _detail = new DocumentDetail((type, id) => Ui.MainOf(this)?.OpenRecord(type, id), row => DocumentPages.Open(this, row, isPreview: true));
         _split = new MatMasterDetail { Master = Page, Detail = _detail, DetailWidth = 340, MinWidthForDetail = WindowForDetail - MatNav.OpenWidth };
@@ -104,6 +119,11 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
     internal OfflineNote Note { get; }
 
     internal Button NewButton { get; }
+
+    /// <summary>The goods of the chosen order are here.</summary>
+    internal Button ReceiveButton { get; } = Ui.Button("download", T("Wareneingang", "Goods receipt"));
+
+    internal Button ProposalButton { get; } = Ui.Button("list-checks", T("Bestellvorschlag", "Reorder proposal"));
 
     internal Button PdfButton { get; } = Ui.Button("folder-open", T("PDF öffnen", "Open PDF"));
 
@@ -245,6 +265,7 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         var chosen = List.Table.SelectedItem;
         NewButton.IsEnabled = WriteAccess.Has(Type.WriteRight);
         PdfButton.IsEnabled = PrintButton.IsEnabled = chosen is not null && !_isBusy;
+        ReceiveButton.IsEnabled = chosen is not null && PurchasingService.IsExpected(chosen) && WriteAccess.Has(PurchasingService.ReceiveRight);
         SendButton.IsVisible = Type.CanBeSent;
         SendButton.IsEnabled = DocumentService.SendUrlOf(chosen) is not null;
         ToolTip.SetShowOnDisabled(SendButton, true);

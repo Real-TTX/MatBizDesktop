@@ -24,13 +24,16 @@ internal static class DocumentPages
             PageRegistry.Register(list.Key, () => new DocumentListPage(list.Key), badge, tone, name);
             foreach (var type in list)
             {
-                PageRegistry.RegisterRecord(type.Type, list.Key, id => new DocumentForm(type.Type, id));
+                PageRegistry.RegisterRecord(type.Type, list.Key, id => FormOf(type.Type, id));
             }
         }
     }
 
+    /// <summary>The form of a document: a paper about goods alone has one of its own.</summary>
+    private static Control FormOf(string type, Guid id, bool isPreview = false) => DocumentKinds.Of(type).HasPrices ? new DocumentForm(type, id, isPreview: isPreview) : new DeliveryForm(id);
+
     /// <summary>Opens a document; <paramref name="isPreview"/>: at its preview.</summary>
-    public static void Open(Control from, InvoiceListItem row, bool isPreview = false) => OpenForm(from, row.TypeId, new DocumentForm(row.TypeId, row.Id, isPreview: isPreview));
+    public static void Open(Control from, InvoiceListItem row, bool isPreview = false) => OpenForm(from, row.TypeId, FormOf(row.TypeId, row.Id, isPreview));
 
     /// <summary>Begins a document.</summary>
     public static void OpenNew(Control from, string type, Guid? contact = null) => OpenForm(from, type, new DocumentForm(type, null, contact));
@@ -39,26 +42,37 @@ internal static class DocumentPages
     public static void OpenCopy(Control from, DocumentDto document) => OpenForm(from, document.TypeId, new DocumentForm(document.TypeId, null, copyOf: document.Id));
 
     /// <summary>Shows a form at the entry of the menu its document belongs to. The list it came from chooses the document when the person comes back.</summary>
-    public static void OpenForm(Control from, string type, DocumentForm form)
+    public static void OpenForm(Control from, string type, Control form)
     {
-        form.Saved = from is DocumentListPage list ? list.Choose : null;
+        Action<Guid>? choose = from is DocumentListPage list ? list.Choose : null;
+        switch (form)
+        {
+            case DocumentForm document:
+                document.Saved = choose;
+                break;
+            case DeliveryForm delivery:
+                delivery.Saved = choose;
+                break;
+        }
+
         Ui.MainOf(from)?.Show(DocumentKinds.Of(type).MenuKey, form);
     }
 
     /// <summary>Goes from a page that made a document to that document: the page itself is no place to come back to.</summary>
     /// <param name="from">The page.</param>
+    /// <param name="type">The type of the document.</param>
     /// <param name="made">The document.</param>
     /// <param name="warning">What is still to be done there; null: nothing.</param>
-    public static void Replace(Control from, DocumentDto made, string? warning = null)
+    public static void Replace(Control from, string type, Guid made, string? warning = null)
     {
         if (Ui.MainOf(from) is { } window)
         {
             window.GoBack();
-            var form = new DocumentForm(made.TypeId, made.Id);
-            window.Show(DocumentKinds.Of(made.TypeId).MenuKey, form);
+            var form = FormOf(type, made);
+            window.Show(DocumentKinds.Of(type).MenuKey, form);
             if (warning is not null)
             {
-                form.Page.Message.Show(warning, MatInfoSeverity.Warning);
+                ((FormPage)form).Page.Message.Show(warning, MatInfoSeverity.Warning);
             }
         }
     }
@@ -91,6 +105,7 @@ internal static class DocumentPages
     {
         DocumentKinds.QuotesKey => (() => DocumentService.CountAt(key), MenuBadgeTone.Plain, count => F("{0} offen", "{0} open", count)),
         DocumentKinds.InvoicesKey => (() => DocumentService.CountAt(key), MenuBadgeTone.Error, count => F("{0} überfällig", "{0} overdue", count)),
+        DocumentKinds.PurchasesKey => (() => DocumentService.CountAt(key), MenuBadgeTone.Plain, count => F("{0} erwartet", "{0} expected", count)),
         _ => (null, MenuBadgeTone.Plain, null),
     };
 

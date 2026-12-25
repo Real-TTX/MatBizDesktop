@@ -89,6 +89,22 @@ internal static class SelfTest
             return Task.FromResult($"{SampleCompany.Documents().Count} documents");
         });
 
+        await Check("stock, purchases, delivery notes (DTO, JSON)", () =>
+        {
+            var stock = new SampleStock();
+            Same(stock.Stocktakes[SampleStock.OpenStocktake], StockJson.Default.StocktakeDto);
+            Same(stock.Movements[^1], StockJson.Default.MovementDto);
+            Same(stock.Receipts[0], PurchasingJson.Default.ReceiptDto);
+            Same(stock.Proposal(), PurchasingJson.Default.ReorderProposalDto);
+            Same(stock.Deliveries[SampleStock.DraftDelivery], DocumentJson.Default.DeliveryDto);
+            foreach (var (order, _, _) in SampleStock.PurchaseOrders())
+            {
+                Same(order, DocumentJson.Default.DocumentDto);
+            }
+
+            return Task.FromResult($"{stock.Movements.Count} movements");
+        });
+
         await Check("printing (no job is sent)", () => Task.FromResult(Platform.Printing.Probe(SamplePaper.Draw(SampleCompany.Documents()[0].Document, 72))));
 
         await Check("menu, home, search (JSON)", () =>
@@ -98,12 +114,6 @@ internal static class SelfTest
             Same(SampleCompany.Search("nord"), ShellJson.Default.SearchResultDto);
             Same(SampleCompany.Close(SampleCompany.Home().Todos[0].Id)!, ShellJson.Default.TodoDto);
             return Task.FromResult("");
-
-            static void Same<T>(T sent, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type)
-            {
-                var json = JsonSerializer.Serialize(sent, type);
-                Ensure(json.Length > 100 && JsonSerializer.Serialize(JsonSerializer.Deserialize(json, type)!, type) == json, $"{typeof(T).Name} did not come back as it was sent");
-            }
         });
 
         await Check("MatBiz client API (JSON, sign-in in the browser)", async () =>
@@ -297,6 +307,13 @@ internal static class SelfTest
         }
 
         return failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>What is sent comes back as it was, also in the trimmed program.</summary>
+    private static void Same<T>(T sent, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type)
+    {
+        var json = JsonSerializer.Serialize(sent, type);
+        Ensure(json.Length > 100 && JsonSerializer.Serialize(JsonSerializer.Deserialize(json, type)!, type) == json, $"{typeof(T).Name} did not come back as it was sent");
     }
 
     /// <summary>A server in memory that allows this computer at once, for the check of the client API.</summary>

@@ -22,6 +22,7 @@ internal sealed class DocumentPartsForm : FormPage
     private readonly FreshAnswer _answer;
     private readonly List<(Guid Line, decimal Open, TextBox Box)> _parts = [];
     private DocumentDto? _made;
+    private Guid? _delivery; // goods alone: a record of another shape
     private string? _unsaid; // the credit note is there, but its reason could not be written on it
 
     /// <param name="document">The document it comes from.</param>
@@ -59,7 +60,7 @@ internal sealed class DocumentPartsForm : FormPage
 
     protected override async Task SaveAsync()
     {
-        if (_made is null)
+        if (_made is null && _delivery is null)
         {
             var parts = new List<(Guid Line, decimal Quantity)>();
             var isWhole = true;
@@ -85,6 +86,12 @@ internal sealed class DocumentPartsForm : FormPage
             }
 
             // all of it without naming the lines: the server also takes the texts between them then
+            if (_target == DocumentKinds.Delivery)
+            {
+                _delivery = (await DeliveryService.CreateAsync(_document.Id, isWhole ? null : [.. parts.Select(part => new SuccessorLineInput(part.Line, part.Quantity))], Attempt)).Id;
+                return;
+            }
+
             _made = _target is not null
                 ? await DocumentService.ConvertAsync(_document.TypeId, _document.Id, _target, isWhole ? null : [.. parts.Select(part => new SuccessorLineInput(part.Line, part.Quantity))], Attempt)
                 : await DocumentService.CreditAsync(_document.TypeId, _document.Id, isWhole ? null : [.. parts.Select(part => new CounterLineInput(part.Line, part.Quantity))], Attempt);
@@ -93,10 +100,10 @@ internal sealed class DocumentPartsForm : FormPage
         if (_target is null && TextIn(_reason) is { } reason)
         {
             // the server takes no reason for a credit note: it stands on the paper, where the customer reads it
-            var input = DocumentService.InputOf(_made);
+            var input = DocumentService.InputOf(_made!);
             try
             {
-                _made = await DocumentService.SaveDraftAsync(_made.TypeId, _made.Id, input with { IntroText = string.IsNullOrWhiteSpace(input.IntroText) ? reason : $"{input.IntroText}\n{reason}" }, _made.Revision, new WriteAttempt());
+                _made = await DocumentService.SaveDraftAsync(_made!.TypeId, _made.Id, input with { IntroText = string.IsNullOrWhiteSpace(input.IntroText) ? reason : $"{input.IntroText}\n{reason}" }, _made.Revision, new WriteAttempt());
             }
             catch (BusinessException)
             {
@@ -110,7 +117,11 @@ internal sealed class DocumentPartsForm : FormPage
     {
         if (_made is { } made)
         {
-            DocumentPages.Replace(this, made, _unsaid);
+            DocumentPages.Replace(this, made.TypeId, made.Id, _unsaid);
+        }
+        else if (_delivery is { } delivery)
+        {
+            DocumentPages.Replace(this, DocumentKinds.Delivery, delivery);
         }
     }
 

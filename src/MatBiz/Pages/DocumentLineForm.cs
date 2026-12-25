@@ -30,6 +30,7 @@ internal sealed class DocumentLineForm : FormPage
     private readonly ComboBox _unit;
     private readonly TextBox _price;
     private readonly TextBox _discount;
+    private readonly TextBox _supplierSku = new();
     private readonly ComboBox _taxCase;
     private readonly ComboBox _rateClass;
     private readonly TextBlock _amount = new() { FontSize = MatTokens.Type.FsLg, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center };
@@ -41,6 +42,7 @@ internal sealed class DocumentLineForm : FormPage
     private IReadOnlyList<ItemPriceDto> _tiers = [];
     private AnswerState? _tiersAnswer; // null: the prices for quantities and groups are still on their way
     private Task _taking = Task.CompletedTask;
+    private (Guid Item, DocumentLineInput Line)? _offer; // what the supplier takes for the chosen item, in a document the company buys with
     private decimal? _listPrice; // what the item costs by its prices: while the field shows that, it follows the quantity
     private string? _itsName; // the name the item brought: words typed in its place take the place of that name too
     private bool _isFilling;
@@ -69,21 +71,22 @@ internal sealed class DocumentLineForm : FormPage
         else
         {
             _item = Input(new RecordPicker(FindItems, T("Name, Nummer oder ein eigener Text", "Name, number, or words of your own")));
-            foreach (var input in new Control[] { _name, _description, _quantity, _unit, _price, _discount, _taxCase, _rateClass })
+            foreach (var input in (Control[])[_name, _description, _quantity, _unit, _price, _discount, _taxCase, _rateClass, .. _type.IsPurchase ? [_supplierSku] : Array.Empty<Control>()])
             {
                 Input(input);
             }
 
             var sum = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(0, 14, 0, 0), Children = { Ui.Text(T("Gesamt", "Total"), "MatText.Muted"), _amount, _priceNote } };
             ((TextBlock)sum.Children[0]).VerticalAlignment = VerticalAlignment.Center;
-            Show(Rows(
+            Show(Rows([
                 Fields.Add("itemId", T("Artikel", "Item"), _item),
                 Fields.Add("name", T("Bezeichnung *", "Name *"), _name),
                 MatFormFields.Pair(Fields.Add("quantity", T("Menge", "Quantity"), _quantity), Fields.Add("unit", T("Einheit", "Unit"), _unit)),
                 MatFormFields.Pair(Fields.Add("unitPrice", document.PriceMode == PriceMode.Gross ? T("Einzelpreis (brutto)", "Unit price (gross)") : T("Einzelpreis (netto)", "Unit price (net)"), _price), Fields.Add("discountPercent", T("Rabatt in %", "Discount in %"), _discount)),
                 MatFormFields.Pair(Fields.Add("rateClass", T("Umsatzsteuer", "VAT"), _rateClass), Fields.Add("taxCase", T("Steuerfall", "Tax case"), _taxCase)),
+                .. (_type.IsPurchase ? [Fields.Add("supplierSku", T("Nummer beim Lieferanten", "The supplier’s item number"), _supplierSku)] : Array.Empty<Control>()),
                 Fields.Add("description", T("Beschreibung", "Description"), _description),
-                sum));
+                sum]));
             _item.ChosenChanged += (_, _) => _taking = TakeItemAsync();
             _item.LostFocus += (_, _) =>
             {
@@ -132,6 +135,8 @@ internal sealed class DocumentLineForm : FormPage
     internal TextBox PriceBox => _price;
 
     internal TextBox DiscountBox => _discount;
+
+    internal TextBox SupplierSkuBox => _supplierSku;
 
     internal ComboBox UnitChoice => _unit;
 
@@ -268,8 +273,13 @@ internal sealed class DocumentLineForm : FormPage
         }
     }
 
-    private static IEnumerable<PickEntry> FindItems(string search) => ItemService.List().Where(item => item.Status != ItemStatus.Inactive && ItemService.Matches(item, search))
+    private IEnumerable<PickEntry> FindItems(string search) => _type.IsPurchase ? FindGoods(search) : ItemService.List().Where(item => item.Status != ItemStatus.Inactive && ItemService.Matches(item, search))
         .Select(item => new PickEntry(item.Id, item.Name, string.Join(" · ", new[] { item.Number, item.SalesPrice is { } price ? BizCells.MoneyText(price) : null }.Where(word => !string.IsNullOrWhiteSpace(word)))));
+
+    /// <summary>What the company buys: the items this supplier has first, each with what the supplier takes. What it is sold for has no business here.</summary>
+    private IEnumerable<PickEntry> FindGoods(string search) => ItemService.List().Where(item => item.Status != ItemStatus.Inactive && ItemService.Matches(item, search))
+        .Select(item => (Item: item, Terms: PurchasingService.ConditionsOf(item.Id).FirstOrDefault(condition => condition.SupplierId == _document.ContactId))).OrderBy(entry => entry.Terms is null)
+        .Select(entry => new PickEntry(entry.Item.Id, entry.Item.Name, string.Join(" · ", new[] { entry.Item.Number, entry.Terms?.SupplierSku, entry.Terms?.Price is { } price ? Formats.Money(price, entry.Terms.Currency) : null }.Where(word => !string.IsNullOrWhiteSpace(word)))));
 
     /// <summary>The word a document has for the unit of an item: the server stores the words, not the key.</summary>
     private static string? UnitOf(ItemDto item) => Lookups.LabelOf(Lookups.UnitList, item.Unit) is { } label && label != item.Unit ? label : item.UnitLabel;
@@ -300,7 +310,8 @@ internal sealed class DocumentLineForm : FormPage
         var place = known is null ? _document.Lines.Count + 1 : _document.Lines.ToList().IndexOf(known) + 1;
         Page.Title = known is null ? _kind == DocumentLineKind.Text ? T("Neuer Text", "New text") : T("Neue Position", "New line") : F("Position {0}", "Line {0}", place);
         Page.Subtitle = string.Join(" · ", new[] { $"{DocumentService.NameOf(_document.TypeId, _document.Kind)} {_document.Number ?? T("(Entwurf)", "(draft)")}", _document.Contact?.Name }.Where(word => !string.IsNullOrWhiteSpace(word)));
-        (_tiers, _tiersAnswer) = ([], null);
+        (_tiers, _tiersAnswer, _offer) = ([], null, null);
+        _supplierSku.Text = DocumentService.TextOf(_line.Fields, Contracts.Purchasing.PurchasingDocuments.SupplierSku);
         _source = _line.SourceLineId is { } source ? DocumentService.LineOf(source) : null;
         _itsName = _line.ItemId is null ? null : _line.Name;
         _name.Text = _line.Name;
@@ -313,7 +324,7 @@ internal sealed class DocumentLineForm : FormPage
             ChoiceBox.Set(_unit, Lookups.Units().Select(unit => new ChoiceEntry(unit.Label, unit.Label)), _line.Unit, "–");
             _price.Text = known is null ? "" : Formats.Number(_line.UnitPrice, 2);
             _discount.Text = _line.DiscountPercent == 0 ? "" : Formats.Number(_line.DiscountPercent);
-            ChoiceBox.Set(_taxCase, DocumentService.TaxCases(_line.TaxCase, isLine: true).Select(taxCase => new ChoiceEntry(taxCase.Key, taxCase.Name)), _line.TaxCase, T("Wie der Beleg", "As the document"));
+            ChoiceBox.Set(_taxCase, DocumentService.TaxCases(_line.TaxCase, isLine: true, _type.IsPurchase).Select(taxCase => new ChoiceEntry(taxCase.Key, taxCase.Name)), _line.TaxCase, T("Wie der Beleg", "As the document"));
             ChoiceBox.Set(_rateClass, ItemService.RateClasses(_line.RateClass).Select(rate => new ChoiceEntry(rate.Key, rate.Name)), _line.RateClass ?? Domain.Tax.TaxRateClasses.Standard);
             _listPrice = null;
             if (item is not null && known is not null)
@@ -359,7 +370,7 @@ internal sealed class DocumentLineForm : FormPage
         (_name.Text, _description.Text, _itsName) = (item.Name, item.ShortDescription, item.Name);
         ChoiceBox.Set(_unit, Lookups.Units().Select(unit => new ChoiceEntry(unit.Label, unit.Label)), UnitOf(item), "–");
         ChoiceBox.Set(_rateClass, ItemService.RateClasses(item.RateClass).Select(rate => new ChoiceEntry(rate.Key, rate.Name)), item.RateClass);
-        (_tiers, _tiersAnswer, _isPriceTyped) = ([], null, false);
+        (_tiers, _tiersAnswer, _offer, _isPriceTyped) = ([], null, null, false);
         if (IsAgreed(id))
         {
             _listPrice = null;
@@ -414,6 +425,12 @@ internal sealed class DocumentLineForm : FormPage
     /// following it: the stored one was made for the stored quantity, and somebody may have typed another one meanwhile.</summary>
     private async Task KnowPricesAsync(ItemDto item)
     {
+        if (_type.IsPurchase)
+        {
+            await KnowOfferAsync(item);
+            return;
+        }
+
         var before = _listPrice;
         var answer = await ItemService.PricesAsync(item.Id);
         if (_item?.ChosenId != item.Id)
@@ -442,7 +459,53 @@ internal sealed class DocumentLineForm : FormPage
 
     private decimal? PriceOf(ItemDto item) => PriceOf(item, Formats.ReadNumber(_quantity.Text) ?? 1);
 
-    private decimal? PriceOf(ItemDto item, decimal quantity) => DocumentService.PriceFor(DocumentService.InputOf(_document), item, _tiers, quantity == 0 ? 1 : Math.Abs(quantity));
+    /// <summary>
+    /// What the supplier takes, how many at least, and its own number for the item: the server knows the terms. A number of theirs and a quantity come into the fields only while those say what they said
+    /// when the question was asked.
+    /// </summary>
+    private async Task KnowOfferAsync(ItemDto item)
+    {
+        var (asked, sku, isOther) = (_quantity.Text, _supplierSku.Text, item.Id != _line.ItemId);
+        DocumentLineInput offer;
+        try
+        {
+            offer = await DocumentService.LineAsync(_type.Type, DocumentService.InputOf(_document), item.Id, Formats.ReadNumber(asked) is { } wanted and > 0 ? wanted : 1);
+        }
+        catch (BusinessException)
+        {
+            if (_item?.ChosenId == item.Id)
+            {
+                _tiersAnswer = AnswerState.NotReached;
+            }
+
+            return;
+        }
+
+        if (_item?.ChosenId != item.Id)
+        {
+            return; // another one was picked meanwhile
+        }
+
+        (_offer, _tiersAnswer) = ((item.Id, offer), AnswerState.Here);
+        if (isOther && _supplierSku.Text == sku)
+        {
+            _supplierSku.Text = DocumentService.TextOf(offer.Fields, Contracts.Purchasing.PurchasingDocuments.SupplierSku);
+        }
+
+        if (isOther && _quantity.Text == asked && offer.Quantity > (Formats.ReadNumber(asked) ?? 0))
+        {
+            _quantity.Text = Formats.Number(offer.Quantity); // the supplier sends no less
+        }
+
+        if (!isOther && _listPrice is null && PriceOf(item) == Formats.ReadNumber(_price.Text))
+        {
+            _listPrice = PriceOf(item);
+        }
+
+        Calculate();
+    }
+
+    private decimal? PriceOf(ItemDto item, decimal quantity) => _type.IsPurchase ? _offer is { } offer && offer.Item == item.Id && offer.Line.UnitPrice != 0 ? offer.Line.UnitPrice : null : DocumentService.PriceFor(DocumentService.InputOf(_document), item, _tiers, quantity == 0 ? 1 : Math.Abs(quantity));
 
     private bool IsAgreed(Guid item) => DocumentAnswers.IsAgreed(_line, item, _source);
 
@@ -481,8 +544,11 @@ internal sealed class DocumentLineForm : FormPage
         }
 
         var item = _item.ChosenId is { } id ? ItemService.Find(id) : null;
+        var fields = !_type.IsPurchase ? _line.Fields : DocumentService.With(_item.ChosenId != _line.ItemId && _offer is { } offer && offer.Item == _item.ChosenId ? offer.Line.Fields : _line.Fields,
+            (Contracts.Purchasing.PurchasingDocuments.SupplierSku, TextIn(_supplierSku)));
         return _line with
         {
+            Fields = fields,
             ItemId = _item.ChosenId, ItemNumber = _item.ChosenId == _line.ItemId ? _line.ItemNumber : item?.Number,
             Name = TextIn(_name), Description = TextIn(_description), Quantity = NumberIn(_quantity, "quantity") ?? 0, Unit = ChoiceBox.KeyOf(_unit),
             UnitPrice = NumberIn(_price, "unitPrice") ?? 0, DiscountPercent = NumberIn(_discount, "discountPercent") ?? 0, TaxCase = ChoiceBox.KeyOf(_taxCase), RateClass = ChoiceBox.KeyOf(_rateClass),
@@ -498,6 +564,6 @@ internal sealed class DocumentLineForm : FormPage
 
         var line = new DocumentLineInput { Quantity = Formats.ReadNumber(_quantity.Text) ?? 0, UnitPrice = Formats.ReadNumber(_price.Text) ?? 0, DiscountPercent = Formats.ReadNumber(_discount.Text) ?? 0 };
         _amount.Text = Formats.Money(DocumentService.AmountOf(line), _document.Currency);
-        _priceNote.Text = PriceBeside() is { } price && Formats.ReadNumber(_price.Text) is { } typed && typed != price ? F("eigener Preis, laut Liste {0}", "own price, {0} by the list", Formats.Money(price, _document.Currency)) : "";
+        _priceNote.Text = PriceBeside() is { } price && Formats.ReadNumber(_price.Text) is { } typed && typed != price ? _type.IsPurchase ? F("eigener Preis, laut Lieferant {0}", "own price, {0} by the supplier", Formats.Money(price, _document.Currency)) : F("eigener Preis, laut Liste {0}", "own price, {0} by the list", Formats.Money(price, _document.Currency)) : "";
     }
 }

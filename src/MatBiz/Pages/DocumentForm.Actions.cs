@@ -35,7 +35,7 @@ internal sealed partial class DocumentForm
     internal Button? ActionButton(string key) => _actionButtons.GetValueOrDefault(key);
 
     /// <summary>The word on the button; the page already says what kind of document it is.</summary>
-    private static string WordOf(DocumentActionDto action) => action.Action switch
+    private string WordOf(DocumentActionDto action) => _type.IsPurchase ? action.Label : action.Action switch
     {
         InvoiceActions.Issue => T("Ausstellen", "Issue"),
         OrderActions.Confirm => T("Bestätigen", "Confirm"),
@@ -64,7 +64,7 @@ internal sealed partial class DocumentForm
     /// <summary>The buttons for the state the document has now.</summary>
     private void ShowActions()
     {
-        var known = Record is null ? "" : string.Join('|', [Record.State, Record.Kind.ToString(), .. Record.Actions.Select(action => action.Action), .. DocumentService.SuccessorsOf(Record).Select(next => next.Type), CanCredit(Record).ToString(), CanCopy.ToString()]);
+        var known = Record is null ? "" : string.Join('|', [Record.State, Record.Kind.ToString(), .. Record.Actions.Select(action => action.Action), .. DocumentService.SuccessorsOf(Record).Select(next => next.Type), CanCredit(Record).ToString(), CanCopy.ToString(), CanReceive(Record).ToString()]);
         if (known == _shownActions)
         {
             return;
@@ -90,15 +90,26 @@ internal sealed partial class DocumentForm
 
         foreach (var action in document.Actions.Where(action => !TakesBack(action)))
         {
-            Add(actions, action.Action, action.Effect == DocumentEffect.Issue ? "lock" : action.Action == QuoteActions.Reject ? "x-circle" : "check", WordOf(action), action.Effect == DocumentEffect.Issue ? "MatButton.Primary" : null,
+            Add(actions, action.Action, action.Effect == DocumentEffect.Issue ? _type.IsPurchase ? _type.Icon : "lock" : action.Action == QuoteActions.Reject ? "x-circle" : "check", WordOf(action), action.Effect == DocumentEffect.Issue ? "MatButton.Primary" : null,
                 button => ActAsync(button, action));
+        }
+
+        if (CanReceive(document))
+        {
+            Add(actions, "receive", "download", T("Wareneingang buchen", "Book goods receipt"), "MatButton.Primary", async _ =>
+            {
+                if (await IsSavedAsync())
+                {
+                    Ui.MainOf(this)?.Show(_type.MenuKey, new ReceiptForm(document.Id));
+                }
+            });
         }
 
         foreach (var next in DocumentService.SuccessorsOf(document))
         {
             var target = DocumentKinds.Of(next.Type);
-            Add(actions, next.Type, target.Icon, next.Action is null ? target.Name() : F("{0} anlegen", "Create {0}", CoreName(target)), document.Actions.Any(action => action.Effect == DocumentEffect.Issue) ? null : "MatButton.Primary",
-                button => next.Action is null ? OpenPartsAsync(next.Type) : ConvertAsync(button, next.Type));
+            Add(actions, next.Type, target.Icon, next.AsksQuantities ? target.Name() : F("{0} anlegen", "Create {0}", CoreName(target)), document.Actions.Any(action => action.Effect == DocumentEffect.Issue) ? null : "MatButton.Primary",
+                button => next.AsksQuantities ? OpenPartsAsync(next.Type) : ConvertAsync(button, next.Type));
         }
 
         if (CanCredit(document))
@@ -136,6 +147,9 @@ internal sealed partial class DocumentForm
 
     private bool CanCredit(DocumentDto document) => document is { Phase: DocumentPhase.Issued, Kind: DocumentKind.Regular } && DocumentService.CanCredit(document.TypeId);
 
+    /// <summary>Goods of it are still to come, and the person may book them.</summary>
+    private static bool CanReceive(DocumentDto document) => document.TypeId == DocumentKinds.PurchaseOrder && PurchasingService.IsExpected(document.State) && PurchasingService.CanReceive;
+
     private bool CanCopy => _type.NewText is not null && Session.Can(_type.WriteRight);
 
     private WriteAttempt AttemptFor(string key) => _attempts.TryGetValue(key, out var attempt) ? attempt : _attempts[key] = new WriteAttempt();
@@ -170,6 +184,7 @@ internal sealed partial class DocumentForm
             if (asksReason)
             {
                 var message = action.Effect == DocumentEffect.Counter ? T("Der Server stellt dazu gleich eine Stornorechnung aus.", "The server issues a cancellation invoice for it at once.")
+                    : _type.IsPurchase && document.State == Contracts.Purchasing.PurchaseOrderStates.PartiallyReceived ? T("Was angekommen ist, bleibt im Lager.", "What arrived stays in the stock.")
                     : action.RequiresReason ? T("Der Beleg bleibt erhalten und gilt nicht mehr.", "The document stays and no longer counts.")
                     : T("Ein Grund hilft beim nächsten Angebot.", "A reason helps with the next quote.");
                 reason = await AskTextDialog.AskAsync(Ui.WindowOf(this), $"{title}: {word}?", message, action.RequiresReason ? T("Grund *", "Reason *") : T("Grund", "Reason"), word, action.RequiresReason, TakesBack(action), reason, wrong);
@@ -204,6 +219,7 @@ internal sealed partial class DocumentForm
         var now = Record ?? document;
         Page.Message.Show(action.Effect switch
         {
+            DocumentEffect.Issue when now.Number is { } number && number != document.Number && _type.IsPurchase => F("Bestellt als {0}.", "Ordered as {0}.", number),
             DocumentEffect.Issue when now.Number is { } number && number != document.Number => F("Ausgestellt als {0}.", "Issued as {0}.", number),
             DocumentEffect.Counter => T("Storniert, die Stornorechnung ist ausgestellt.", "Cancelled, the cancellation invoice is issued."),
             _ => F("Jetzt: {0}.", "Now: {0}.", DocumentService.LookOf(now.TypeId, now.State, now.StateLabel, isSent: false).Name),

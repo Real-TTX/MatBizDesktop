@@ -110,6 +110,7 @@ internal sealed class StockPage : UserControl, ITakesFocus
             .AddColumn(T("Meldebestand", "Reorder level"), "112", row => LevelCell(row), alignRight: true);
         if (PurchasingService.IsReadable)
         {
+            HasOrdered = true;
             List.Table.AddColumn(T("Bestellt", "Ordered"), "118", row => row.Ordered == 0 ? MatTable.NumberCell("–") : Right(MatTable.TwoLineCell(Formats.Quantity(row.Ordered), row.OrderNumber)), alignRight: true);
         }
 
@@ -197,6 +198,9 @@ internal sealed class StockPage : UserControl, ITakesFocus
     internal IReadOnlyList<string> TileValues => [.. Tiles.Children.OfType<MatStatTile>().Where(tile => tile.IsVisible).Select(tile => tile.Value)];
 
     internal bool ShowsLatest => _latest.IsVisible;
+
+    /// <summary>The list says what is ordered (tests).</summary>
+    internal bool HasOrdered { get; }
 
     internal StockFilter Filter => new(List.Toolbar.SearchText, _chosenLocation, (StockShow)Math.Max(0, _show.SelectedIndex), (StockOrder)Math.Max(0, _order.SelectedIndex));
 

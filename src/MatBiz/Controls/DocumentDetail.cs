@@ -68,7 +68,7 @@ internal sealed class DocumentDetail : UserControl
         _row = row;
         if (isOther)
         {
-            (_document, _chain, _page) = (row is null ? null : DocumentService.Find(row.Id, row.TypeId), null, null);
+            (_document, _chain, _page) = (row is null || DocumentKinds.Find(row.TypeId) is not { HasPrices: true } ? null : DocumentService.Find(row.Id, row.TypeId), null, null);
         }
 
         Draw();
@@ -83,6 +83,11 @@ internal sealed class DocumentDetail : UserControl
         if (_row is not { } row)
         {
             return;
+        }
+
+        if (DocumentKinds.Find(row.TypeId) is not { HasPrices: true })
+        {
+            return; // the server has no picture and no chain of it
         }
 
         await Task.Delay(Glance, ct);
@@ -155,10 +160,14 @@ internal sealed class DocumentDetail : UserControl
             words.Children.Add(Small(DocumentParts.PlaceOf(format)));
         }
 
-        var button = Ui.Button("eye", T("Vorschau", "Preview"));
-        (button.Margin, button.HorizontalAlignment) = (new Thickness(0, 6, 0, 0), HorizontalAlignment.Left);
-        button.Click += (_, _) => _preview(row);
-        words.Children.Add(button);
+        if (DocumentKinds.Find(row.TypeId) is { HasPrices: true })
+        {
+            var button = Ui.Button("eye", T("Vorschau", "Preview"));
+            (button.Margin, button.HorizontalAlignment) = (new Thickness(0, 6, 0, 0), HorizontalAlignment.Left);
+            button.Click += (_, _) => _preview(row);
+            words.Children.Add(button);
+        }
+
         var card = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 14 };
         card.Children.Add(Ui.Cell(sheet, 0, 0));
         card.Children.Add(Ui.Cell(words, 0, 1));
@@ -189,7 +198,8 @@ internal sealed class DocumentDetail : UserControl
         name.TextTrimming = TextTrimming.CharacterEllipsis;
         (name.MaxWidth, name.MaxLines) = (210, 1);
         ToolTip.SetTip(name, row.ContactName);
-        Add(T("Kunde", "Customer"), null, name);
+        var type = DocumentKinds.Find(row.TypeId);
+        Add(type?.PartnerName ?? T("Kunde", "Customer"), null, name);
         Add(T("Datum", "Date"), null, Ui.Text(row.DocumentDate is { } date ? Formats.Date(date) : "–"));
         if (row.DueDate is { } due && DocumentKinds.Find(row.TypeId)?.HasDueDate == true)
         {
@@ -201,8 +211,12 @@ internal sealed class DocumentDetail : UserControl
             Add(T("Gültig bis", "Valid until"), row.State == Contracts.Sales.QuoteStates.Sent ? DocumentParts.DaysTo(until) : null, Ui.Text(Formats.Date(until)));
         }
 
-        Add(T("Netto", "Net"), null, Ui.Text(Formats.Money(row.NetTotal, row.Currency)));
-        Add(T("Brutto", "Gross"), null, Ui.Text(Formats.Money(row.GrossTotal, row.Currency), weight: FontWeight.SemiBold));
+        if (type?.HasPrices != false)
+        {
+            Add(T("Netto", "Net"), null, Ui.Text(Formats.Money(row.NetTotal, row.Currency)));
+            Add(T("Brutto", "Gross"), null, Ui.Text(Formats.Money(row.GrossTotal, row.Currency), weight: FontWeight.SemiBold));
+        }
+
         Add(T("Status", "Status"), row.LastSentDate is { } sent ? Formats.Date(sent) : null, DocumentParts.Pill(DocumentService.LookOf(row)));
         return rows;
     }

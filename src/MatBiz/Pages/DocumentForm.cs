@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using MatBiz.Contracts.Documents;
+using MatBiz.Contracts.Purchasing;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
@@ -50,6 +51,9 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
     private readonly TextBox _discountAmount;
     private readonly TextBox _discountLabel;
     private readonly TextBox _reference;
+    private readonly TextBox _supplierReference = new();
+    private readonly TextBox _customerAccount = new();
+    private readonly TextBox _deliveryAddress = new();
     private readonly TextBox _subject;
     private readonly TextBox _intro;
     private readonly TextBox _closing;
@@ -63,6 +67,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
     private readonly TabItem _headTab = new() { Header = T("Kopf", "Head") };
     private readonly TabItem _deliveryTab = new() { Header = T("Lieferung", "Delivery") };
     private readonly TabItem _previewTab = new() { Header = T("Vorschau", "Preview") };
+    private readonly TabItem _receiptTab = new() { Header = T("Wareneingang", "Goods receipt") };
     private readonly TabItem _historyTab = new() { Header = T("Verlauf", "History") };
     private readonly TextBlock _previewNote = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center }.Themed("MatText.Muted");
     private readonly StackPanel _history = new() { Spacing = 10 };
@@ -93,7 +98,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
     /// <param name="copyOf">The document whose words and lines a new one starts with.</param>
     /// <param name="isPreview">It opens at the preview.</param>
     public DocumentForm(string type, Guid? id, Guid? contact = null, Guid? copyOf = null, bool isPreview = false)
-        : base(DocumentKinds.Of(type).WriteRight, DocumentKinds.Of(type).WriteRight)
+        : base(DocumentKinds.Of(type).WriteRight, DocumentKinds.Of(type).DeleteRight)
     {
         (_type, _firstContact, _copyOf) = (DocumentKinds.Of(type), contact, copyOf);
         _contact = Input(new RecordPicker(FindContacts, T("Name oder Nummer", "Name or number")));
@@ -110,6 +115,10 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         (_discountPercent, _discountAmount, _discountLabel) = (Input(new TextBox()), Input(new TextBox()), Input(new TextBox()));
         (_reference, _subject, _exemption, _buyerReference) = (Input(new TextBox()), Input(new TextBox()), Input(new TextBox()), Input(new TextBox()));
         (_intro, _closing) = (Input(LongText()), Input(LongText()));
+        foreach (var input in _type.IsPurchase ? new[] { _supplierReference, _customerAccount, _deliveryAddress } : [])
+        {
+            Input(input);
+        }
 
         Lines = new DocumentLines
         {
@@ -134,7 +143,16 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         };
         _headTab.Content = HeadTab();
         _deliveryTab.IsVisible = _type.DeliveryDateField is not null;
-        if (_deliveryTab.IsVisible) // else the address stands in the head
+        if (_type.IsPurchase)
+        {
+            _deliveryTab.Content = Rows(MatFormFields.Pair(Fields.Add("expectedDate", T("Erwartet am", "Expected on"), _deliveryDate, tab: _deliveryTab),
+                    Fields.Add("supplierReference", T("Nummer beim Lieferanten", "The supplier’s number"), _supplierReference, T("seine Auftragsnummer", "of its order confirmation"), _deliveryTab)),
+                Fields.Add("deliveryAddress", T("Lieferadresse", "Delivery address"), _deliveryAddress, T("leer: an die Firma", "empty: to the company"), _deliveryTab),
+                Fields.Add("customerAccount", T("Unsere Kundennummer", "Our customer number"), _customerAccount, tab: _deliveryTab));
+            Receipts = ReceiptParts.List(ct => AtHome(token => PurchasingService.ReceiptsAsync(Record!.Id, token))(ct));
+            _receiptTab.Content = Rows(Receipts);
+        }
+        else if (_deliveryTab.IsVisible) // else the address stands in the head
         {
             _deliveryTab.Content = Rows(Fields.Add("deliveryDate", T("Lieferung bis", "Delivery by"), _deliveryDate, tab: _deliveryTab),
                 MatFormFields.Section(T("Lieferanschrift", "Delivery address")), _shipping);
@@ -142,7 +160,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
 
         _previewTab.Content = PreviewTab();
         _historyTab.Content = Rows(_history);
-        Tabs = new TabControl { Items = { _lineTab, _headTab, _deliveryTab, _previewTab, _historyTab } };
+        Tabs = new TabControl { Items = { _lineTab, _headTab, _deliveryTab, _receiptTab, _previewTab, _historyTab } };
         Tabs.SelectionChanged += (_, e) =>
         {
             if (e.Source == Tabs)
@@ -182,11 +200,18 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         _answer = new FreshAnswer(this, LoadAsync);
     }
 
-    internal override bool IsLoading => base.IsLoading || _answer.IsAsking || !_taking.IsCompleted || !_pricing.IsCompleted || _papers > 0;
+    internal override bool IsLoading => base.IsLoading || _answer.IsAsking || !_taking.IsCompleted || !_pricing.IsCompleted || _papers > 0 || Receipts?.IsLoading == true;
 
     internal TabControl Tabs { get; }
 
     internal DocumentLines Lines { get; }
+
+    /// <summary>What came in for an order to a supplier; null: it is none.</summary>
+    internal PartList<Contracts.Purchasing.ReceiptDto>? Receipts { get; }
+
+    internal CalendarDatePicker DeliveryDateBox => _deliveryDate;
+
+    internal TextBox SupplierReferenceBox => _supplierReference;
 
     internal TotalsBox Totals { get; } = new() { MinWidth = 300 };
 
@@ -278,7 +303,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         {
             record.Contact?.Name is { Length: > 0 } name ? F("an {0}", "to {0}", name) : null,
             F("vom {0}", "of {0}", Formats.Date(record.DocumentDate)),
-            DocumentService.DeliveryDateOf(_type.Type, record.Fields) is { } delivery ? F("Lieferung bis {0}", "delivery by {0}", Formats.Date(delivery)) : null,
+            DocumentService.DeliveryDateOf(_type.Type, record.Fields) is not { } delivery ? null : _type.IsPurchase ? F("erwartet am {0}", "expected on {0}", Formats.Date(delivery)) : F("Lieferung bis {0}", "delivery by {0}", Formats.Date(delivery)),
             record.DueDate is { } due && _type.HasDueDate ? F("fällig am {0}", "due {0}", Formats.Date(due)) : null,
             record.ValidUntil is { } until && _type.HasValidUntil ? F("gültig bis {0}", "valid until {0}", Formats.Date(until)) : null,
         }.OfType<string>());
@@ -287,6 +312,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         Put(_base);
         Tabs.IsEnabled = record is not null || _start is not null;
         _previewTab.IsVisible = _historyTab.IsVisible = record is not null;
+        _receiptTab.IsVisible = _type.IsPurchase && PurchasingService.CanReceive && record is { Phase: not DocumentPhase.Draft };
         SetReadOnly(!IsDraft, Lines); // the lines can always be read and opened, they know themselves what can be changed
         if (IsDraft)
         {
@@ -367,7 +393,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
 
         if (_contact.ChosenId is null && !string.IsNullOrWhiteSpace(_contact.Text) && _contact.Text != _base.Contact?.Name)
         {
-            throw new BusinessException(T("Wähle den Kunden aus der Liste.", "Choose the customer from the list."), "contactId");
+            throw new BusinessException(_type.IsPurchase ? T("Wähle den Lieferanten aus der Liste.", "Choose the supplier from the list.") : T("Wähle den Kunden aus der Liste.", "Choose the customer from the list."), "contactId");
         }
 
         return await DocumentService.SaveDraftAsync(_type.Type, id, Read(isExact: true), revision, Attempt);
@@ -400,8 +426,8 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
 
     private static string NumberOf(decimal value) => value == 0 ? "" : Formats.Number(value);
 
-    private static IEnumerable<PickEntry> FindContacts(string search) => ContactService.List()
-        .Where(contact => contact.IsCustomer && contact.Status != Contracts.Contacts.ContactStatus.Locked && ContactService.Matches(contact, search))
+    private IEnumerable<PickEntry> FindContacts(string search) => ContactService.List()
+        .Where(contact => (_type.IsPurchase ? contact.IsSupplier : contact.IsCustomer) && contact.Status != Contracts.Contacts.ContactStatus.Locked && ContactService.Matches(contact, search))
         .Select(contact => new PickEntry(contact.Id, contact.Name, string.Join(" · ", new[] { contact.Number, contact.City }.Where(word => !string.IsNullOrWhiteSpace(word)))));
 
     private ScrollViewer LineTab()
@@ -424,7 +450,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
     {
         var rows = new List<Control>
         {
-            Fields.Add("contactId", T("Kunde", "Customer"), _contact, tab: _headTab),
+            Fields.Add("contactId", _type.PartnerName, _contact, tab: _headTab),
             Fields.Add("subject", T("Betreff", "Subject"), _subject, tab: _headTab),
         };
         var dates = new List<Control> { Fields.Add("documentDate", T("Belegdatum", "Document date"), _documentDate, tab: _headTab) };
@@ -440,13 +466,13 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         Date(_type.HasValidUntil, "validUntil", T("Gültig bis", "Valid until"), _validUntil);
         Date(_type.HasSupplyDate, "supplyDate", T("Leistung am oder ab", "Supplied on or from"), _supplyDate, T("leer: am Belegdatum", "empty: on the document date"));
         Date(_type.HasSupplyDate, "supplyDateTo", T("Leistung bis", "Supplied until"), _supplyDateTo);
-        dates.Add(Fields.Add("reference", T("Bestellnummer des Kunden", "The customer’s order number"), _reference, tab: _headTab));
+        dates.Add(Fields.Add("reference", _type.IsPurchase ? T("Referenz", "Reference") : T("Bestellnummer des Kunden", "The customer’s order number"), _reference, tab: _headTab));
         for (var index = 0; index < dates.Count; index += 2)
         {
             rows.Add(index + 1 < dates.Count ? MatFormFields.Pair(dates[index], dates[index + 1]) : dates[index]);
         }
 
-        rows.Add(MatFormFields.Section(T("Rechnungsanschrift", "Billing address")));
+        rows.Add(MatFormFields.Section(_type.IsPurchase ? T("Anschrift des Lieferanten", "Address of the supplier") : T("Rechnungsanschrift", "Billing address")));
         rows.Add(_billing);
         if (_type.DeliveryDateField is null)
         {
@@ -494,6 +520,8 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         (_termDays.Text, _cashPercent.Text, _cashDays.Text) = (Formats.Number(input.PaymentTermDays), NumberOf(input.CashDiscountPercent), NumberOf(input.CashDiscountDays));
         (_discountPercent.Text, _discountAmount.Text, _discountLabel.Text) = (NumberOf(input.DiscountPercent ?? 0), input.DiscountAmount is { } amount and not 0 ? Formats.Number(amount, 2) : "", input.DiscountLabel);
         (_reference.Text, _subject.Text, _intro.Text, _closing.Text, _buyerReference.Text) = (input.Reference, input.Subject, input.IntroText, input.ClosingText, input.BuyerReference);
+        (_supplierReference.Text, _customerAccount.Text, _deliveryAddress.Text) = (DocumentService.TextOf(input.Fields, PurchasingDocuments.SupplierReference), DocumentService.TextOf(input.Fields, PurchasingDocuments.CustomerAccount),
+            DocumentService.TextOf(input.Fields, PurchasingDocuments.DeliveryAddress));
         ShowFormat(input);
         ChoiceBox.Set(_priceMode, ChoiceBox.Of(mode => mode == PriceMode.Gross ? T("Brutto", "Gross") : T("Netto", "Net"), PriceMode.Net, PriceMode.Gross), input.PriceMode.ToString());
         ShowTerms();
@@ -501,8 +529,8 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         Calculate();
     }
 
-    private void ShowTaxCase(DocumentInput input) => ChoiceBox.Set(_taxCase, DocumentService.TaxCases(input.TaxCase).Select(taxCase => new ChoiceEntry(taxCase.Key, taxCase.Name)), input.TaxCase,
-        input.TaxCase is null ? T("Wie beim Kunden üblich", "As usual for the customer") : null);
+    private void ShowTaxCase(DocumentInput input) => ChoiceBox.Set(_taxCase, DocumentService.TaxCases(input.TaxCase, isPurchase: _type.IsPurchase).Select(taxCase => new ChoiceEntry(taxCase.Key, taxCase.Name)), input.TaxCase,
+        input.TaxCase is null ? _type.IsPurchase ? T("Wie beim Lieferanten üblich", "As usual for the supplier") : T("Wie beim Kunden üblich", "As usual for the customer") : null);
 
     private void ShowFormat(DocumentInput input) => ChoiceBox.Set(_format, ChoiceBox.Of(format => format == EInvoiceFormat.None ? T("Keine", "None") : DocumentParts.NameOf(format), EInvoiceFormat.None, EInvoiceFormat.Zugferd, EInvoiceFormat.XRechnung),
         input.EInvoiceFormat?.ToString(), input.EInvoiceFormat is null ? CompanyDefault : null);
@@ -569,7 +597,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
             SupplyDateTo = _type.HasSupplyDate ? Day(_supplyDateTo, "supplyDateTo") : _base.SupplyDateTo,
             ValidUntil = _type.HasValidUntil ? Day(_validUntil, "validUntil") : _base.ValidUntil,
             DueDate = _type.HasDueDate ? Day(_dueDate, "dueDate") : _base.DueDate,
-            BillingAddress = _billing.Read(), ShippingAddress = _shipping.Read(),
+            BillingAddress = _billing.Read(), ShippingAddress = _type.IsPurchase ? _base.ShippingAddress : _shipping.Read(),
             TaxCase = ChoiceBox.KeyOf(_taxCase), ExemptionReason = TextIn(_exemption),
             PaymentTermDays = Days(_termDays, "paymentTermDays"), CashDiscountPercent = Number(_cashPercent, "cashDiscountPercent") ?? 0, CashDiscountDays = Days(_cashDays, "cashDiscountDays"),
             DiscountPercent = Number(_discountPercent, "discountPercent"), DiscountAmount = Number(_discountAmount, "discountAmount"), DiscountLabel = TextIn(_discountLabel),
@@ -577,7 +605,15 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
             EInvoiceFormat = !_type.HasEInvoice ? _base.EInvoiceFormat : ChoiceBox.KeyOf(_format) is null ? null : ChoiceBox.ValueOf(_format, EInvoiceFormat.None),
             BuyerReference = _type.HasEInvoice ? TextIn(_buyerReference) : _base.BuyerReference, // the price mode is the one of the prices in _base, also while the server converts them
         };
-        return DocumentService.WithDeliveryDate(_type.Type, read, _type.DeliveryDateField is null ? null : Day(_deliveryDate, "deliveryDate"));
+        if (_type.IsPurchase)
+        {
+            read = read with
+            {
+                Fields = DocumentService.With(read.Fields, (PurchasingDocuments.SupplierReference, TextIn(_supplierReference)), (PurchasingDocuments.CustomerAccount, TextIn(_customerAccount)), (PurchasingDocuments.DeliveryAddress, TextIn(_deliveryAddress))),
+            };
+        }
+
+        return DocumentService.WithDeliveryDate(_type.Type, read, _type.DeliveryDateField is null ? null : Day(_deliveryDate, _type.IsPurchase ? "expectedDate" : "deliveryDate"));
     }
 
     /// <summary>The sums of what stands there: the server's own while nothing is typed, else worked out here by the same rules.</summary>

@@ -83,6 +83,9 @@ public static class PurchasingService
         return answer.Value is { } receipts ? answer with { Value = [.. receipts.OrderByDescending(receipt => receipt.ReceiptDate).ThenByDescending(receipt => receipt.Number, StringComparer.OrdinalIgnoreCase)] } : answer;
     }
 
+    /// <summary>One receipt with its lines.</summary>
+    public static Task<ServerAnswer<ReceiptDto>> ReceiptAsync(Guid id, CancellationToken ct = default) => ShellService.AskAsync($"{Receipts}/{id:D}", PurchasingJson.Default.ReceiptDto, ct);
+
     /// <summary>Books what came in: the stock has it at once, and the order knows how much is still to come. A <see cref="ConflictException"/> says that an earlier try arrived with other words.</summary>
     public static async Task<ReceiptDto> ReceiveAsync(Guid order, ReceiptInput input, WriteAttempt attempt, CancellationToken ct = default)
     {

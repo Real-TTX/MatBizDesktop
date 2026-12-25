@@ -314,6 +314,34 @@ public static class DocumentService
         DocumentKinds.Of(type).DeliveryDateField is { } key && fields?.GetValueOrDefault(key) is { ValueKind: JsonValueKind.String } value
         && DateOnly.TryParseExact(value.GetString(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day) ? day : null;
 
+    /// <summary>A text among the fields of a document or a line; null: it has none.</summary>
+    public static string? TextOf(IReadOnlyDictionary<string, JsonElement>? fields, string key) => fields?.TryGetValue(key, out var value) == true && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    /// <summary>The fields with other texts; null takes one away. What did not change comes back as it was.</summary>
+    public static IReadOnlyDictionary<string, JsonElement>? With(IReadOnlyDictionary<string, JsonElement>? fields, params ReadOnlySpan<(string Key, string? Text)> texts)
+    {
+        Dictionary<string, JsonElement>? changed = null;
+        foreach (var (key, text) in texts)
+        {
+            if ((TextOf(fields, key) ?? "") == (text ?? ""))
+            {
+                continue;
+            }
+
+            changed ??= (fields ?? new Dictionary<string, JsonElement>()).ToDictionary(field => field.Key, field => field.Value);
+            if (text is null)
+            {
+                changed.Remove(key);
+            }
+            else
+            {
+                changed[key] = JsonElement.Parse($"\"{JsonEncodedText.Encode(text)}\"");
+            }
+        }
+
+        return changed ?? fields;
+    }
+
     /// <summary>The input with another day of delivery; the other fields of the type stay as they are.</summary>
     public static DocumentInput WithDeliveryDate(string type, DocumentInput input, DateOnly? day)
     {
