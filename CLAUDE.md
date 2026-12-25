@@ -31,7 +31,7 @@ The product is called **MatBiz** everywhere; "MatBiz Desktop" stands only in Abo
     `SyncTests` (the cache and the sync) and `RecordTests` (changes), both with the invented kind of `FakeNotes`; `NavigationTests` and `ShellServiceTests` (menu, "Heute", search);
     `ContactTests`, `ItemTests`, `LookupTests` and `AccessTests` (every service refuses without the right or the server) against the contacts and items of `FakeModules`.
   - `tests/MatBiz.UiTests`: the UI rendered headless. `WindowTests` (first start, menu and keys, the tray option off and on, resetting, the setup's options, every page light and
-    dark and in the smallest window (960 × 600; `MATBIZ_SCREENSHOTS=<folder>` keeps those pictures), About, the name rule, no colour of its own, the copy of MatDesktop unchanged), `TitleBarTests`, `UpdateTests` (the page and the check in the background), `ConnectionSignInTests` (the pages of the connections and the company in the title bar), `SyncStateTests` (the foot of the menu, the note without a connection), `ShellTests` (menu, "Heute", search), `RecordPageTests` (lists and forms: errors, conflict, offline, unsaved input), `LanguageTests` (no German text in the English program). Every UI test ends
+    dark and in the smallest window (960 × 600; `MATBIZ_SCREENSHOTS=<folder>` keeps those pictures), About, the name rule, no colour of its own, the copy of MatDesktop unchanged), `TitleBarTests`, `UpdateTests` (the page and the check in the background), `ConnectionSignInTests` (the pages of the connections and the company in the title bar), `SyncStateTests` (the foot of the menu, the note without a connection), `ShellTests` (menu, "Heute", search), `RecordPageTests` (lists and forms: errors, conflict, offline, unsaved input), `RecordFormTests` (what a form must not do: overwrite what it never showed, save twice, drop what was typed), `UnsavedInputTests` (an update, "Beenden", the X and a restart ask before input is lost; both on `RecordWorld`), `LanguageTests` (no German text in the English program). Every UI test ends
     with no exception a handler threw on the dispatcher (`TestApp.LateErrors`): the end of its `TestData` checks it.
   - What only macOS can do (Security.framework, `access`, the update script) is a thin call; what its answers mean is a pure function every system tests.
   - `LiveServerTests` walk through the connections against a real MatBiz server on this computer and compare `FakeMatBiz` with it; skipped unless `MATBIZ_LIVE_SERVER` (localhost only), `MATBIZ_LIVE_USER` and `MATBIZ_LIVE_PASSWORD` (a test account of a server with demo data) are set. Run them (`--filter LiveServerTests`) when the sign-in or `me` changes on either side.
@@ -64,8 +64,8 @@ src/MatBiz.Core       (no UI) models, business layer (static classes), infrastru
   Business/            SettingsService (the only way to change a setting), Database (the connection of matbiz.db and the lock around it), ServerAddress (what counts as an address; http only in the own network),
                        ConnectionService (connect, reconnect, check, open, choose the company, disconnect), Session (who is signed in where: Me, Company, Client, rights and modules),
                        SyncService (follows the session, asks for changes every ten seconds; one SyncRun per open company), CacheKinds (the kinds of records the cache holds), Cache (reads and searches it, CacheTable
-                       in memory), Records (create, save, action, delete, and the parts of a record that have a path of their own) with WriteAttempt, WriteAccess (right and server in one question),
-                       ShellService (menu, "Heute", search), Navigation (NavModel, ClientModules), Terms (the words of the trade, from the menu), Lookups (value lists, categories, custom fields; kept in the cache),
+                       in memory), Records (create, save, action, delete, read anew, and the parts of a record that have a path of their own) with WriteAttempt, WriteAccess (right and server in one question),
+                       ShellService (menu, "Heute", search), Navigation (NavModel, ClientModules), Terms (the words of the trade, from the menu), Lookups (value lists, categories, custom fields, what a new record starts with; kept in the cache),
                        ContactService, ItemService, SampleCompany + SampleRecords + SampleAnswers (the company of the pictures and what its server answers), UpdateService (manifest
                        matbiz-update.json of the channel, download, hash, install; a build whose installation failed is not installed automatically again), InstallService + InstallerOptions (Windows setup), MacAppBundle (macOS update),
                        AutostartService (Run key / LaunchAgent), AccessPolicy (policy DisableUpdates), LauncherLink (updates come from MatLauncher when it installed MatBiz)
@@ -79,7 +79,7 @@ src/MatBiz            the app (Avalonia)
   Controls/, Dialogs/  CompanySwitch, SyncStateRows (the foot of the menu), OfflineNote (on every page that changes something), SyncViews (its words and dots), InfoBar, ActionBar, FormErrors, IconLabel, Spinner, Formats (times, amounts, numbers as typed),
                        BizCells (cells and pills), ChoiceBox (a ComboBox with keys), DateInput, Countries, CustomFieldsPanel, PartList (a table inside a form), ConflictBar, FreshAnswer; ConfirmDialog, ProblemReportDialog. New pages take MatDesktop's MatPage, MatFormFields, MatEntryList
   Setup/, Tray/        MatBizSetup (the program is its own setup), TrayIcon; TrayBehavior ("Anwendung ins Tray minimieren", off by default)
-  UpdateCoordinator    checks at the start and every 6 hours; SessionCoordinator asks the server at the start and every 15 minutes; SelfTest, Snapshot, UiWatchdog
+  UpdateCoordinator    checks at the start and every 6 hours; an update by itself waits while the window has input nobody saved; SessionCoordinator asks the server at the start and every 15 minutes; SelfTest, Snapshot, UiWatchdog
   MatDesktop/          COPY of MatDesign's toolkit
 tests/                MatBiz.Tests, MatBiz.UiTests
 branding/, tools/     the icon and what renders it
@@ -103,11 +103,15 @@ docs/images/          the snapshots
 1. **The JSON** of its DTOs from `MatBiz.Contracts`: a source-generated context in `Infrastructure` (`ContactJson`), because the published program is trimmed. No models of the client's own.
 2. **A service** in `Business`, a static class: `Type` and the rights as constants, `RegisterKinds()`, `List(filter)`, `Find`, `New`, `InputOf(dto)` (the DTO back into the input with EVERY field: the
    server clears what is left out), `ProblemsOf(input)` (only the obvious; rules and amounts from `MatBiz.Domain`), `SaveAsync`, `DeleteAsync`. Each one that writes starts with `WriteAccess.Demand(right, attempt)`.
-   What has a path of its own below a record (addresses, prices) is read online (`ShellService.AskAsync`) and saved at once (`Records.SavePartAsync`, `DeletePartAsync`).
+   What has a path of its own below a record (addresses, prices) is read online (`ShellService.AskAsync`) and saved at once (`Records.SavePartAsync`, `DeletePartAsync`). A new part the server gives an id goes
+   through `Records.CreatePartAsync`: it sends the id of the attempt, so a second try after a lost answer never makes a second one.
+   `New` takes what the company set from `Lookups` (`items/defaults`, `contacts/defaults`) and leaves empty what the server did not say; the form shows that as "Vorgabe der Firma". Never put a default of the client there.
+   A field the person may not see (or the cache may not have yet) must not be sent as empty: `ItemService.SaveAsync(…, keepsPurchasePrice)` reads the record first and sends what it has.
 3. **The list**, a `RecordListPage<T>`: columns and choices in the constructor, `EmptyText`, `Open`, the question and the sentence of "Löschen". Redrawing, selection, buttons and the reason why they are off are done.
 4. **The form**, a `RecordForm<T>`: every input through `Input(…)` (that is how unsaved input is noticed), every field through `Fields.Add(name, …, tab)` with the name the server uses in `field`, then
    `Load(id, content)` as the last line of the constructor. `Fill` shows a record, `SendAsync` reads the inputs `with` what the record had before. Conflict, "Änderungen verwerfen?", another company, a lost
-   connection and the message after saving are done. A record's parts are `PartList<T>`; a new one or a change of a part is a `FormPage` of its own, never an edit inside a row.
+   connection and the message after saving are done. A record's parts are `PartList<T>`; a new one or a change of a part is a `FormPage` of its own, never an edit inside a row. Its buttons that need the list (a change replaces the whole part)
+   are off until the server answered once. A date goes through `DateInput`: it remembers what the picker could not read, and the form says so instead of dropping it.
 5. **The registration**: one class with `Key` (the menu entry) and `Register()` (`PageRegistry.Register` AND `RegisterRecord`: a record page without its list counts as gone), one line for the kinds and one for the
    pages in `ModulePages`.
 6. **Company's own fields**: `CustomFieldsPanel(type, Fields, tab)`; the tab hides itself without fields. Value lists come from `Lookups`, a word of the trade ("Kunden", "Gäste") from `Terms.Of(key)`.
@@ -115,6 +119,9 @@ docs/images/          the snapshots
    small, English) and the behaviour of its own in tests of its own.
 
 A page that is opened below another one goes through `MainWindow.Show(key, page)`; the form before it stays in the history with its input. The menu, "Zurück" and Esc ask before input is lost (`IKeepsInput`).
+What ends the program asks for the input of the open page and of the whole history: `MainWindow.LetInputGoAsync()` (the X, "Beenden", ⌘Q, a restart, "Installieren"). What happens by itself never asks: it looks at
+`HasUnsavedInput` and waits. Only `App.ExitApplication` ends without a question, for the setup and after one of these.
+A page that takes the keyboard (`ITakesFocus`) gets it when it was in the page before: a form its first field, a list the row the person came from.
 
 ## Rules
 
