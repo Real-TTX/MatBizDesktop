@@ -391,7 +391,12 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
             return FakeAnswer.Refused("document_problems", problem.Field);
         }
 
-        if (offered.Effect == DocumentEffect.Cancel && _documents.Values.Any(other => other.From == document.Id))
+        if (offered.Effect == DocumentEffect.Issue && known.From is { } source && _documents.TryGetValue(source, out var before) && before.Document.Phase == DocumentPhase.Cancelled)
+        {
+            return FakeAnswer.Refused("document_problems", "Lines"); // what it was made from is cancelled
+        }
+
+        if (offered.Effect == DocumentEffect.Cancel && HasSuccessors(document.Id))
         {
             return FakeAnswer.Refused("has_successors");
         }
@@ -428,6 +433,9 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
 
         return Ok(Seen(done));
     }
+
+    /// <summary>Something issued was made from it, also through another document. A draft is none, and a cancelled one leads no further.</summary>
+    private bool HasSuccessors(Guid id) => _documents.Values.Any(next => next.From == id && next.Document.Phase != DocumentPhase.Cancelled && (next.Document.Phase == DocumentPhase.Issued || HasSuccessors(next.Document.Id)));
 
     private FakeAnswer Order(SampleDocument quote, QuoteToOrderInput wanted)
     {

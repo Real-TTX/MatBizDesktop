@@ -40,7 +40,7 @@ public sealed class NavigationTests : IDisposable
               {"key":"channels.Menu.Channels","title":"Vertriebskanäle","href":"/channels","icon":"store","moduleId":"channels","badge":null,"children":[],"also":[]}]},
             {"area":"Finance","title":"Finanzen","items":[
               {"key":"payments.Menu.Payments","title":"Zahlungen","href":"/payments/Payments","icon":"dollar","moduleId":"payments","badge":null,"children":[],"also":[]},
-              {"key":"tax.Menu.Tax","title":"Steuer","href":"/tax","icon":"percent","moduleId":"tax","badge":null,"children":[],"also":[]},
+              {"key":"tax.Module.Name","title":"Steuer","href":"/tax","icon":"percent","moduleId":"tax","badge":null,"children":[],"also":[]},
               {"key":"reports.Module.Name","title":"Auswertungen","href":"/reports","icon":"bar-chart","moduleId":"reports","badge":null,"children":[],"also":[]}]}
           ],
           "manage": [{"key":"settings","title":"Einstellungen","href":"/Settings","icon":"settings","moduleId":"kernel","badge":null,"children":[],"also":[]}]
@@ -98,7 +98,7 @@ public sealed class NavigationTests : IDisposable
 
         // without the menu the client looks at the rights itself
         var some = SampleCompany.Me() with { Rights = ["contacts.read", "sales.orders.read"] };
-        Assert.Equal(["Verkauf: Kunden, Aufträge", "Ware: Vertriebskanäle", "Finanzen: Steuer"], GroupsOf(NavModel.Build(some, null)));
+        Assert.Equal(["Verkauf: Kunden, Aufträge", "Ware: Vertriebskanäle"], GroupsOf(NavModel.Build(some, null)));
 
         // no company, no server: only the first page
         Assert.Equal(["Heute"], NavModel.Build(SampleCompany.Me() with { Company = null, Modules = [] }, Menu()).Entries.Select(entry => entry.Label));

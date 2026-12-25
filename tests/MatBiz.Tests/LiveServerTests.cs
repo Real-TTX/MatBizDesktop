@@ -292,8 +292,21 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await AskAsync("wrong key", "GET", "me", key: "mbz_wrong");
         var companies = (await AskAsync("me", "GET", "me", key: key))!["companies"]!;
         lines.RemoveAt(lines.Count - 1); // its company is null as long as this person chose none
-        var company = companies[0]!["id"]!.GetValue<string>();
-        await AskAsync("a company", "GET", "me", key: key, company: company);
+        string? company = null; // a German one with everything the talk is about: the rates of the country are in some of its lines
+        foreach (var choice in companies.AsArray())
+        {
+            var choiceId = choice!["id"]!.GetValue<string>();
+            var me = (await AskAsync("a company", "GET", "me", key: key, company: choiceId))!;
+            if (me["company"]?["country"]?.GetValue<string>() == "DE" && me["modules"]!.AsArray().Count(module => module!["id"]!.GetValue<string>() is "contacts" or "items" or "sales" or "invoicing") == 4)
+            {
+                company = choiceId;
+                break;
+            }
+
+            lines.RemoveAt(lines.Count - 1);
+        }
+
+        Assert.True(company is not null, "The account needs a German company with contacts, items, sales and invoicing: make the demo data of the server.");
         async Task<string> ChangesAsync(string what, string query)
         {
             var answer = (await AskAsync(what, "GET", "changes" + query, key: key, company: company))!;
@@ -438,6 +451,8 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await PartAsync("a credit note of more than is left", "POST", invoicePath + "/counter", new JsonObject { ["lines"] = new JsonArray(new JsonObject { ["lineId"] = invoice["lines"]![0]!["id"]!.GetValue<string>(), ["quantity"] = 3 }) });
         await PartAsync("the credit note deleted", "DELETE", $"invoicing/credit-notes/{credit["id"]}", new JsonObject { ["revision"] = credit["revision"]!.GetValue<long>() });
         await PartAsync("cancelled with too many words", "POST", invoicePath + "/actions/cancel", new JsonObject { ["revision"] = invoice["revision"]!.GetValue<long>(), ["reason"] = new string('x', 1001) });
+        order = await PartAsync("the order with its bill", "GET", $"sales/orders/{orderId}");
+        await PartAsync("the order cancelled after its bill", "POST", $"sales/orders/{orderId}/actions/cancel", new JsonObject { ["revision"] = order["revision"]!.GetValue<long>(), ["reason"] = "Wrong" });
         await PartAsync("a second order from the quote", "POST", quotePath + "/order", new JsonObject { ["id"] = Guid.NewGuid().ToString("D") });
 
         // a copy has no ids of its own
@@ -470,7 +485,9 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await PartAsync("too much of a deduction", "POST", "invoicing/invoices/from", From((2, 3)));
         var bill = await PartAsync("a bill with a part of the deduction", "POST", "invoicing/invoices/from", From((0, 3), (2, 1)));
         lines.Add($"its lines: {string.Join(' ', bill["lines"]!.AsArray().Select(line => $"{line!["kind"]} {line["quantity"]!.GetValue<decimal>():0} at {line["unitPrice"]!.GetValue<decimal>():0.00} from one {line["sourceLineId"] is not null}"))}");
-        await PartAsync("the order cancelled after its bill", "POST", dealPath + "/actions/cancel", new JsonObject { ["revision"] = deal["revision"]!.GetValue<long>(), ["reason"] = "Wrong" });
+        deal = await PartAsync("the order cancelled while its bill is a draft", "POST", dealPath + "/actions/cancel", new JsonObject { ["revision"] = deal["revision"]!.GetValue<long>(), ["reason"] = "Wrong" });
+        lines.Add($"it is {deal["state"]}");
+        await PartAsync("the bill of a cancelled order issued", "POST", $"invoicing/invoices/{bill["id"]}/actions/issue", new JsonObject { ["revision"] = bill["revision"]!.GetValue<long>() });
 
         // the prices the other way: what was agreed is converted, a price somebody typed keeps its number and is named
         var typed = JsonSerializer.SerializeToNode(DocumentService.InputOf(bill.Deserialize(DocumentJson.Default.DocumentDto)!), DocumentJson.Default.DocumentInput)!;
