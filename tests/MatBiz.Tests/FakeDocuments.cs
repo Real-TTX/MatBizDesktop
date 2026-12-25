@@ -274,7 +274,7 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
         !string.IsNullOrWhiteSpace(reference ?? party?.BuyerReference) ? EInvoiceFormat.XRechnung : party?.IsBusiness == true ? EInvoiceFormat.Zugferd : EInvoiceFormat.None;
 
     /// <summary>
-    /// The prices the other way: an agreed one is converted at the rate of its line, one that is the price of its item becomes the price the item has the other way, and any other keeps its number:
+    /// The prices the other way: an agreed one, also of a line without an item, is converted at the rate of its line, one that is the price of its item becomes the price the item has the other way, and any other keeps its number:
     /// the answer names those lines.
     /// </summary>
     private PriceModeResult Switch(PriceModeInput wanted)
@@ -294,7 +294,7 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
                 return line;
             }
 
-            if (asked.Id is not null && line is { SourceLineId: { } source, ItemId: not null } && _documents.Values.SelectMany(known => known.Document.Lines).Any(agreed => agreed.Id == source && agreed.ItemId == line.ItemId)
+            if (asked.Id is not null && line.SourceLineId is { } source && _documents.Values.SelectMany(known => known.Document.Lines).Any(agreed => agreed.Id == source && agreed.ItemId == line.ItemId)
                 && DocumentService.PercentOf(asked, line) is { } percent)
             {
                 return line with { UnitPrice = ItemMath.Convert(line.UnitPrice, asked.PriceMode, wanted.PriceMode, percent) };
