@@ -28,7 +28,25 @@ internal static partial class SampleCompany
             .Concat(Documents().SelectMany(known => new (string, Guid, object)[]
             {
                 (known.Document.TypeId, known.Document.Id, RowOf(known.Document, known.Paid)), (known.Document.TypeId + DocumentKinds.Full, known.Document.Id, known.Document),
+            })).Concat(Goods());
+
+    /// <summary>The stock, the purchases and the delivery notes.</summary>
+    private static IEnumerable<(string Type, Guid Id, object Record)> Goods()
+    {
+        var stock = new SampleStock();
+        return stock.Locations.Select(location => (StockService.LocationType, location.Id, (object)location))
+            .Concat(stock.ReorderLevels.Keys.Select(item => (StockService.LevelType, item, (object)stock.LevelOf(item))))
+            .Concat(stock.Stocktakes.Values.Select(stocktake => (StocktakeService.Type, stocktake.Id, (object)stocktake)))
+            .Concat(stock.Conditions.Select(condition => (PurchasingService.ConditionType, condition.Id, (object)condition)))
+            .Concat(SampleStock.PurchaseOrders().SelectMany(known => new (string, Guid, object)[]
+            {
+                (DocumentKinds.PurchaseOrder, known.Document.Id, RowOf(known.Document, 0)), (DocumentKinds.PurchaseOrder + DocumentKinds.Full, known.Document.Id, known.Document),
+            }))
+            .Concat(stock.Deliveries.Values.SelectMany(delivery => new (string, Guid, object)[]
+            {
+                (DocumentKinds.Delivery, delivery.Id, SampleStock.RowOf(delivery)), (DocumentKinds.Delivery + DocumentKinds.Full, delivery.Id, delivery),
             }));
+    }
 
     public static IReadOnlyList<ContactDto> Contacts()
     {

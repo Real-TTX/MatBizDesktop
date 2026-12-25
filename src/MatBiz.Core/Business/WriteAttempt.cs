@@ -36,6 +36,8 @@ public sealed class WriteAttempt
 {
     private readonly Guid? _connection;
     private readonly Guid? _company;
+    private readonly Lock _gate = new();
+    private WriteCall? _sent; // on its way: nobody knows yet how it ends
 
     public WriteAttempt()
     {
@@ -53,20 +55,41 @@ public sealed class WriteAttempt
 
     internal bool BelongsTo(SyncRun run) => run.ConnectionId == _connection && run.CompanyId == _company;
 
-    /// <summary>The call with these words: the open one once more, or a new one.</summary>
-    internal WriteCall CallFor(HttpMethod method, string path, string body) => Open is { } open && open.Says(method, path, body) ? open : new WriteCall(method, path, body);
+    /// <summary>The call with these words: the open one once more, the one that is on its way when somebody pressed twice, or a new one.</summary>
+    internal WriteCall CallFor(HttpMethod method, string path, string body)
+    {
+        lock (_gate)
+        {
+            return Open is { } open && open.Says(method, path, body) ? open
+                : _sent is { } sent && sent.Says(method, path, body) ? sent
+                : _sent = new WriteCall(method, path, body);
+        }
+    }
 
     /// <summary>A call did not succeed. What says nothing about an open call leaves it open.</summary>
-    internal void Failed(WriteCall call, ChangeOutcome outcome) => (Open, State) = outcome switch
+    internal void Failed(WriteCall call, ChangeOutcome outcome)
     {
-        ChangeOutcome.Running => (call, AttemptState.Running),
-        ChangeOutcome.Unknown => (call, AttemptState.Unanswered),
-        ChangeOutcome.Refused when call == Open => (null, AttemptState.Settled),
-        _ => (Open, Open is null ? AttemptState.Settled : AttemptState.Unanswered),
-    };
+        lock (_gate)
+        {
+            _sent = _sent == call ? null : _sent;
+            (Open, State) = outcome switch
+            {
+                ChangeOutcome.Running => (call, AttemptState.Running),
+                ChangeOutcome.Unknown => (call, AttemptState.Unanswered),
+                ChangeOutcome.Refused when call == Open => (null, AttemptState.Settled),
+                _ => (Open, Open is null ? AttemptState.Settled : AttemptState.Unanswered),
+            };
+        }
+    }
 
     /// <summary>The server did it, or the id is taken: what comes next is another thing.</summary>
-    internal void StartAnew() => (NewId, Open, State) = (Guid.CreateVersion7(), null, AttemptState.Settled);
+    internal void StartAnew()
+    {
+        lock (_gate)
+        {
+            (NewId, Open, State, _sent) = (Guid.CreateVersion7(), null, AttemptState.Settled, null);
+        }
+    }
 }
 
 /// <summary>What a person typed, for the server: the input DTO of the module as JSON. <see cref="Records"/> adds the id and the revision itself.</summary>

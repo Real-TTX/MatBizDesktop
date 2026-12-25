@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using MatBiz.Contracts.Client;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
@@ -72,8 +73,11 @@ public static class Records
         }
     }
 
-    /// <summary>Saves a record the person changed. <paramref name="expectedRevision"/> is the one of the record the form was filled with.</summary>
-    public static Task<T> SaveAsync<T>(Guid id, RecordInput input, long expectedRevision, WriteAttempt attempt, string? type = null, CancellationToken ct = default)
+    /// <summary>
+    /// Saves a record the person changed. <paramref name="expectedRevision"/> is the one of the record the form was filled with; null where the server lets several people write at once (each counts
+    /// other items of the same stocktake).
+    /// </summary>
+    public static Task<T> SaveAsync<T>(Guid id, RecordInput input, long? expectedRevision, WriteAttempt attempt, string? type = null, CancellationToken ct = default)
         where T : class
     {
         ArgumentNullException.ThrowIfNull(input);
@@ -145,6 +149,112 @@ public static class Records
     /// <summary>Deletes a part of a record; one that is gone already is no error. <paramref name="revision"/> is the one the person saw, where the part has one.</summary>
     public static Task DeletePartAsync<T>(Guid id, string parts, Guid partId, long? revision, WriteAttempt attempt, string? type = null, CancellationToken ct = default)
         where T : class => PartAsync(CacheKinds.One<T>(type), id, HttpMethod.Delete, parts, partId, RecordInput.Body(null, null, revision), attempt, ct);
+
+    /// <summary>
+    /// Does something at the server that leaves no record of the cache behind: a booking, a receipt, the orders of a proposal. The stream brings what follows from it, the answer says what was done.
+    /// Sent again with the same words after an answer that never came it is done once.
+    /// </summary>
+    /// <param name="path">Where it is posted.</param>
+    /// <param name="input">What the person typed.</param>
+    /// <param name="json">The answer.</param>
+    /// <param name="attempt">The form's, made when it opened.</param>
+    /// <param name="madeAt">
+    /// The list where the thing it makes stands with an id chosen here (<c>purchasing/receipts</c>): the server is then asked whether an earlier try arrived. Null: the server takes no id, so other
+    /// words after an open try are refused once and the person looks first.
+    /// </param>
+    /// <param name="ct">Ends the waiting; the server may have done it all the same.</param>
+    public static Task<TAnswer> PostAsync<TAnswer>(string path, RecordInput input, JsonTypeInfo<TAnswer> json, WriteAttempt attempt, string? madeAt = null, CancellationToken ct = default)
+        where TAnswer : class => TellAsync(HttpMethod.Post, path, input, json, attempt, madeAt, ct);
+
+    /// <summary>Saves a value that belongs to a record but is none (the reorder level of an item); the input names the revision the person saw. A <see cref="ConflictException"/> has the value of now.</summary>
+    public static Task<TAnswer> PutAsync<TAnswer>(string path, RecordInput input, JsonTypeInfo<TAnswer> json, WriteAttempt attempt, CancellationToken ct = default)
+        where TAnswer : class => TellAsync(HttpMethod.Put, path, input, json, attempt, null, ct);
+
+    private static Task<TAnswer> TellAsync<TAnswer>(HttpMethod method, string path, RecordInput input, JsonTypeInfo<TAnswer> json, WriteAttempt attempt, string? madeAt, CancellationToken ct)
+        where TAnswer : class
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(json);
+        ArgumentNullException.ThrowIfNull(attempt);
+        return Task.Run(() => RunAsync(isAgain: false), CancellationToken.None);
+
+        async Task<TAnswer> RunAsync(bool isAgain)
+        {
+            var run = Writable(attempt);
+            var id = attempt.NewId;
+            var call = attempt.CallFor(method, path, RecordInput.Body(input, madeAt is null ? null : id, null));
+            JsonElement answer;
+            try
+            {
+                if (method == HttpMethod.Post && attempt.Open is { } open && open != call && !await WasRefusedAsync(run, attempt, open, ct).ConfigureAwait(false))
+                {
+                    if (madeAt is null)
+                    {
+                        attempt.StartAnew(); // the person has read it now
+                        run.Wake();
+                        throw new BusinessException(T("Der erste Versuch blieb ohne Antwort. Sieh nach, ob er angekommen ist, bevor du es noch einmal machst.", "The first try got no answer. Check whether it arrived before you do it again."));
+                    }
+
+                    if (await IsThereAsync(run, $"{madeAt}/{id:D}", ct).ConfigureAwait(false))
+                    {
+                        attempt.StartAnew();
+                        run.Wake();
+                        throw new ConflictException(SavedAlready, null);
+                    }
+                }
+
+                answer = await SendAsync(run, attempt, call, ct).ConfigureAwait(false);
+            }
+            catch (MatBizApiException exception) when (exception.Code == "id_taken" && madeAt is not null && !isAgain)
+            {
+                attempt.StartAnew(); // an earlier try used it up
+                return await RunAsync(isAgain: true).ConfigureAwait(false);
+            }
+            catch (MatBizApiException exception) when (exception.Code == ApiCodes.Conflict)
+            {
+                run.Wake();
+                throw new ConflictException(ChangedMeanwhile, exception.Current is { ValueKind: JsonValueKind.Object } current ? Read(current) : null);
+            }
+            catch (Exception exception) when (ApiErrors.IsServerFault(exception))
+            {
+                ct.ThrowIfCancellationRequested();
+                Log.Info($"{path.Split('/')[0]}: something was not done: {ApiErrors.Kind(exception)}");
+                Follow(run, path.Split('/')[0], exception);
+                throw ApiErrors.ToBusiness(exception, isOpen: attempt.State != AttemptState.Settled);
+            }
+
+            attempt.StartAnew();
+            run.Wake();
+            return Read(answer) ?? throw Unreadable;
+        }
+
+        TAnswer? Read(JsonElement answer)
+        {
+            try
+            {
+                return answer.ValueKind == JsonValueKind.Object ? answer.Deserialize(json) : null;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>The server has something at this path.</summary>
+    private static async Task<bool> IsThereAsync(SyncRun run, string path, CancellationToken ct)
+    {
+        try
+        {
+            await run.Client.GetAsync(path, MatBizJson.Default.JsonElement, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (MatBizApiException exception) when (ApiErrors.IsNotFound(exception))
+        {
+            return false;
+        }
+    }
 
     private static Task PartAsync<T>(CacheKind<T> kind, Guid id, HttpMethod method, string parts, Guid? partId, string body, WriteAttempt attempt, CancellationToken ct)
         where T : class
@@ -420,8 +530,10 @@ public static class Records
         attempt.StartAnew();
         var record = isOld ? await LookAsync(run, kind, id, seen: 0, ct).ConfigureAwait(false) ?? kind.Read(answer.GetRawText()) as T : run.Take(kind, id, answer);
         run.Wake();
-        return record ?? throw new BusinessException(CoreLanguage.T("Gespeichert, aber diese Version von MatBiz kann die Antwort nicht lesen.", "Saved, but this version of MatBiz can’t read the answer."));
+        return record ?? throw Unreadable;
     }
+
+    private static BusinessException Unreadable => new(T("Gespeichert, aber diese Version von MatBiz kann die Antwort nicht lesen.", "Saved, but this version of MatBiz can’t read the answer."));
 
     private static string ChangedMeanwhile => T("Dieser Datensatz wurde inzwischen geändert.", "This record has been changed meanwhile.");
 
@@ -441,22 +553,33 @@ public static class Records
         {
             case MatBizApiException { Code: ApiCodes.Conflict, Current: { ValueKind: JsonValueKind.Object } current }:
                 return Conflict(run, kind, id, current);
-            case MatBizApiException { Status: 401 } or MatBizApiException { Code: ApiCodes.Forbidden or ApiCodes.CompanyForbidden or ApiCodes.ModuleOff }:
-                run.AskWhoIsSignedIn();
-                break;
-            case MatBizApiException { Code: ApiCodes.IdempotencyMismatch }:
-                ProblemReports.WriteFault($"{kind.Type}: the server got the same Idempotency-Key with other words.");
-                break;
-            case MatBizApiException { Status: 429 }:
-                break; // it asked for fewer questions, not for one more
             case MatBizApiException api when ApiErrors.IsNotFound(api):
                 await LookAsync(run, kind, id, seen: 0, ct).ConfigureAwait(false); // the record, or only the action
                 break;
             default:
-                run.Wake(); // the server is away: the sync finds out
+                Follow(run, kind.Type, exception);
                 break;
         }
 
         return ApiErrors.ToBusiness(exception, isOpen: attempt.State != AttemptState.Settled);
+    }
+
+    /// <summary>What a no of the server means for the rest of the program.</summary>
+    private static void Follow(SyncRun run, string what, Exception exception)
+    {
+        switch (exception)
+        {
+            case MatBizApiException { Status: 401 } or MatBizApiException { Code: ApiCodes.Forbidden or ApiCodes.CompanyForbidden or ApiCodes.ModuleOff }:
+                run.AskWhoIsSignedIn();
+                break;
+            case MatBizApiException { Code: ApiCodes.IdempotencyMismatch }:
+                ProblemReports.WriteFault($"{what}: the server got the same Idempotency-Key with other words.");
+                break;
+            case MatBizApiException { Status: 429 }:
+                break; // it asked for fewer questions, not for one more
+            default:
+                run.Wake(); // the server is away: the sync finds out
+                break;
+        }
     }
 }

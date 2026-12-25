@@ -3,6 +3,7 @@ using System.Text.Json.Serialization.Metadata;
 using MatBiz.Contracts.Contacts;
 using MatBiz.Contracts.Documents;
 using MatBiz.Contracts.Invoicing;
+using MatBiz.Contracts.Purchasing;
 using MatBiz.Contracts.Sales;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
@@ -166,12 +167,13 @@ public static class DocumentService
     /// <summary>The same, and its day has passed: also when the day came while the server was away.</summary>
     public static bool IsOverdue(InvoiceListItem row) => IsOpen(row) && (row.Overdue || row.DueDate < AppClock.Today);
 
-    /// <summary>The count at a menu entry: quotes without an answer, orders nobody confirmed, invoices that are overdue.</summary>
+    /// <summary>The count at a menu entry: quotes without an answer, orders nobody confirmed, invoices that are overdue, purchases whose goods have not all come.</summary>
     public static int CountAt(string menuKey) => menuKey switch
     {
         DocumentKinds.QuotesKey => Cache.All<InvoiceListItem>(DocumentKinds.Quote).Count(row => row.State == QuoteStates.Sent),
         DocumentKinds.OrdersKey => Cache.All<InvoiceListItem>(DocumentKinds.Order).Count(row => row.State == OrderStates.Open),
         DocumentKinds.InvoicesKey => Cache.All<InvoiceListItem>(DocumentKinds.Invoice).Count(IsOverdue),
+        DocumentKinds.PurchasesKey => Cache.All<InvoiceListItem>(DocumentKinds.PurchaseOrder).Count(PurchasingService.IsExpected),
         _ => 0,
     };
 
@@ -207,8 +209,19 @@ public static class DocumentService
         ShellService.AskAsync($"{DocumentKinds.Of(type).Path}/{id:D}/chain", DocumentJson.Default.DocumentChainDto, ct);
 
     /// <summary>What of each line has not become a document of another type yet.</summary>
-    public static Task<ServerAnswer<List<DocumentOpenQuantity>>> OpenQuantitiesAsync(Guid id, string type, string target, CancellationToken ct = default) =>
-        ShellService.AskAsync($"{DocumentKinds.Of(type).Path}/{id:D}/open-quantities?target={Uri.EscapeDataString(target)}", DocumentJson.Default.ListDocumentOpenQuantity, ct);
+    public static async Task<ServerAnswer<List<DocumentOpenQuantity>>> OpenQuantitiesAsync(Guid id, string type, string target, CancellationToken ct = default)
+    {
+        var path = $"{DocumentKinds.Of(type).Path}/{id:D}/open-quantities";
+        if (target != DocumentKinds.Delivery)
+        {
+            return await ShellService.AskAsync($"{path}?target={Uri.EscapeDataString(target)}", DocumentJson.Default.ListDocumentOpenQuantity, ct).ConfigureAwait(false);
+        }
+
+        // what is still to be delivered the server says in words of its own, without a target
+        var answer = await ShellService.AskAsync(path, DocumentJson.Default.ListOpenQuantityDto, ct).ConfigureAwait(false);
+        return new ServerAnswer<List<DocumentOpenQuantity>>(answer.State, answer.Value is null ? null
+            : [.. answer.Value.Select(line => new DocumentOpenQuantity(line.OrderLineId, line.Name, line.Ordered, line.Delivered, line.Drafted, line.Open))]);
+    }
 
     /// <summary>The terms of payment the company offers.</summary>
     public static Task<ServerAnswer<List<PaymentTermDto>>> PaymentTermsAsync(CancellationToken ct = default) => ShellService.AskAsync("payment-terms", DocumentJson.Default.ListPaymentTermDto, ct);
@@ -368,10 +381,13 @@ public static class DocumentService
             : null;
     }
 
-    /// <summary>The tax cases a person can choose for what the company sells; <paramref name="known"/> is the one of the document and offered whatever it is. <paramref name="isLine"/>: also those only a line may have.</summary>
-    public static IReadOnlyList<(string Key, string Name)> TaxCases(string? known = null, bool isLine = false) =>
+    /// <summary>
+    /// The tax cases a person can choose for what the company sells, or buys (<paramref name="isPurchase"/>); <paramref name="known"/> is the one of the document and offered whatever it is.
+    /// <paramref name="isLine"/>: also those only a line may have.
+    /// </summary>
+    public static IReadOnlyList<(string Key, string Name)> TaxCases(string? known = null, bool isLine = false, bool isPurchase = false) =>
     [
-        .. Profile.Cases.Where(taxCase => (taxCase.Direction == TaxDirection.Output && (isLine || !taxCase.Requires.HasFlag(TaxRequirement.LineOnly))) || taxCase.Key == known)
+        .. Profile.Cases.Where(taxCase => (taxCase.Direction == (isPurchase ? TaxDirection.Input : TaxDirection.Output) && (isLine || !taxCase.Requires.HasFlag(TaxRequirement.LineOnly))) || taxCase.Key == known)
             .OrderBy(taxCase => taxCase.Sort).Select(taxCase => (taxCase.Key, TaxTexts.Get(Profile.CaseNameKey(taxCase.Key), Language))),
     ];
 
@@ -460,10 +476,20 @@ public static class DocumentService
     public static async Task<DocumentDto?> DeleteDraftAsync(string type, Guid id, long revision, WriteAttempt attempt, CancellationToken ct = default)
     {
         var known = DocumentKinds.Of(type);
-        WriteAccess.Demand(known.WriteRight, attempt);
+        WriteAccess.Demand(known.DeleteRight, attempt);
         DemandDraft(id, type);
         return await Records.DeleteAsync<DocumentDto>(id, revision, attempt, known.FullType, ct).ConfigureAwait(false);
     }
+
+    /// <summary>A line with an item in a document the company buys with, as the server works it out: the price, the smallest quantity and the number of the supplier. Nothing is saved with it.</summary>
+    /// <param name="type">The type of the document.</param>
+    /// <param name="input">The document as it is being typed.</param>
+    /// <param name="item">The item.</param>
+    /// <param name="quantity">How many.</param>
+    /// <param name="ct">Ends the waiting.</param>
+    /// <exception cref="BusinessException">The server did not say it.</exception>
+    public static Task<DocumentLineInput> LineAsync(string type, DocumentInput input, Guid item, decimal quantity, CancellationToken ct = default) =>
+        AskAsync($"{DocumentKinds.Of(type).Path}/line", new LineRequest(input, item, quantity), DocumentJson.Default.LineRequest, DocumentJson.Default.DocumentLineInput, ct);
 
     /// <summary>The input with its prices the other way, net or gross; the server converts them and says which lines it could not.</summary>
     public static Task<PriceModeResult> WithPriceModeAsync(string type, DocumentInput input, PriceMode mode, CancellationToken ct = default) =>
@@ -761,6 +787,9 @@ public static class DocumentService
     private static string OtherNameOf(string type) => type switch
     {
         SalesDocuments.Delivery => T("Lieferschein", "Delivery note"),
+        PurchasingDocuments.Order => T("Bestellung", "Purchase order"),
+        PurchasingDocuments.Receipt => T("Wareneingang", "Goods receipt"),
+        PurchasingDocuments.Invoice => T("Eingangsrechnung", "Supplier invoice"),
         _ => T("Beleg", "Document"),
     };
 

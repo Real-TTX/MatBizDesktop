@@ -447,7 +447,7 @@ internal sealed partial class SyncRun
         IReadOnlyList<CacheEdit> edits;
         lock (_writing)
         {
-            edits = store.Apply(WithDocuments(answer.Changes), answer.Cursor, isFull, asked);
+            edits = store.Apply(WithStock(store, WithDocuments(answer.Changes)), answer.Cursor, isFull, asked);
             if (isFull)
             {
                 (_lastSync, _writtenSync) = (null, null); // what was complete is gone, and the rest of the answer may never come

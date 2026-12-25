@@ -1,6 +1,7 @@
 using MatBiz.Contracts.Contacts;
 using MatBiz.Contracts.Documents;
 using MatBiz.Contracts.Invoicing;
+using MatBiz.Contracts.Purchasing;
 using MatBiz.Contracts.Sales;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Domain;
@@ -276,6 +277,9 @@ internal static partial class SampleCompany
         (DocumentKinds.Order, OrderStates.PartlyDelivered or OrderStates.Delivered) => [new(OrderActions.Complete, T("Auftrag abschließen", "Complete order"), DocumentEffect.None, false)],
         (DocumentKinds.Invoice, InvoiceStates.Draft) => [new(InvoiceActions.Issue, T("Rechnung ausstellen", "Issue invoice"), DocumentEffect.Issue, false)],
         (DocumentKinds.Invoice, InvoiceStates.Issued or InvoiceStates.PartiallyPaid or InvoiceStates.Paid) => [new(InvoiceActions.Cancel, T("Rechnung stornieren", "Cancel invoice"), DocumentEffect.Counter, true)],
+        (DocumentKinds.PurchaseOrder, PurchaseOrderStates.Draft) => [new(PurchaseOrderActions.Place, T("Bestellen", "Place order"), DocumentEffect.Issue, false)],
+        (DocumentKinds.PurchaseOrder, PurchaseOrderStates.Ordered) => [new(PurchaseOrderActions.Cancel, T("Bestellung stornieren", "Cancel order"), DocumentEffect.Cancel, true)],
+        (DocumentKinds.PurchaseOrder, PurchaseOrderStates.PartiallyReceived) => [new(PurchaseOrderActions.Cancel, T("Rest stornieren", "Cancel the rest"), DocumentEffect.Cancel, true)],
         (DocumentKinds.CreditNote, InvoiceStates.Draft) => [new(InvoiceActions.Issue, T("Gutschrift ausstellen", "Issue credit note"), DocumentEffect.Issue, false)],
         _ => [],
     };

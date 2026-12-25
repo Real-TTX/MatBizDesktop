@@ -70,10 +70,11 @@ internal static partial class SampleCompany
             [new MeCompanyChoiceDto(Id, Name), new MeCompanyChoiceDto(OtherId, OtherName)],
             isOther ? new MeCompanyDto(OtherId, OtherName, "AT", "EUR") : new MeCompanyDto(Id, Name, "DE", "EUR"),
             [
-                .. modules.SelectMany(module => module.Id == "sales" ? new[] { "sales.quotes", "sales.orders" } : [module.Id]).SelectMany(area => isOther ? new[] { area + ".read" } : [area + ".read", area + ".write"]),
+                .. modules.SelectMany(module => module.Id == "sales" ? new[] { "sales.quotes", "sales.orders", "sales.deliveries" } : [module.Id]).SelectMany(area => isOther ? new[] { area + ".read" } : [area + ".read", area + ".write"]),
                 .. modules.Where(module => !isOther && module.Id is ("contacts" or "items")).Select(module => module.Id + ".delete"),
                 .. modules.Where(module => !isOther && module.Id == "items").Select(_ => ItemRights.PurchasePrices),
-                .. modules.Where(module => !isOther && module.Id is "sales" or "invoicing").SelectMany(module => module.Id == "sales" ? new[] { "sales.quotes.issue", "sales.orders.issue" } : ["invoicing.issue"]),
+                .. modules.Where(module => !isOther).SelectMany(module => module.Id switch { "stock" => new[] { "stock.book", "stock.manage" }, "purchasing" => ["purchasing.delete", "purchasing.receive", "purchasing.conditions"], _ => [] }),
+                .. modules.Where(module => !isOther && module.Id is "sales" or "invoicing").SelectMany(module => module.Id == "sales" ? new[] { "sales.quotes.issue", "sales.orders.issue", "sales.deliveries.issue" } : ["invoicing.issue"]),
             ],
             modules,
             modules.Any(module => module.Id == "purchasing") ? ["purchasing.orders"] : []);

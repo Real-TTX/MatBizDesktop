@@ -186,6 +186,7 @@ public static class ClientModules
         [
             new("sales.Menu.Quotes", T("Angebote", "Quotes"), "file-text", "sales.quotes.read", "/sales/Quotes"),
             new("sales.Menu.Orders", T("Aufträge", "Orders"), "clipboard", "sales.orders.read", "/sales/Orders"),
+            new("sales.Menu.Deliveries", T("Lieferscheine", "Delivery notes"), "route", "sales.deliveries.read", "/sales/Deliveries"),
         ],
         ModuleIds.Invoicing => [new("invoicing.Menu.Invoices", T("Rechnungen", "Invoices"), "currency", "invoicing.read", "/invoicing/Invoices")],
         ModuleIds.Items => [new("items.Menu.Items", T("Artikel", "Items"), "tag", "items.read", "/items")],

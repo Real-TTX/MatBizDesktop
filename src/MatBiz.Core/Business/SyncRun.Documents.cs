@@ -260,10 +260,17 @@ internal sealed partial class SyncRun
             }
 
             var json = answer.GetRawText();
-            if (Tables.Keys.First(kind => kind.Type == type.FullType).Read(json) is not DocumentDto whole)
+            var kind = Tables.Keys.First(kind => kind.Type == type.FullType);
+            if (kind.Read(json) is not { } record)
             {
                 isRefused = true;
                 continue;
+            }
+
+            if (record is not DocumentDto whole)
+            {
+                TakeOther(store, type, kind, document, record, json);
+                return Outcome.Here;
             }
 
             InvoiceBalanceDto? balance = null;
@@ -305,6 +312,23 @@ internal sealed partial class SyncRun
             return gone;
         });
         return Outcome.Missing;
+    }
+
+    /// <summary>A document whose type has records of its own (<see cref="DocumentTypeInfo.HasPrices"/>); its kind makes the row.</summary>
+    private void TakeOther(CacheStore store, DocumentTypeInfo type, CacheKind kind, NamedRecord document, object record, string json)
+    {
+        var records = new List<StoredRecord> { Looked(document, NoteOf(type.Type)) };
+        if (kind.Row!.Of(record, Tables[kind.Row.Kind], document.Id) is { } row)
+        {
+            records.Add(new StoredRecord(type.Module, type.Type, document.Id, row.Revision, row.Json));
+        }
+
+        if (store.RevisionOf(type.FullType, document.Id) is not null)
+        {
+            records.Add(new StoredRecord(type.Module, type.FullType, document.Id, document.Revision, json));
+        }
+
+        Edit(() => [.. store.TakeAll(records).Where(edit => edit.Type != AnyDocument)]);
     }
 
     private async Task<(Outcome Outcome, T? Value)> AskOneAsync<T>(string path, JsonTypeInfo<T> json, CancellationToken ct)

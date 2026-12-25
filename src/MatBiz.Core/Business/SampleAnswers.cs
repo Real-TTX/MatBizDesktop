@@ -32,7 +32,7 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
     public HashSet<string> Missing { get; } = [.. missing ?? []];
 
     /// <summary>What is answered here, by the first word of the path.</summary>
-    public static IReadOnlyList<string> Paths { get; } = ["menu", "home", "search", "todos", "contacts", "items", "lookups", "fields", "sales", "invoicing", "payment-terms"];
+    public static IReadOnlyList<string> Paths { get; } = ["menu", "home", "search", "todos", "contacts", "items", "lookups", "fields", "sales", "invoicing", "payment-terms", "stock", "purchasing"];
 
     /// <summary>Draws a page of a document (the program does it, this library has no paper): the document, the page, the dots per inch.</summary>
     public static Func<DocumentDto, int, int, byte[]>? Paper { get; set; }
@@ -46,6 +46,11 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
         if (Missing.Contains(path.Split('/')[0]))
         {
             return null;
+        }
+
+        if (method == "GET" && path.Split('/')[0] is "stock" or "purchasing" or "sales" && new SampleStock { HasPurchasing = Modules?.Contains("purchasing") != false }.Answer(path, name => ValueOf(query, name)) is { } ofGoods)
+        {
+            return ofGoods;
         }
 
         return (method, path.Split('/')) switch
@@ -67,8 +72,8 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
             ("GET", ["lookups"]) => Text([.. SampleCompany.Lookups().Lists], LookupJson.Default.ListLookupListDto),
             ("GET", ["fields", var type]) => SampleCompany.Lookups().Fields.GetValueOrDefault(Uri.UnescapeDataString(type)) is { } fields ? Text([.. fields], LookupJson.Default.ListCustomFieldDto) : null,
             ("GET", ["payment-terms"]) => Text(SampleCompany.PaymentTerms(), DocumentJson.Default.ListPaymentTermDto),
-            ("GET", ["sales" or "invoicing", _, var id]) => Document(id) is { } known ? Text(known.Document, DocumentJson.Default.DocumentDto) : null,
-            ("GET", ["sales" or "invoicing", _, var id, "chain"]) => Document(id) is { } known ? Text(SampleCompany.ChainOf(known.Document.Id, SampleCompany.Documents()), DocumentJson.Default.DocumentChainDto) : null,
+            ("GET", ["sales" or "invoicing" or "purchasing", _, var id]) => Document(id) is { } known ? Text(known.Document, DocumentJson.Default.DocumentDto) : null,
+            ("GET", ["sales" or "invoicing" or "purchasing", _, var id, "chain"]) => Document(id) is { } known ? Text(SampleCompany.ChainOf(known.Document.Id, SampleCompany.Documents()), DocumentJson.Default.DocumentChainDto) : null,
             ("GET", ["sales" or "invoicing", _, var id, "open-quantities"]) => Document(id) is { } known
                 ? Text([.. known.Document.Lines.Where(line => line.Kind == Domain.Documents.DocumentLineKind.Item).Select(line => new DocumentOpenQuantity(line.Id, line.Name, line.Quantity, 0, 0, line.Quantity))], DocumentJson.Default.ListDocumentOpenQuantity) : null,
             ("GET", ["invoicing", _, var id, "balance"]) => Document(id) is { } known ? Text(SampleCompany.BalanceOf(known.Document, known.Paid), DocumentJson.Default.InvoiceBalanceDto) : null,
@@ -79,7 +84,7 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
     /// <summary>The PDF or the picture of a page of a document; null: the path names none.</summary>
     internal static HttpResponseMessage? File(string path, string query, Func<string, DocumentDto?> find)
     {
-        if (path.Split('/') is not ["sales" or "invoicing", _, var id, "pdf" or "preview"] || find(id) is not { } document)
+        if (path.Split('/') is not ["sales" or "invoicing" or "purchasing", _, var id, "pdf" or "preview"] || find(id) is not { } document)
         {
             return null;
         }
@@ -128,7 +133,7 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
     /// <summary>A white picture of one dot, for whoever draws no paper.</summary>
     private static byte[] Blank { get; } = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==");
 
-    private static SampleDocument? Document(string id) => Guid.TryParse(id, out var wanted) ? SampleCompany.Documents().FirstOrDefault(known => known.Document.Id == wanted) : null;
+    private static SampleDocument? Document(string id) => Guid.TryParse(id, out var wanted) ? SampleCompany.Documents().Concat(SampleStock.PurchaseOrders()).FirstOrDefault(known => known.Document.Id == wanted) : null;
 
     private static string Text<T>(T value, JsonTypeInfo<T> json) => JsonSerializer.Serialize(value, json);
 

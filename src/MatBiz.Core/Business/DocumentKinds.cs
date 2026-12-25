@@ -1,5 +1,7 @@
+using System.Text.Json.Serialization.Metadata;
 using MatBiz.Contracts.Documents;
 using MatBiz.Contracts.Invoicing;
+using MatBiz.Contracts.Purchasing;
 using MatBiz.Contracts.Sales;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Domain.Documents;
@@ -16,7 +18,11 @@ public sealed record DocumentChoice(string Key, string Name, Func<InvoiceListIte
 /// <param name="Type">The type of the new document.</param>
 /// <param name="From">The states in which it can be.</param>
 /// <param name="Action">The path of its own the server has for it, below the document it comes from (<c>order</c>); null: <c>POST …/from</c> of the new type.</param>
-public sealed record DocumentSuccessor(string Type, IReadOnlyList<string> From, string? Action = null);
+public sealed record DocumentSuccessor(string Type, IReadOnlyList<string> From, string? Action = null)
+{
+    /// <summary>A page asks how much of each line goes into it; otherwise it takes everything in one step.</summary>
+    public bool AsksQuantities { get; init; } = Action is null;
+}
 
 /// <summary>
 /// A type of document as a description: where it lives at the server, its words, its states, what its pages show. The list, the form and the service exist once and read it here, so a new type (a
@@ -82,13 +88,32 @@ public sealed record DocumentTypeInfo
     /// <summary>An issued one can be sent by mail (the page stands in the browser).</summary>
     public bool CanBeSent { get; init; }
 
+    /// <summary>Something the company buys: its partner is a supplier, and its prices are the ones of the supplier.</summary>
+    public bool IsPurchase { get; init; }
+
+    /// <summary>
+    /// False: a paper about goods alone (a delivery note). The server has it as a record of its own, without prices, without a chain and without pictures of its pages; it has a form of its own here.
+    /// </summary>
+    public bool HasPrices { get; init; } = true;
+
+    /// <summary>The right to issue one, where it is not the one the others are named after.</summary>
+    public string? OwnIssueRight { get; init; }
+
+    /// <summary>The right to delete a draft, where it is not the one to write.</summary>
+    public string? OwnDeleteRight { get; init; }
+
+    /// <summary>"Kunde", or "Lieferant".</summary>
+    public string PartnerName => IsPurchase ? T("Lieferant", "Supplier") : T("Kunde", "Customer");
+
     public string Module => Type.Split('.')[0];
 
     public string ReadRight => Rights + ".read";
 
     public string WriteRight => Rights + ".write";
 
-    public string IssueRight => Rights + ".issue";
+    public string IssueRight => OwnIssueRight ?? Rights + ".issue";
+
+    public string DeleteRight => OwnDeleteRight ?? WriteRight;
 
     /// <summary>The kind of whole documents in the cache; <see cref="Type"/> is the one of their rows.</summary>
     public string FullType => Type + DocumentKinds.Full;
@@ -112,8 +137,13 @@ public static class DocumentKinds
     public const string Invoice = InvoicingDocuments.Invoice;
     public const string CreditNote = InvoicingDocuments.CreditNote;
 
+    public const string Delivery = SalesDocuments.Delivery;
+    public const string PurchaseOrder = PurchasingDocuments.Order;
+
     public const string QuotesKey = "sales.Menu.Quotes";
     public const string OrdersKey = "sales.Menu.Orders";
+    public const string DeliveriesKey = "sales.Menu.Deliveries";
+    public const string PurchasesKey = "purchasing.Menu.Orders";
     public const string InvoicesKey = "invoicing.Menu.Invoices";
 
     /// <summary>What the kind of the whole documents ends with.</summary>
@@ -133,13 +163,16 @@ public static class DocumentKinds
     public static IReadOnlyList<DocumentTypeInfo> ListedAt(string menuKey) => [.. _all.Where(known => known.MenuKey == menuKey)];
 
     /// <summary>Registers a type with its two kinds, before <see cref="SyncService.Start"/>.</summary>
-    public static void Register(DocumentTypeInfo info)
+    public static void Register(DocumentTypeInfo info) => Register(info, DocumentJson.Default.DocumentDto, document => document.Number ?? "", DocumentService.RowOf);
+
+    /// <summary>The same for a type whose whole documents are something else than a <see cref="DocumentDto"/>; <paramref name="rowOf"/> makes the row of one, null while the row that is there says the same or more.</summary>
+    internal static void Register<T>(DocumentTypeInfo info, JsonTypeInfo<T> json, Func<T, string> titleOf, Func<T, InvoiceListItem?, (InvoiceListItem Row, long Revision)?> rowOf)
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(info);
         var rows = CacheKinds.Register(info.Module, info.Type, new RecordPaths(info.Path), DocumentJson.Default.InvoiceListItem, DocumentService.TitleOf,
             row => string.Join('\n', row.Subject, row.ContactName, row.PartnerNumber));
-        CacheKinds.Register(info.Module, info.FullType, new RecordPaths(info.Path), DocumentJson.Default.DocumentDto, document => document.Number ?? "", _ => "", isSearchable: false).Row =
-            new CacheRow<DocumentDto, InvoiceListItem>(rows, DocumentService.RowOf);
+        CacheKinds.Register(info.Module, info.FullType, new RecordPaths(info.Path), json, titleOf, _ => "", isSearchable: false).Row = new CacheRow<T, InvoiceListItem>(rows, rowOf);
         lock (Gate)
         {
             _all = [.. _all.Where(known => known.Type != info.Type), info];
@@ -177,7 +210,11 @@ public static class DocumentKinds
                 new(OrderStates.Cancelled, T("Storniert", "Cancelled"), DocumentTone.Danger, "x-circle"),
             ],
             IssueAction = OrderActions.Confirm, DeliveryDateField = SalesDocuments.DeliveryDate, CanBeSent = true,
-            Successors = [new DocumentSuccessor(Invoice, [OrderStates.Confirmed, OrderStates.PartlyDelivered, OrderStates.Delivered, OrderStates.Completed])],
+            Successors =
+            [
+                new DocumentSuccessor(Delivery, [OrderStates.Confirmed, OrderStates.PartlyDelivered], "deliveries") { AsksQuantities = true },
+                new DocumentSuccessor(Invoice, [OrderStates.Confirmed, OrderStates.PartlyDelivered, OrderStates.Delivered, OrderStates.Completed]),
+            ],
         });
         Register(new DocumentTypeInfo
         {
