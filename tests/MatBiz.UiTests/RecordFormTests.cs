@@ -7,6 +7,7 @@ using MatBiz.Contracts.Contacts;
 using MatBiz.Contracts.Items;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
+using MatBiz.Dialogs;
 using MatBiz.Domain;
 using MatBiz.Pages;
 using MatBiz.Tests;
@@ -247,6 +248,10 @@ public sealed class RecordFormTests : RecordWorld
         Assert.Equal("„32.13.2026“ ist kein Datum.", price.Fields.Find("validFrom")!.Error);
         Assert.Empty(Biz.CallsOf($"POST items/{Turntable:D}/prices"));
         TestData.Keep(window, "price-no-date");
+        Assert.Equal("32.13.2026", BoxOf(price.FromPicker).Text); // it still stands there, so it still counts
+        WindowTests.Click(price.SaveButton);
+        await SettledAsync(window);
+        Assert.Same(price, window.CurrentPage);
 
         await TypeAsync("31.12.2026");
         WindowTests.Click(price.SaveButton);
@@ -256,7 +261,7 @@ public sealed class RecordFormTests : RecordWorld
 
         async Task TypeAsync(string text)
         {
-            var box = price.FromPicker.GetVisualDescendants().OfType<TextBox>().First();
+            var box = BoxOf(price.FromPicker);
             box.Focus();
             box.SelectAll();
             window.KeyTextInput(text);
@@ -264,6 +269,59 @@ public sealed class RecordFormTests : RecordWorld
             price.SaveButton.Focus(); // the picker reads what was typed when the focus leaves it, and takes back what it cannot read
             await TestData.SettleAsync(2);
         }
+    }
+
+    [AvaloniaFact]
+    public async Task A_day_the_picker_took_back_is_told_once_and_then_the_old_one_counts()
+    {
+        var (window, form, picker) = await OpenDateAsync(Hotel);
+        form.CityBox.Text = "Laboe";
+        Type(window, picker, "17.13.2021");
+        form.SaveButton.Focus();
+        await TestData.SettleAsync(3);
+        Assert.Equal("17.05.2021", BoxOf(picker).Text); // the picker put it back
+        WindowTests.Click(form.SaveButton);
+        await TestData.UntilAsync(() => form.Fields.Find("cf.kunde_seit")?.Error is not null);
+        Assert.Equal("„17.13.2021“ ist kein Datum.", form.Fields.Find("cf.kunde_seit")!.Error);
+
+        await SaveAsync(form);
+        var saved = Biz.Records().Contacts.Single(contact => contact.Id == Hotel);
+        Assert.Equal(("Laboe", "2021-05-17"), (saved.City, saved.CustomFields!.Value.GetProperty("kunde_seit").GetString()));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_day_that_is_still_being_typed_is_input(bool hasOne)
+    {
+        var id = hasOne ? Hotel : SampleCompany.IdOf(16);
+        var (window, form, picker) = await OpenDateAsync(id);
+        Assert.Equal((hasOne ? "17.05.2021" : "", false), (BoxOf(picker).Text ?? "", form.HasUnsavedInput));
+        Type(window, picker, "03.06.2022"); // and the keyboard stays in the field
+        await TestData.SettleAsync(3);
+        Assert.True(BoxOf(picker).IsFocused);
+        Assert.True(form.HasUnsavedInput);
+
+        // a newer state of the server does not write over it
+        Biz.Records().Store(Biz.Records().Contacts.Single(contact => contact.Id == id) with { City = "Plön" });
+        await SyncService.SyncNowAsync();
+        await SettledAsync(window);
+        Assert.Equal("03.06.2022", BoxOf(picker).Text);
+        Assert.NotEqual("Plön", form.CityBox.Text);
+
+        window.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        await AnswerAsync(false);
+        Assert.Same(form, window.CurrentPage);
+
+        if (hasOne)
+        {
+            Type(window, picker, "17.5.2021"); // the day it was, in other words
+            Assert.False(form.HasUnsavedInput);
+        }
+
+        WindowTests.Close(window);
     }
 
     // ---------------------------------------------------------------------------------------------------------------- the list
@@ -322,6 +380,23 @@ public sealed class RecordFormTests : RecordWorld
     }
 
     // ---------------------------------------------------------------------------------------------------------------- helpers
+
+    /// <summary>A contact with the company's own date field in front.</summary>
+    private async Task<(MainWindow Window, ContactForm Form, CalendarDatePicker Picker)> OpenDateAsync(Guid id)
+    {
+        var window = await OpenAsync();
+        var form = await OpenContactAsync(window, id, tab: 4);
+        return (window, form, Assert.IsType<CalendarDatePicker>(form.CustomFields.InputOf("kunde_seit")));
+    }
+
+    private static TextBox BoxOf(CalendarDatePicker picker) => picker.GetVisualDescendants().OfType<TextBox>().First();
+
+    private static void Type(MainWindow window, CalendarDatePicker picker, string text)
+    {
+        BoxOf(picker).Focus();
+        BoxOf(picker).SelectAll();
+        window.KeyTextInput(text);
+    }
 
     private ItemDto Stored(Guid id) => Biz.Records().Items.Single(item => item.Id == id);
 

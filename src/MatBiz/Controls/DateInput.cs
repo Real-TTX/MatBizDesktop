@@ -14,6 +14,9 @@ internal static class DateInput
     /// <summary>What a person typed that is no day. The picker takes such a text back as soon as the focus leaves it, so the field would look as if nobody had typed anything.</summary>
     private static readonly AttachedProperty<string?> RejectedProperty = AvaloniaProperty.RegisterAttached<CalendarDatePicker, string?>("Rejected", typeof(DateInput));
 
+    /// <summary>The field inside the picker: the picker itself says nothing of what is typed until the focus leaves it or Enter is pressed.</summary>
+    private static readonly AttachedProperty<TextBox?> BoxProperty = AvaloniaProperty.RegisterAttached<CalendarDatePicker, TextBox?>("Box", typeof(DateInput));
+
     public static CalendarDatePicker New(DateOnly? value = null)
     {
         var pattern = CultureInfo.CurrentCulture.DateTimeFormat.ShortDatePattern;
@@ -23,6 +26,7 @@ internal static class DateInput
             SelectedDateFormat = CalendarDatePickerFormat.Short,
             Watermark = T(pattern.Replace('d', 'T').Replace('y', 'J'), pattern.ToUpperInvariant()), // TT.MM.JJJJ
         }.Use(Avalonia.Controls.Primitives.TemplatedControl.BorderBrushProperty, "TextControlBorderBrush"); // the line of the other fields
+        picker.TemplateApplied += (_, e) => picker.SetValue(BoxProperty, e.NameScope.Find<TextBox>("PART_TextBox"));
         picker.DateValidationError += (_, e) => picker.SetValue(RejectedProperty, e.Text);
         picker.PropertyChanged += (_, e) =>
         {
@@ -40,25 +44,36 @@ internal static class DateInput
                 Forget();
             }
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
-        Set(picker, value);
+        picker.SelectedDate = value?.ToDateTime(TimeOnly.MinValue);
         return picker;
 
         void Forget() => picker.ClearValue(RejectedProperty);
     }
 
-    public static void Set(CalendarDatePicker picker, DateOnly? value)
+    /// <summary>What stands in it, to compare; also a day that is still being typed.</summary>
+    public static string ShownIn(CalendarDatePicker picker) => picker.GetValue(RejectedProperty) is { } rejected ? rejected
+        : TypedIn(picker) is { } typed ? DayOf(typed) is { } day ? Formats.Date(day) : typed.Trim()
+        : picker.SelectedDate is { } chosen ? Formats.Date(DateOnly.FromDateTime(chosen)) : "";
+
+    /// <summary>The day for saving; null for an empty field. What the picker took back is told once: from then on counts what stands in the field.</summary>
+    /// <exception cref="BusinessException">What stands there is none.</exception>
+    public static DateOnly? Read(CalendarDatePicker picker, string field)
     {
+        var rejected = picker.GetValue(RejectedProperty);
         picker.ClearValue(RejectedProperty);
-        picker.SelectedDate = value?.ToDateTime(TimeOnly.MinValue);
+        if (rejected is not null)
+        {
+            throw NoDay(rejected);
+        }
+
+        return TypedIn(picker) is { } typed ? typed.Trim().Length == 0 ? null : DayOf(typed) ?? throw NoDay(typed.Trim())
+            : picker.SelectedDate is { } day ? DateOnly.FromDateTime(day) : null;
+
+        BusinessException NoDay(string text) => new(F("„{0}“ ist kein Datum.", "“{0}” is not a date.", text), field);
     }
 
-    /// <summary>What stands in it, to compare.</summary>
-    public static string ShownIn(CalendarDatePicker picker) => picker.GetValue(RejectedProperty) is { } rejected ? rejected : picker.SelectedDate is { } day ? Formats.Date(DateOnly.FromDateTime(day)) : picker.Text ?? "";
+    /// <summary>The text of the field where it counts more than the day of the picker: somebody is in it, or the picker has no day. Else null: the field follows a chosen day a moment later.</summary>
+    private static string? TypedIn(CalendarDatePicker picker) => picker.GetValue(BoxProperty) is { } box && (box.IsFocused || picker.SelectedDate is null) ? box.Text ?? "" : null;
 
-    /// <summary>The day; null for an empty field.</summary>
-    /// <exception cref="BusinessException">What stands there is none.</exception>
-    public static DateOnly? Read(CalendarDatePicker picker, string field) => picker.GetValue(RejectedProperty) is { } rejected
-        ? throw new BusinessException(F("„{0}“ ist kein Datum.", "“{0}” is not a date.", rejected), field)
-        : picker.SelectedDate is { } day ? DateOnly.FromDateTime(day)
-        : string.IsNullOrWhiteSpace(picker.Text) ? null : throw new BusinessException(T("Das ist kein Datum.", "This is not a date."), field);
+    private static DateOnly? DayOf(string text) => DateTime.TryParse(text, CultureInfo.CurrentCulture, DateTimeStyles.None, out var day) ? DateOnly.FromDateTime(day) : null;
 }

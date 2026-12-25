@@ -189,8 +189,9 @@ public static class ItemService
     {
         WriteAccess.Demand(WriteRight, attempt);
         FieldProblem.Demand(ProblemsOf(input));
-        if (keepsPurchasePrice && id is { } there && SeesPurchasePrices)
+        if (keepsPurchasePrice && id is { } there)
         {
+            // whatever this computer thinks the person may see: the server may show prices since a moment ago, and would take an empty one for a deleted one
             // also of a newer revision: the server then says that somebody was faster
             input = input with { PurchasePrice = (await Records.FreshAsync<ItemDto>(there, attempt, ct: ct).ConfigureAwait(false))?.PurchasePrice };
         }

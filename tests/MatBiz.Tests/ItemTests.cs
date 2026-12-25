@@ -93,6 +93,21 @@ public sealed class ItemTests : SyncWorld
     }
 
     [Fact]
+    public async Task A_purchase_price_stays_also_while_this_computer_does_not_know_yet_that_it_may_be_seen()
+    {
+        Biz.Records().NewItem = Biz.Records().NewItem with { UsesPurchasePrices = false };
+        await Open();
+        await Lookups.RefreshAsync();
+        var item = ItemService.Find(Turntable)!;
+        Assert.False(ItemService.SeesPurchasePrices);
+
+        // switched on a moment ago: the server takes a purchase price from now on, nobody told this computer
+        Biz.Records().NewItem = Biz.Records().NewItem with { UsesPurchasePrices = true };
+        var saved = await ItemService.SaveAsync(item.Id, ItemService.InputOf(item) with { Name = "PS-201" }, item.Revision, new WriteAttempt(), keepsPurchasePrice: true);
+        Assert.Equal(("PS-201", 472.50m), (saved.Name, Biz.Records().Items.Single(known => known.Id == Turntable).PurchasePrice));
+    }
+
+    [Fact]
     public async Task A_company_that_keeps_no_purchase_prices_shows_none_to_anybody()
     {
         Biz.Records().NewItem = Biz.Records().NewItem with { UsesPurchasePrices = false };
