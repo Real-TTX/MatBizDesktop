@@ -130,7 +130,12 @@ public sealed class PurchasingTests : SyncWorld
         var order = SampleCompany.IdOf(SampleCompany.ConfirmedOrder);
         var open = (await DocumentService.OpenQuantitiesAsync(order, DocumentKinds.Order, DocumentKinds.Delivery)).Value!;
         var cable = open.Single(line => line.Open > 0 && line.LineId == Biz.Records().Documents.Find(order).Lines.First(known => known.ItemId == SampleStock.Cable).Id);
+        Assert.Equal((0m, 0m, cable.Quantity), (cable.Taken, cable.Drafted, cable.Open));
+        var raw = Stock.Answer("GET", $"sales/orders/{order:D}/open-quantities", "?target=sales.delivery", null).Answer!.AsArray()[0]!.AsObject();
+        Assert.Equal(["drafted", "lineId", "name", "open", "quantity", "taken"], raw.Select(field => field.Key).Order(StringComparer.Ordinal)); // the words of the server's openapi, the same for every target
         var draft = await DeliveryService.CreateAsync(order, [new SuccessorLineInput(cable.LineId, 3)], new WriteAttempt());
+        cable = (await DocumentService.OpenQuantitiesAsync(order, DocumentKinds.Order, DocumentKinds.Delivery)).Value!.Single(line => line.LineId == cable.LineId);
+        Assert.Equal((0m, 3m, cable.Quantity - 3), (cable.Taken, cable.Drafted, cable.Open)); // a draft holds its quantity already
         Assert.Equal((DeliveryStates.Draft, 3m, order), (draft.State, draft.Lines.Single().Quantity, draft.OrderId!.Value));
         Assert.Equal(DeliveryStates.Draft, StateOf(draft.Id));
 

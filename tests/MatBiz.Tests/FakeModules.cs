@@ -101,6 +101,13 @@ internal sealed class FakeModules
         return true;
     });
 
+    /// <summary>Somebody else does something in the stock, or it is another one from the beginning.</summary>
+    public void ChangeStock(Action<FakeStock> change) => Locked(() =>
+    {
+        change(Stock);
+        return true;
+    });
+
     /// <summary>Somebody else adds or changes a contact.</summary>
     public ContactDto Store(ContactDto contact) => Locked(() => _contacts.Store(contact.Id, contact with { Revision = (_contacts.Find(contact.Id)?.Revision ?? 0) + 1 }));
 
@@ -132,7 +139,7 @@ internal sealed class FakeModules
 
     internal FakeAnswer Answer(string method, string path, JsonObject? body, string query)
     {
-        if (FakeStock.IsPath(path) || (path.Split('/') is ["sales", "orders", _, "open-quantities"] && !query.Contains("target", StringComparison.Ordinal)))
+        if (FakeStock.IsPath(path) || (path.Split('/') is ["sales", "orders", _, "open-quantities"] && System.Web.HttpUtility.ParseQueryString(query)["target"] is null or DocumentKinds.Delivery))
         {
             return Stock.Answer(method, path, query, body);
         }

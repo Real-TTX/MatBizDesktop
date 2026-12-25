@@ -30,6 +30,9 @@ internal sealed class FakeStock(FakeNotes stream, FakeModules modules)
 
     public SampleStock Data { get; private set; } = new(isEmpty: true);
 
+    /// <summary>The company allows that more comes in or goes out than was ordered (<c>purchasing.allowOverDelivery</c>, <c>sales.delivery.allowOver</c>).</summary>
+    public bool AllowsMoreThanOpen { get; set; }
+
     /// <summary>The PDF of a delivery note; null for any other path.</summary>
     internal HttpResponseMessage? File(string path) => path.Split('/') is ["sales", "deliveries", var id, "pdf"] && Guid.TryParse(id, out var wanted) && Data.Deliveries.TryGetValue(wanted, out var delivery)
         ? new HttpResponseMessage { Content = new ByteArrayContent(SampleCompany.Pdf(delivery.Number ?? "")) { Headers = { ContentType = new("application/pdf") } } } : null;
@@ -153,8 +156,8 @@ internal sealed class FakeStock(FakeNotes stream, FakeModules modules)
             return FakeAnswer.Refused("below_zero", "Quantity");
         }
 
-        var outgoing = Move(item, from, StockMovementKind.Transfer, -quantity, input.Note);
-        Move(item, to, StockMovementKind.Transfer, quantity, input.Note);
+        var outgoing = Move(item, from, StockMovementKind.Transfer, -quantity, input.Note, StockService.LocationType, to, Data.LocationOf(to).Name); // each names the other location
+        Move(item, to, StockMovementKind.Transfer, quantity, input.Note, StockService.LocationType, from, Data.LocationOf(from).Name);
         return Ok(outgoing, StockJson.Default.MovementDto, isNew: true);
     }
 
@@ -275,12 +278,17 @@ internal sealed class FakeStock(FakeNotes stream, FakeModules modules)
         var document = modules.Documents.Find(order);
         var open = Data.OpenOf(document);
         var taken = (input.Lines ?? [.. open.Select(line => new ReceiptLineInput(line.OrderLineId, line.Open))]).Where(line => line.Quantity > 0).ToList();
-        if (!PurchasingService.IsExpected(document.State) || open.All(line => line.Open == 0))
+        if (!PurchasingService.IsExpected(document.State) && !(document.State == PurchaseOrderStates.Received && AllowsMoreThanOpen && input.Lines is not null))
+        {
+            return FakeAnswer.Refused(document.State == PurchaseOrderStates.Received ? "nothing_open" : "order_not_open");
+        }
+
+        if (open.All(line => line.Open == 0) && !AllowsMoreThanOpen)
         {
             return FakeAnswer.Refused("nothing_open");
         }
 
-        if (taken.Any(line => open.Find(known => known.OrderLineId == line.OrderLineId) is not { } known || known.Open < line.Quantity))
+        if (taken.Any(line => open.Find(known => known.OrderLineId == line.OrderLineId) is not { } known || (known.Open < line.Quantity && !AllowsMoreThanOpen)))
         {
             return FakeAnswer.Refused("quantity_exceeds_open", "Lines");
         }
@@ -338,7 +346,7 @@ internal sealed class FakeStock(FakeNotes stream, FakeModules modules)
     private void FollowReceipts(Guid order)
     {
         var open = Data.OpenOf(modules.Documents.Find(order));
-        modules.Documents.SetState(order, open.All(line => line.Open == 0) ? PurchaseOrderStates.Received : open.Any(line => line.Received > 0) ? PurchaseOrderStates.PartiallyReceived : PurchaseOrderStates.Ordered);
+        modules.Documents.SetState(order, open.All(line => line.Received >= line.Ordered) ? PurchaseOrderStates.Received : open.Any(line => line.Received > 0) ? PurchaseOrderStates.PartiallyReceived : PurchaseOrderStates.Ordered);
     }
 
     private FakeAnswer OrderProposal(ReorderOrdersInput input)
@@ -357,7 +365,7 @@ internal sealed class FakeStock(FakeNotes stream, FakeModules modules)
             made.Add(new ReorderOrderDto(order.Id, lines.Key, supplier.Name, lines.Count()));
         }
 
-        return Ok(new ReorderResultDto { Orders = made, WithoutSupplier = [.. wanted.Where(line => line.SupplierId is null).Select(line => line.ItemId)] }, PurchasingJson.Default.ReorderResultDto, isNew: true);
+        return Ok(new ReorderResultDto { Orders = made, WithoutSupplier = [.. wanted.Where(line => line.SupplierId is null).Select(line => line.ItemId)] }, PurchasingJson.Default.ReorderResultDto);
     }
 
     // ---------------------------------------------------------------------------------------------------------------- delivery notes
@@ -376,18 +384,18 @@ internal sealed class FakeStock(FakeNotes stream, FakeModules modules)
 
         var document = modules.Documents.Find(order);
         var open = Data.ToDeliver(document);
-        if (document.State is not (OrderStates.Confirmed or OrderStates.PartlyDelivered))
+        if (document.State is not (OrderStates.Confirmed or OrderStates.PartlyDelivered or OrderStates.Delivered))
         {
-            return FakeAnswer.Refused("source_not_issued");
+            return FakeAnswer.Refused(document.State == OrderStates.Completed ? "order_completed" : "source_not_issued");
         }
 
-        if (open.All(line => line.Open <= 0))
+        if (open.All(line => line.Open == 0) && !AllowsMoreThanOpen)
         {
             return FakeAnswer.Refused("nothing_open");
         }
 
-        var wanted = input.Lines is { Count: > 0 } lines ? lines.ToDictionary(line => line.LineId, line => line.Quantity) : open.Where(line => line.Open > 0).ToDictionary(line => line.OrderLineId, line => line.Open);
-        return wanted.Any(line => open.Find(known => known.OrderLineId == line.Key) is not { } known || known.Open < line.Value) ? FakeAnswer.Refused("quantity_exceeds_open", "Lines")
+        var wanted = input.Lines is { Count: > 0 } lines ? lines.ToDictionary(line => line.LineId, line => line.Quantity) : open.Where(line => line.Open > 0).ToDictionary(line => line.LineId, line => line.Open);
+        return wanted.Any(line => open.Find(known => known.LineId == line.Key) is not { } known || (known.Open < line.Value && !AllowsMoreThanOpen)) ? FakeAnswer.Refused("quantity_exceeds_open", "Lines")
             : Ok(Store(Data.Deliver(input.Id ?? Guid.NewGuid(), document, wanted)), DocumentJson.Default.DeliveryDto, isNew: true);
     }
 
@@ -442,7 +450,7 @@ internal sealed class FakeStock(FakeNotes stream, FakeModules modules)
         if (delivery.OrderId is { } order && modules.Documents.IsThere(order))
         {
             var open = Data.ToDeliver(modules.Documents.Find(order));
-            modules.Documents.SetState(order, open.All(line => line.Delivered >= line.Ordered) ? OrderStates.Delivered : open.Any(line => line.Delivered > 0) ? OrderStates.PartlyDelivered : OrderStates.Confirmed);
+            modules.Documents.SetState(order, open.All(line => line.Taken >= line.Quantity) ? OrderStates.Delivered : open.Any(line => line.Taken > 0) ? OrderStates.PartlyDelivered : OrderStates.Confirmed);
         }
     }
 

@@ -209,19 +209,8 @@ public static class DocumentService
         ShellService.AskAsync($"{DocumentKinds.Of(type).Path}/{id:D}/chain", DocumentJson.Default.DocumentChainDto, ct);
 
     /// <summary>What of each line has not become a document of another type yet.</summary>
-    public static async Task<ServerAnswer<List<DocumentOpenQuantity>>> OpenQuantitiesAsync(Guid id, string type, string target, CancellationToken ct = default)
-    {
-        var path = $"{DocumentKinds.Of(type).Path}/{id:D}/open-quantities";
-        if (target != DocumentKinds.Delivery)
-        {
-            return await ShellService.AskAsync($"{path}?target={Uri.EscapeDataString(target)}", DocumentJson.Default.ListDocumentOpenQuantity, ct).ConfigureAwait(false);
-        }
-
-        // what is still to be delivered the server says in words of its own, without a target
-        var answer = await ShellService.AskAsync(path, DocumentJson.Default.ListOpenQuantityDto, ct).ConfigureAwait(false);
-        return new ServerAnswer<List<DocumentOpenQuantity>>(answer.State, answer.Value is null ? null
-            : [.. answer.Value.Select(line => new DocumentOpenQuantity(line.OrderLineId, line.Name, line.Ordered, line.Delivered, line.Drafted, line.Open))]);
-    }
+    public static Task<ServerAnswer<List<DocumentOpenQuantity>>> OpenQuantitiesAsync(Guid id, string type, string target, CancellationToken ct = default) =>
+        ShellService.AskAsync($"{DocumentKinds.Of(type).Path}/{id:D}/open-quantities?target={Uri.EscapeDataString(target)}", DocumentJson.Default.ListDocumentOpenQuantity, ct);
 
     /// <summary>The terms of payment the company offers.</summary>
     public static Task<ServerAnswer<List<PaymentTermDto>>> PaymentTermsAsync(CancellationToken ct = default) => ShellService.AskAsync("payment-terms", DocumentJson.Default.ListPaymentTermDto, ct);

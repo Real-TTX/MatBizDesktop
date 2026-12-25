@@ -28,7 +28,6 @@ namespace MatBiz.Core.Infrastructure;
 [JsonSerializable(typeof(DeliveryDto))]
 [JsonSerializable(typeof(DeliveryInput))]
 [JsonSerializable(typeof(OrderToDeliveryInput))]
-[JsonSerializable(typeof(List<OpenQuantityDto>))]
 [JsonSerializable(typeof(List<DocumentOpenQuantity>))]
 [JsonSerializable(typeof(List<PaymentTermDto>))]
 internal sealed partial class DocumentJson : JsonSerializerContext;

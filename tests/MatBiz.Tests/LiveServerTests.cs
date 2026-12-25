@@ -532,6 +532,36 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
             await PartAsync("a receipt nobody has", "GET", $"purchasing/receipts/{Guid.NewGuid():D}");
             await PartAsync("the delivery notes", "GET", "sales/deliveries?pageSize=1");
             await PartAsync("a delivery note nobody has", "GET", $"sales/deliveries/{Guid.NewGuid():D}");
+
+            // an order to its delivery note: what is open has the same words for every type of document
+            await PartAsync("what is to be delivered", "GET", $"sales/orders/{orderId}/open-quantities?target=sales.delivery");
+            var delivery = await PartAsync("a delivery note", "POST", $"sales/orders/{orderId}/deliveries", new JsonObject { ["id"] = Guid.NewGuid().ToString("D"), ["lines"] = new JsonArray(new JsonObject { ["lineId"] = part, ["quantity"] = 1 }) });
+            await PartAsync("more than is to be delivered", "POST", $"sales/orders/{orderId}/deliveries", new JsonObject { ["id"] = Guid.NewGuid().ToString("D"), ["lines"] = new JsonArray(new JsonObject { ["lineId"] = part, ["quantity"] = 100 }) });
+            var left = await PartAsync("what is to be delivered now", "GET", $"sales/orders/{orderId}/open-quantities?target=sales.delivery");
+            lines.Add($"on the draft {left[0]!["drafted"]?.GetValue<decimal>():0}, open {left[0]!["open"]?.GetValue<decimal>():0}");
+            await PartAsync("the draft deleted", "DELETE", $"sales/deliveries/{delivery["id"]}", new JsonObject { ["revision"] = delivery["revision"]!.GetValue<long>() });
+
+            // an order to a supplier, what is expected of it and a receipt of a part
+            var supplies = await PartAsync("an order to a supplier", "POST", "purchasing/orders", new JsonObject
+            {
+                ["id"] = Guid.NewGuid().ToString("D"), ["contactId"] = customer.Split('/')[1], ["contact"] = prepared["contact"]!.DeepClone(), ["billingAddress"] = prepared["billingAddress"]!.DeepClone(),
+                ["lines"] = new JsonArray(new JsonObject { ["kind"] = "Item", ["itemId"] = goods, ["name"] = "Goods", ["quantity"] = 4, ["unitPrice"] = 2 }),
+            });
+            var supplyPath = $"purchasing/orders/{supplies["id"]}";
+            supplies = await PartAsync("the order placed", "POST", supplyPath + "/actions/place", new JsonObject { ["revision"] = supplies["revision"]!.GetValue<long>() });
+            var expected = (await PartAsync("what is expected now", "GET", "purchasing/receipts/expected")).AsArray().First(known => known!["orderId"]!.GetValue<string>() == supplies["id"]!.GetValue<string>())!;
+            lines.Add($"its line: {Fields(expected["lines"]![0])}");
+            var receipt = await PartAsync("goods of the order", "POST", supplyPath + "/receipts", new JsonObject
+            {
+                ["id"] = Guid.NewGuid().ToString("D"), ["lines"] = new JsonArray(new JsonObject { ["orderLineId"] = expected["lines"]![0]!["orderLineId"]!.GetValue<string>(), ["quantity"] = 3 }),
+            });
+            lines.Add($"its line: {Fields(receipt["lines"]![0])}");
+            await PartAsync("more than is open of it", "POST", supplyPath + "/receipts", new JsonObject
+            {
+                ["id"] = Guid.NewGuid().ToString("D"), ["lines"] = new JsonArray(new JsonObject { ["orderLineId"] = expected["lines"]![0]!["orderLineId"]!.GetValue<string>(), ["quantity"] = 100 }),
+            });
+            await PartAsync("the receipts of the order", "GET", supplyPath + "/receipts");
+            await PartAsync("the receipt taken back", "POST", $"purchasing/receipts/{receipt["id"]}/reverse", new JsonObject { ["reason"] = "Talk", ["revision"] = receipt["revision"]!.GetValue<long>() });
         }
 
         var (contact, item) = ($"contacts/{Guid.NewGuid():D}", $"items/{Guid.NewGuid():D}");

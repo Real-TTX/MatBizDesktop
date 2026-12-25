@@ -98,19 +98,19 @@ internal sealed class SampleStock
     /// <summary>What placed orders still bring of an item, with the first of them.</summary>
     public (decimal Quantity, DocumentDto? Order) OnOrder(Guid item)
     {
-        var open = Expected().SelectMany(order => order.Lines.Where(line => line.ItemId == item && line.Open > 0).Select(line => (order.OrderId, line.Open))).ToList();
+        var open = Expected().SelectMany(order => order.Lines.Where(line => line.ItemId == item && line.Ordered > line.Received).Select(line => (order.OrderId, Open: line.Ordered - line.Received))).ToList(); // what stands on a draft has not come either
         return (open.Sum(line => line.Open), open.Count == 0 ? null : Documents().First(document => document.Id == open[0].OrderId));
     }
 
-    /// <summary>The orders whose goods have not all come.</summary>
+    /// <summary>The orders whose goods have not all come, with every line of them.</summary>
     public List<ExpectedOrderDto> Expected() =>
     [
         .. Documents().Where(document => document.TypeId == PurchasingDocuments.Order && document.State is PurchaseOrderStates.Ordered or PurchaseOrderStates.PartiallyReceived).Select(document => new ExpectedOrderDto
         {
-            OrderId = document.Id, Number = document.Number, SupplierId = document.ContactId, SupplierName = document.Contact?.Name, OrderDate = document.DocumentDate, State = document.State,
+            OrderId = document.Id, Number = document.Number, SupplierId = document.ContactId, SupplierName = document.Contact?.Name, OrderDate = document.DocumentDate, State = document.State, StateLabel = document.StateLabel,
             ExpectedDate = document.Fields.TryGetValue(PurchasingDocuments.ExpectedDate, out var day) && DateOnly.TryParseExact(day.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var expected) ? expected : null,
             Lines = OpenOf(document),
-        }).Where(order => order.Lines.Any(line => line.Open > 0)),
+        }).Select(order => order with { IsLate = order.ExpectedDate < AppClock.Today }),
     ];
 
     /// <summary>What of an order came in and what is still to come.</summary>
@@ -118,27 +118,25 @@ internal sealed class SampleStock
     [
         .. order.Lines.Where(line => line.Kind == DocumentLineKind.Item).Select(line =>
         {
-            var received = Receipts.Where(receipt => receipt is { State: ReceiptStates.Booked } && receipt.OrderId == order.Id).SelectMany(receipt => receipt.Lines).Where(come => come.OrderLineId == line.Id).Sum(come => come.Quantity);
+            decimal Of(string state) => Receipts.Where(receipt => receipt.State == state && receipt.OrderId == order.Id).SelectMany(receipt => receipt.Lines).Where(come => come.OrderLineId == line.Id).Sum(come => come.Quantity);
+            var (received, drafted) = (Of(ReceiptStates.Booked), Of(ReceiptStates.Draft));
             return new OpenLineDto
             {
-                OrderLineId = line.Id, Position = line.Position, ItemId = line.ItemId, ItemNumber = line.ItemNumber, Name = line.Name, Unit = line.Unit, Ordered = line.Quantity, Received = received, Open = Math.Max(0, line.Quantity - received),
+                OrderLineId = line.Id, Position = line.Position, ItemId = line.ItemId, ItemNumber = line.ItemNumber, Name = line.Name, Unit = line.Unit, Ordered = line.Quantity, Received = received, Drafted = drafted,
+                Open = Math.Max(0, line.Quantity - received - drafted),
                 SupplierSku = line.Fields.TryGetValue(PurchasingDocuments.SupplierSku, out var number) ? number.GetString() : null,
             };
         }),
     ];
 
-    /// <summary>What of an order was delivered and what is still to be.</summary>
-    public List<OpenQuantityDto> ToDeliver(DocumentDto order) =>
+    /// <summary>What of an order was delivered and what is still to be, in the words the server has for every type of document.</summary>
+    public List<DocumentOpenQuantity> ToDeliver(DocumentDto order) =>
     [
         .. order.Lines.Where(line => line.Kind == DocumentLineKind.Item).Select(line =>
         {
             decimal Of(DocumentPhase phase) => Deliveries.Values.Where(delivery => delivery.OrderId == order.Id && delivery.Phase == phase).SelectMany(delivery => delivery.Lines).Where(gone => gone.OrderLineId == line.Id).Sum(gone => gone.Quantity);
             var (delivered, drafted) = (Of(DocumentPhase.Issued), Of(DocumentPhase.Draft));
-            return new OpenQuantityDto
-            {
-                OrderLineId = line.Id, Position = line.Position, ItemId = line.ItemId, ItemNumber = line.ItemNumber, Name = line.Name, Unit = line.Unit, Ordered = line.Quantity, Delivered = delivered, Drafted = drafted,
-                Open = line.Quantity - delivered - drafted,
-            };
+            return new DocumentOpenQuantity(line.Id, line.Name, line.Quantity, delivered, drafted, Math.Max(0, line.Quantity - delivered - drafted));
         }),
     ];
 
@@ -216,7 +214,7 @@ internal sealed class SampleStock
         ["purchasing", "reorder-proposal"] => Text(Proposal(), PurchasingJson.Default.ReorderProposalDto),
         ["sales", "deliveries"] => Text(Page(Deliveries.Values.OrderByDescending(delivery => delivery.DocumentDate).Select(RowOf), valueOf), DocumentJson.Default.PageResultInvoiceListItem),
         ["sales", "deliveries", var id] when Guid.TryParse(id, out var wanted) && Deliveries.TryGetValue(wanted, out var delivery) => Text(delivery, DocumentJson.Default.DeliveryDto),
-        ["sales", "orders", var id, "open-quantities"] when valueOf("target") is null && Documents().FirstOrDefault(document => document.Id.ToString("D") == id) is { } order => Text(ToDeliver(order), DocumentJson.Default.ListOpenQuantityDto),
+        ["sales", "orders", var id, "open-quantities"] when valueOf("target") is null or DocumentKinds.Delivery && Documents().FirstOrDefault(document => document.Id.ToString("D") == id) is { } order => Text(ToDeliver(order), DocumentJson.Default.ListDocumentOpenQuantity),
         _ => null,
     };
 
@@ -312,8 +310,8 @@ internal sealed class SampleStock
         Move(40, turntable, MainStore, StockMovementKind.Receipt, 4, 4, null, null, null, T("Anfangsbestand", "Opening stock"));
         Move(40, Cable, MainStore, StockMovementKind.Receipt, 10, 10, null, null, null, T("Anfangsbestand", "Opening stock"));
         Move(12, turntable, Outside, StockMovementKind.Receipt, 5, 5, PurchasingDocuments.Receipt, SampleCompany.IdOf(7702), "WE-2026-0058");
-        Move(11, turntable, Outside, StockMovementKind.Transfer, -1, 4, null, null, null, T("Für die Ausstellung", "For the showroom"));
-        Move(11, turntable, MainStore, StockMovementKind.Transfer, 1, 5, null, null, null, T("Für die Ausstellung", "For the showroom"));
+        Move(11, turntable, Outside, StockMovementKind.Transfer, -1, 4, StockService.LocationType, MainStore, LocationOf(MainStore).Name, T("Für die Ausstellung", "For the showroom"));
+        Move(11, turntable, MainStore, StockMovementKind.Transfer, 1, 5, StockService.LocationType, Outside, LocationOf(Outside).Name, T("Für die Ausstellung", "For the showroom"));
         Move(5, Belt, Workshop, StockMovementKind.Receipt, 8, 11, PurchasingDocuments.Receipt, SampleCompany.IdOf(7701), "WE-2026-0061");
         Move(3, turntable, MainStore, StockMovementKind.Issue, -2, 3, null, null, null, T("Leihgeräte", "Loan devices"));
         Move(2, Belt, Workshop, StockMovementKind.Adjustment, -1, 10, StocktakeService.Type, PostedStocktake, T("Inventur Werkstatt", "Stocktake workshop"));
