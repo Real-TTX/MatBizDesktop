@@ -25,6 +25,7 @@ internal sealed partial class SyncRun
     private const int NewestSize = 50;
 
     private DateTimeOffset? _listsFailedAt;
+    private bool _areFilesOld;
 
     private enum Outcome
     {
@@ -113,7 +114,7 @@ internal sealed partial class SyncRun
             _listsFailedAt = isComplete ? null : AppClock.UtcNow;
         }
 
-        if (isComplete)
+        if (isComplete && !_isMeWanted) // else the rights are the ones from before
         {
             // every list was read to its end: what is still open is of another type, but for those that were in a list before
             var foreign = open.Values.Where(document => TypeIn(document.Note) is null).ToList();
@@ -143,6 +144,26 @@ internal sealed partial class SyncRun
                 var json = answer.GetRawText();
                 Edit(() => store.Take(type.Module, type.FullType, id, revision, json, isOwnChange: false) ? [new CacheEdit(type.FullType, id, json)] : []);
             }
+        }
+    }
+
+    /// <summary>
+    /// The server began anew and does not say what it left out: the documents of a right the person lost, or of a module that is off. Their PDF files and pictures go too, once every document it named
+    /// is looked up. Before that nothing may go: until then the rows of the ones that stay are not here either.
+    /// </summary>
+    private void ForgetOldFiles(CacheStore store, bool isAfterFull)
+    {
+        _areFilesOld |= isAfterFull;
+        if (!_areFilesOld)
+        {
+            return;
+        }
+
+        var types = DocumentKinds.All.Where(type => Tables.Keys.Any(kind => kind.Type == type.Type)).ToList();
+        if (store.Named(AnyDocument).Count == 0 || !types.Exists(type => type.IsReadable))
+        {
+            DocumentFiles.DeleteOthers(store.Files, types.Where(type => type.IsReadable).SelectMany(type => RowsOf(type).All).Select(row => row.Id).ToHashSet());
+            _areFilesOld = false;
         }
     }
 

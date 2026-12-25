@@ -397,12 +397,24 @@ internal sealed partial class SyncRun
             }
         }
 
+        if (_isMeWanted)
+        {
+            // the server began anew, so rights or modules may be others: which documents are looked up hangs on them, and what a list does not have counts as none of this client's from then on
+            await ReadMeAsync(ct).ConfigureAwait(false);
+            RememberMe(store);
+            if (!Session.IsCurrent(Client))
+            {
+                return SyncResult.NotReached;
+            }
+        }
+
         await FetchDocumentsAsync(store, ct).ConfigureAwait(false); // before it is told that everything is here: a list of invoices without its rows is not
         if (!Session.IsCurrent(Client))
         {
             return SyncResult.NotReached;
         }
 
+        ForgetOldFiles(store, isAfterFull: _lastSync is null);
         _lastSync = AppClock.UtcNow;
         if (_writtenSync is not { } written || (_lastSync.Value - written).Duration() >= LastSyncIsWritten)
         {

@@ -37,19 +37,53 @@ internal static class DocumentFiles
         return path;
     }
 
-    /// <summary>Deletes what was handed to other programs by an earlier start; one of them may still have it open.</summary>
-    public static void DeleteOpened()
+    /// <summary>Deletes the files of every document that is not among the <paramref name="known"/> ones: the server has none of them any more, or does not show them to this person.</summary>
+    public static void DeleteOthers(string? folder, IReadOnlySet<Guid> known)
     {
         try
         {
-            foreach (var folder in Directory.Exists(OpenedDirectory) ? Directory.EnumerateDirectories(OpenedDirectory) : [])
+            lock (Gate)
             {
-                Directory.Delete(folder, recursive: true);
+                foreach (var file in folder is not null && Directory.Exists(folder) ? Directory.EnumerateFiles(folder).ToList() : [])
+                {
+                    if (!Guid.TryParse(Path.GetFileName(file).AsSpan(0, Math.Min(36, Path.GetFileName(file).Length)), out var id) || !known.Contains(id))
+                    {
+                        File.Delete(file);
+                    }
+                }
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            Log.Info($"A file that was opened could not be deleted yet: {exception.GetType().Name}");
+            Log.Info($"A file of a document that is gone could not be deleted yet: {exception.GetType().Name}");
+        }
+    }
+
+    /// <summary>Deletes what was handed to other programs: at the start what an earlier one left, and with a connection. One of them may still have it open, that one goes the next time.</summary>
+    public static void DeleteOpened()
+    {
+        foreach (var folder in Folders())
+        {
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                Log.Info($"A file that was opened could not be deleted yet: {exception.GetType().Name}");
+            }
+        }
+
+        static IReadOnlyList<string> Folders()
+        {
+            try
+            {
+                return Directory.Exists(OpenedDirectory) ? Directory.GetDirectories(OpenedDirectory) : [];
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return [];
+            }
         }
     }
 

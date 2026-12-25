@@ -402,6 +402,7 @@ public static class ConnectionService
         Session.End(access => access.ConnectionId == id, () => AppStore.Delete(id));
         await Task.Run(() => DeviceKeys.Delete(connection.KeyId), CancellationToken.None).ConfigureAwait(false);
         await SyncService.ForgetAsync(id).ConfigureAwait(false);
+        await Task.Run(DocumentFiles.DeleteOpened, CancellationToken.None).ConfigureAwait(false); // the PDF files somebody opened are of the server too
         Log.Info($"Disconnected from {connection.ServerUrl}{(onlyHere ? " (only here)" : "")}");
         Raise();
         if (connection.IsOpen && AppStore.List() is [var next, ..])
