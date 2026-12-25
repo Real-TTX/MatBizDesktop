@@ -56,7 +56,7 @@ public sealed class ShellTests : IDisposable
         PageRegistry.Register(Stock, () => Page("Lager"));
         PageRegistry.Register(Customers, () => Page("Kunden"));
         var window = await OpenAsync();
-        Assert.Equal(["Heute", "Aufgaben", "Suche", "Kunden", "Angebote", "Aufträge", "Rechnungen", "Artikel", "Lager", "Einkauf", "Vertriebskanäle", "Zahlungen", "Steuer", "Auswertungen", "Verbindungen", "Einstellungen"], Labels(window));
+        Assert.Equal(["Heute", "Aufgaben", "Suche", "Kunden", "Angebote", "Aufträge", "Lieferscheine", "Rechnungen", "Artikel", "Lager", "Einkauf", "Vertriebskanäle", "Zahlungen", "Steuer", "Auswertungen", "Verbindungen", "Einstellungen"], Labels(window));
         Assert.Equal([null, "Verkauf", "Ware", "Finanzen"], window.Menu.Model!.Sections.Select(section => section.Title));
         Assert.Empty(window.Menu.Model.Problems());
 
@@ -350,7 +350,7 @@ public sealed class ShellTests : IDisposable
     {
         _biz.Shell.Missing.Add("menu");
         var window = await OpenAsync();
-        Assert.Equal(["Heute", "Suche", "Kunden", "Angebote", "Aufträge", "Rechnungen", "Artikel", "Lager", "Einkauf", "Vertriebskanäle", "Zahlungen", "Steuer", "Auswertungen", "Verbindungen", "Einstellungen"], Labels(window));
+        Assert.Equal(["Heute", "Suche", "Kunden", "Angebote", "Aufträge", "Lieferscheine", "Rechnungen", "Artikel", "Lager", "Einkauf", "Vertriebskanäle", "Zahlungen", "Steuer", "Auswertungen", "Verbindungen", "Einstellungen"], Labels(window));
         await ClickAsync(window, "payments.Menu.Payments");
         Assert.Equal([InBrowser("/payments/Payments")], _data.Opened);
 
@@ -805,7 +805,7 @@ public sealed class ShellTests : IDisposable
         SyncService.Start();
         await ConnectionService.OpenLastAsync();
         await SyncService.SyncNowAsync();
-        await TestData.UntilAsync(() => Labels(window).Count == 16 && !window.IsLoading);
+        await TestData.UntilAsync(() => Labels(window).Count == 17 && !window.IsLoading);
         Assert.Contains("Aufgaben", Labels(window)); // only the server's menu names it
         Assert.Equal("Guten Morgen, Anna", Today(window).Title);
         Assert.NotNull(Today(window).Body);

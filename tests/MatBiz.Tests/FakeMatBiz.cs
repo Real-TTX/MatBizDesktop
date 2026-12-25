@@ -315,6 +315,11 @@ internal sealed class FakeMatBiz : HttpMessageHandler
             return Error(HttpStatusCode.NotFound, ApiCodes.ModuleOff);
         }
 
+        if (path.Split('/')[0] is "stock" or "purchasing" or "sales" && Modules?.Contains(path.Split('/')[0]) == false)
+        {
+            return Error(HttpStatusCode.NotFound, ApiCodes.ModuleOff);
+        }
+
         if (method == HttpMethod.Get && FakeDocuments.TypeOf(path) is { } read && !IsReadable(read))
         {
             return Error(HttpStatusCode.Forbidden, ApiCodes.Forbidden);
@@ -401,7 +406,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
             var since = HttpUtility.ParseQueryString(query)["since"];
             var access = string.Join(',', [.. MoreModules, .. Modules is { } on ? on.Prepend("only") : [], .. Rights is { } rights ? rights.Prepend("rights") : []]); // other modules or rights: everything anew
             var changes = ChangesInstead?.Invoke(since) ?? notes.Changes(since, PageSize, access + (notes.Modules.NewItem.UsesPurchasePrices ? "" : ",no-purchase-prices"));
-            changes = changes with { Changes = [.. changes.Changes.Where(entry => entry.Type != "kernel.document" || entry.Deleted || IsReadable(notes.Modules.Documents.Find(entry.Id).TypeId))] };
+            changes = changes with { Changes = [.. changes.Changes.Where(entry => (entry.Module is "stock" or "purchasing") ? Modules?.Contains(entry.Module) != false && Rights?.Contains(entry.Module + ".read") != false : entry.Type != "kernel.document" || entry.Deleted || IsReadable(notes.Modules.Documents.IsThere(entry.Id) ? notes.Modules.Documents.Find(entry.Id).TypeId : DocumentKinds.Delivery))] };
             return Text(HttpStatusCode.OK, JsonSerializer.Serialize(changes, MatBizJson.Default.ChangesDto));
         }
 

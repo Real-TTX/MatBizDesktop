@@ -13,6 +13,9 @@ internal static class ModulePages
         ContactService.RegisterKinds();
         ItemService.RegisterKinds();
         DocumentService.RegisterKinds();
+        DeliveryService.RegisterKinds();
+        StockService.RegisterKinds();
+        PurchasingService.RegisterKinds();
     }
 
     /// <summary>The pages, before the main window is made.</summary>
@@ -21,5 +24,6 @@ internal static class ModulePages
         ContactPages.Register();
         ItemPages.Register();
         DocumentPages.Register();
+        StockPages.Register();
     }
 }

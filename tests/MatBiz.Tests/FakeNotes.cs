@@ -297,7 +297,7 @@ internal sealed class FakeNotes(Lock gate, Guid company)
     {
         var note = _notes.GetValueOrDefault(line.Id);
         var ofModule = Modules.Record(line.Type, line.Id);
-        var isDeleted = line.IsDeleted || (line.Type == Type && note is null) || (line.Type is ContactService.Type or ItemService.Type && ofModule is null) || (line.Type == "kernel.document" && !Modules.Documents.IsThere(line.Id));
+        var isDeleted = line.IsDeleted || (line.Type == Type && note is null) || (line.Type is ContactService.Type or ItemService.Type && ofModule is null) || (line.Type == "kernel.document" && !Modules.Documents.IsThere(line.Id) && !Modules.Stock.Data.Deliveries.ContainsKey(line.Id));
         JsonElement? record = isDeleted || NamesOnly ? null
             : ofModule is not null ? JsonSerializer.SerializeToElement(ofModule)
             : note is not null ? JsonSerializer.SerializeToElement(note, NoteJson.Default.NoteDto)

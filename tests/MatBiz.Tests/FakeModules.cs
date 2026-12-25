@@ -41,12 +41,16 @@ internal sealed class FakeModules
     {
         _gate = gate;
         Documents = new FakeDocuments(gate, stream, this);
+        Stock = new FakeStock(stream, this);
         _contacts = new FakeTable<ContactDto>(stream, ContactService.Type, ContactJson.Default.ContactDto, contact => contact.Revision);
         _items = new FakeTable<ItemDto>(stream, ItemService.Type, ItemJson.Default.ItemDto, item => item.Revision) { Seen = item => SeesPurchasePrices && NewItem.UsesPurchasePrices ? item : item with { PurchasePrice = null, Margin = null } };
     }
 
     /// <summary>The quotes, orders, invoices and credit notes.</summary>
     public FakeDocuments Documents { get; }
+
+    /// <summary>The stock, the receipts and the delivery notes.</summary>
+    public FakeStock Stock { get; }
 
     /// <summary>False: the person has no right to the purchase prices, no answer has them.</summary>
     public bool SeesPurchasePrices { get; set; } = true;
@@ -68,7 +72,7 @@ internal sealed class FakeModules
     public IReadOnlyList<ItemDto> Items => Locked(() => _items.All);
 
     /// <summary>The paths of the modules; the categories are an answer of the sample company.</summary>
-    public static bool Has(string path) => FakeDocuments.IsPath(path) || path.Split('/') is ["contacts", ..] or ["items"] or ["items", not "categories", ..];
+    public static bool Has(string path) => FakeStock.IsPath(path) || FakeDocuments.IsPath(path) || path.Split('/') is ["contacts", ..] or ["items"] or ["items", not "categories", ..];
 
     /// <summary>The contacts and items of the sample company, with everything below them.</summary>
     public void AddSample() => Locked(() =>
@@ -87,6 +91,13 @@ internal sealed class FakeModules
             _prices[item.Id] = SampleCompany.Prices(item.Id);
         }
 
+        return true;
+    });
+
+    /// <summary>The stock of the sample company with its purchases and delivery notes; the items and the orders are there before.</summary>
+    public void AddStock() => Locked(() =>
+    {
+        Stock.AddSample();
         return true;
     });
 
@@ -116,11 +127,16 @@ internal sealed class FakeModules
     {
         ContactService.Type => _contacts.JsonOf(id),
         ItemService.Type => _items.JsonOf(id),
-        _ => null,
+        _ => Stock.Record(type, id),
     };
 
     internal FakeAnswer Answer(string method, string path, JsonObject? body, string query)
     {
+        if (FakeStock.IsPath(path) || (path.Split('/') is ["sales", "orders", _, "open-quantities"] && !query.Contains("target", StringComparison.Ordinal)))
+        {
+            return Stock.Answer(method, path, query, body);
+        }
+
         if (FakeDocuments.IsPath(path))
         {
             return Documents.Answer(method, path, query, body);

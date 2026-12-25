@@ -28,7 +28,7 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
 
     private readonly Dictionary<Guid, SampleDocument> _documents = [];
     private readonly HashSet<Guid> _deleted = [];
-    private readonly Dictionary<string, int> _numbers = new() { [DocumentKinds.Quote] = 194, [DocumentKinds.Order] = 298, [DocumentKinds.Invoice] = 432, [DocumentKinds.CreditNote] = 13 };
+    private readonly Dictionary<string, int> _numbers = new() { [DocumentKinds.Quote] = 194, [DocumentKinds.Order] = 298, [DocumentKinds.Invoice] = 432, [DocumentKinds.CreditNote] = 13, [DocumentKinds.PurchaseOrder] = 74 };
 
     /// <summary>What the person may do with documents; an action needs its right to be offered.</summary>
     public Func<string, bool> Has { get; set; } = _ => true;
@@ -106,6 +106,18 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
 
     internal bool IsThere(Guid id) => _documents.ContainsKey(id);
 
+    /// <summary>A document as it is, with the id it has.</summary>
+    internal void Put(SampleDocument known) => Store(known);
+
+    /// <summary>What came in or was delivered moves an order on.</summary>
+    internal void SetState(Guid id, string state)
+    {
+        if (_documents[id].Document.State != state)
+        {
+            Store(_documents[id] with { Document = InState(_documents[id].Document, state) });
+        }
+    }
+
     /// <summary>The PDF or a picture; null for any other path.</summary>
     internal HttpResponseMessage? File(string path, string query) => SampleAnswers.File(path, query, id => Guid.TryParse(id, out var wanted) ? _documents.GetValueOrDefault(wanted)?.Document : null);
 
@@ -131,6 +143,8 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
             case ("POST", ["from"]):
                 var wanted = body!.Deserialize(DocumentJson.Default.SuccessorInput)!;
                 return Successor(type, wanted.Sources[0], wanted.Lines, wanted.Id);
+            case ("POST", ["line"]) when type == DocumentKinds.PurchaseOrder:
+                return LineOf(body!.Deserialize(DocumentJson.Default.LineRequest)!);
         }
 
         if (!Guid.TryParse(parts[0], out var id) || !_documents.TryGetValue(id, out var known) || known.Document.TypeId != type)
@@ -160,6 +174,7 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
         ["sales", "orders", ..] => DocumentKinds.Order,
         ["invoicing", "invoices", ..] => DocumentKinds.Invoice,
         ["invoicing", "credit-notes", ..] => DocumentKinds.CreditNote,
+        ["purchasing", "orders", ..] => DocumentKinds.PurchaseOrder,
         _ => null,
     };
 
@@ -169,13 +184,13 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
     private DocumentDto Make(string type, Guid id, DocumentInput input, string state, DocumentDto? before, DocumentKind? kind = null, Guid? counterOf = null)
     {
         var number = before?.Number ?? (type is DocumentKinds.Quote or DocumentKinds.Order || SampleCompany.PhaseOf(type, state) != DocumentPhase.Draft
-            ? string.Create(CultureInfo.InvariantCulture, $"{type switch { DocumentKinds.Quote => "AN", DocumentKinds.Order => "AU", DocumentKinds.Invoice => "RE", _ => "GS" }}-2026-{_numbers[type]++:0000}")
+            ? string.Create(CultureInfo.InvariantCulture, $"{type switch { DocumentKinds.Quote => "AN", DocumentKinds.Order => "AU", DocumentKinds.Invoice => "RE", DocumentKinds.PurchaseOrder => "B", _ => "GS" }}-2026-{_numbers[type]++:0000}")
             : null);
         var known = string.IsNullOrWhiteSpace(input.BuyerReference) ? input with { BuyerReference = input.Contact?.BuyerReference } : input;
         return SampleCompany.DocumentOf(type, id, known, number, state, (before?.Revision ?? 0) + 1, before?.LastSentDate, before, kind ?? before?.Kind, counterOf);
     }
 
-    internal static string RightOf(string type, string what) => $"{type switch { DocumentKinds.Quote => "sales.quotes", DocumentKinds.Order => "sales.orders", _ => "invoicing" }}.{what}";
+    internal static string RightOf(string type, string what) => $"{type switch { DocumentKinds.Quote => "sales.quotes", DocumentKinds.Order => "sales.orders", DocumentKinds.Delivery => "sales.deliveries", DocumentKinds.PurchaseOrder => "purchasing", _ => "invoicing" }}.{(type == DocumentKinds.PurchaseOrder && what == "issue" ? "write" : what)}";
 
     /// <summary>What fixes a document or takes one back needs the right to issue, any other step the one to write.</summary>
     private static string RightFor(string type, DocumentActionDto action) => RightOf(type, action.Effect is DocumentEffect.Issue or DocumentEffect.Counter ? "issue" : "write");
@@ -264,9 +279,26 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
         return Ok(its with
         {
             Currency = null, BuyerReference = null, ValidUntil = empty.ValidUntil, IntroText = empty.IntroText, ShippingAddress = its.ShippingAddress == its.BillingAddress ? null : its.ShippingAddress,
-            TaxCase = its.TaxCase ?? TaxEngine.Suggest(TaxProfiles.Find("DE")!, new TaxSituation(TaxDirection.Output, false, "DE123456788", false, customer.Country ?? "DE", customer.IsBusiness, customer.VatId, SupplyKind.Goods)),
+            TaxCase = type == DocumentKinds.PurchaseOrder ? TaxCaseKeys.Input : its.TaxCase ?? TaxEngine.Suggest(TaxProfiles.Find("DE")!, new TaxSituation(TaxDirection.Output, false, "DE123456788", false, customer.Country ?? "DE", customer.IsBusiness, customer.VatId, SupplyKind.Goods)),
             EInvoiceFormat = type == DocumentKinds.Invoice ? FormatFor(its.Contact, null) : null,
         }, DocumentJson.Default.DocumentInput);
+    }
+
+    /// <summary>A line of an order to a supplier: the price is the one its terms name, never the one of a sale.</summary>
+    private FakeAnswer LineOf(LineRequest wanted)
+    {
+        if (modules.Items.FirstOrDefault(known => known.Id == wanted.ItemId) is not { } item)
+        {
+            return new FakeAnswer(HttpStatusCode.NotFound, null, ApiCodes.NotFound, "ItemId");
+        }
+
+        var condition = modules.Stock.Data.Conditions.Find(known => known.ItemId == item.Id && known.SupplierId == wanted.Input.ContactId);
+        return Ok(new DocumentLineInput
+        {
+            Name = item.Name, Description = item.ShortDescription, ItemId = item.Id, ItemNumber = item.Number, Unit = item.UnitLabel, Quantity = wanted.Quantity, RateClass = item.RateClass,
+            UnitPrice = wanted.UnitPrice ?? condition?.Price ?? item.PurchasePrice ?? 0,
+            Fields = condition?.SupplierSku is { } number ? new Dictionary<string, JsonElement> { [Contracts.Purchasing.PurchasingDocuments.SupplierSku] = JsonSerializer.SerializeToElement(number) } : null,
+        }, DocumentJson.Default.DocumentLineInput);
     }
 
     /// <summary>An authority has a buyer reference and wants an XRechnung, a company gets ZUGFeRD, anybody else none.</summary>
@@ -416,6 +448,7 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
 
         var state = action switch
         {
+            Contracts.Purchasing.PurchaseOrderActions.Place => Contracts.Purchasing.PurchaseOrderStates.Ordered,
             QuoteActions.Send => QuoteStates.Sent,
             QuoteActions.Accept => QuoteStates.Accepted,
             QuoteActions.Reject => QuoteStates.Rejected,

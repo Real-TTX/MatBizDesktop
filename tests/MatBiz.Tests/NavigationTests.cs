@@ -15,7 +15,7 @@ public sealed class NavigationTests : IDisposable
     /// <summary>The groups as the package asks for them.</summary>
     private static readonly string[] Groups =
     [
-        "Verkauf: Kunden, Angebote, Aufträge, Rechnungen",
+        "Verkauf: Kunden, Angebote, Aufträge, Lieferscheine, Rechnungen",
         "Ware: Artikel, Lager, Einkauf, Vertriebskanäle",
         "Finanzen: Zahlungen, Steuer, Auswertungen",
     ];
@@ -32,6 +32,7 @@ public sealed class NavigationTests : IDisposable
               {"key":"contacts.Menu.Customers","title":"Kunden","href":"/contacts?role=customer","icon":"users","moduleId":"contacts","badge":null,"children":[],"also":["/contacts"]},
               {"key":"sales.Menu.Quotes","title":"Angebote","href":"/sales/Quotes","icon":"file-text","moduleId":"sales","badge":{"text":"7","tone":"Accent","label":"7 offen"},"children":[],"also":[]},
               {"key":"sales.Menu.Orders","title":"Aufträge","href":"/sales/Orders","icon":"clipboard","moduleId":"sales","badge":null,"children":[],"also":[]},
+              {"key":"sales.Menu.Deliveries","title":"Lieferscheine","href":"/sales/Deliveries","icon":"route","moduleId":"sales","badge":null,"children":[],"also":[]},
               {"key":"invoicing.Menu.Invoices","title":"Rechnungen","href":"/invoicing/Invoices","icon":"currency","moduleId":"invoicing","badge":{"text":"3","tone":"Error","label":"3 überfällig"},"children":[],"also":[]}]},
             {"area":"Goods","title":"Ware","items":[
               {"key":"items.Menu.Items","title":"Artikel","href":"/items","icon":"tag","moduleId":"items","badge":null,"children":[],"also":[]},

@@ -149,13 +149,17 @@ internal sealed class ItemForm : RecordForm<ItemDto>
     private readonly TabItem _generalTab = new() { Header = T("Allgemein", "General") };
     private readonly TabItem _priceTab = new() { Header = T("Preise", "Prices") };
     private readonly TabItem _fieldTab = new() { Header = T("Eigene Felder", "Custom fields") };
+    private readonly TabItem _stockTab = new() { Header = T("Bestand", "Stock") };
+    private readonly TabItem _supplierTab = new() { Header = T("Einkauf", "Purchasing") };
+    private readonly ItemStock _stock;
     private readonly CustomFieldsPanel _customFields;
     private Guid? _shownPicture;
 
     /// <param name="id">The item; null: a new one.</param>
     /// <param name="kind">What a new one starts as.</param>
     /// <param name="category">The category a new one starts in.</param>
-    public ItemForm(Guid? id, ItemKind kind = ItemKind.Goods, Guid? category = null)
+    /// <param name="isStock">It opens at the stock.</param>
+    public ItemForm(Guid? id, ItemKind kind = ItemKind.Goods, Guid? category = null, bool isStock = false)
         : base(ItemService.WriteRight, ItemService.DeleteRight)
     {
         (_firstKind, _firstCategory) = (kind, category);
@@ -228,15 +232,41 @@ internal sealed class ItemForm : RecordForm<ItemDto>
             choice.SelectionChanged += (_, _) => Calculate();
         }
 
-        Tabs = new TabControl { Items = { _generalTab, _priceTab, _fieldTab } };
+        _stock = new ItemStock(ask => AtHome(ask)(default));
+        _stockTab.Content = Rows(_stock);
+        Conditions = ItemStock.ConditionTable();
+        ConditionLink.Click += (_, _) =>
+        {
+            if (ItemStock.ConditionUrl is { } address)
+            {
+                Ui.OpenExternal(address);
+            }
+        };
+        _supplierTab.Content = Rows(Conditions, new MatActionBar { Margin = new Avalonia.Thickness(0, MatTokens.Size.Space3, 0, 0), Children = { ConditionLink } });
+        Tabs = new TabControl { Items = { _generalTab, _priceTab, _stockTab, _supplierTab, _fieldTab } };
         Load(id, Tabs);
+        if (isStock && _stockTab.IsVisible)
+        {
+            Tabs.SelectedItem = _stockTab;
+        }
     }
 
-    internal override bool IsLoading => base.IsLoading || Prices.IsLoading;
+    internal override bool IsLoading => base.IsLoading || Prices.IsLoading || _stock.IsLoading;
 
     internal TabControl Tabs { get; }
 
     internal PartList<ItemPriceDto> Prices { get; }
+
+    /// <summary>What the suppliers take for it, to read.</summary>
+    internal MatTable<Contracts.Purchasing.SupplierConditionDto> Conditions { get; }
+
+    internal Button ConditionLink { get; } = Ui.Button("external", T("Konditionen im Browser pflegen", "Maintain the terms in the browser"));
+
+    internal ItemStock Stock => _stock;
+
+    internal bool HasStockTab => _stockTab.IsVisible;
+
+    internal bool HasSupplierTab => _supplierTab.IsVisible;
 
     internal CustomFieldsPanel CustomFields => _customFields;
 
@@ -341,10 +371,32 @@ internal sealed class ItemForm : RecordForm<ItemDto>
     {
         base.Refresh();
         Prices?.Refresh(); // the frame asks once before the list is made
+        ShowStock();
         if (_purchase is not null)
         {
             _purchase.IsVisible = ItemService.SeesPurchasePrices;
         }
+    }
+
+    /// <summary>The stock and the suppliers of goods, for whoever has the modules and may see them; a service has neither.</summary>
+    private void ShowStock()
+    {
+        if (Tabs is null)
+        {
+            return;
+        }
+
+        var goods = Record is { Kind: ItemKind.Goods } item ? item : null;
+        _stockTab.IsVisible = goods is not null && StockService.IsReadable && StockService.IsTracked(goods);
+        _supplierTab.IsVisible = goods is not null && PurchasingService.IsReadable;
+        if (Tabs.SelectedItem is TabItem { IsVisible: false })
+        {
+            Tabs.SelectedItem = _generalTab;
+        }
+
+        _stock.Show(_stockTab.IsVisible ? goods!.Id : null);
+        Conditions.SetItems(goods is null ? [] : PurchasingService.ConditionsOf(goods.Id), condition => condition.Id, selectFirst: false);
+        ConditionLink.IsVisible = ItemStock.ConditionUrl is not null;
     }
 
     private static string PeriodOf(ItemPriceDto price) => (price.ValidFrom, price.ValidTo) switch

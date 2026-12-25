@@ -108,7 +108,7 @@ public static class StockService
     public static IReadOnlyList<StockRow> Levels(StockFilter? filter = null)
     {
         var wanted = filter ?? new StockFilter();
-        return [.. Arrange(Rows().Where(row => Matches(row, wanted.Search)), wanted)];
+        return IsReadable ? [.. Arrange(Rows().Where(row => Matches(row, wanted.Search)), wanted)] : [];
     }
 
     /// <summary>The choices and the order of a list, without its search.</summary>
