@@ -48,6 +48,21 @@ public sealed class DocumentAnswerTests : SyncWorld
     }
 
     [Fact]
+    public void A_buyer_reference_typed_before_the_first_customer_makes_an_XRechnung()
+    {
+        var its = Its("Hafen") with { Contact = new DocumentPartyDto { Name = "Hafen" }, EInvoiceFormat = EInvoiceFormat.Zugferd };
+        var typed = Empty with { BuyerReference = "04011000-12345-35", EInvoiceFormat = EInvoiceFormat.XRechnung };
+        Assert.Equal((EInvoiceFormat.XRechnung, "04011000-12345-35"), Of(typed, typed, its));
+        Assert.Equal((EInvoiceFormat.Zugferd, null), Of(typed with { BuyerReference = null }, typed with { BuyerReference = null }, its));
+        Assert.Equal((EInvoiceFormat.None, "04011000-12345-35"), Of(typed, typed with { EInvoiceFormat = EInvoiceFormat.None }, its)); // changed since the question
+        Assert.Equal(EInvoiceFormat.Zugferd, Of(typed with { ContactId = Guid.NewGuid() }, typed with { ContactId = Guid.NewGuid() }, its).Format); // the next customer brings its own
+        Assert.Null(Of(typed with { EInvoiceFormat = null }, typed with { EInvoiceFormat = null }, its with { EInvoiceFormat = null }).Format); // a type without an e-invoice
+
+        static (EInvoiceFormat? Format, string? Reference) Of(DocumentInput asked, DocumentInput now, DocumentInput its) =>
+            DocumentAnswers.WithContact(asked, now, its, Usual) is var taken ? (taken.EInvoiceFormat, taken.BuyerReference) : default;
+    }
+
+    [Fact]
     public void The_next_customer_brings_its_own_terms_and_reference()
     {
         var before = Its("Hafen") with { BuyerReference = "04011000-Hafen", DueDate = new DateOnly(2026, 12, 20), PaymentTermDays = 7, Subject = "Kabel", TaxCase = TaxCaseKeys.ReverseCharge };
@@ -110,6 +125,8 @@ public sealed class DocumentAnswerTests : SyncWorld
         Assert.False(DocumentAnswers.IsAgreed(agreed, other)); // another item has a price of its own
         Assert.False(DocumentAnswers.IsAgreed(agreed with { SourceLineId = null }, item));
         Assert.False(DocumentAnswers.IsAgreed(agreed with { ItemId = null }, null));
+        Assert.True(DocumentAnswers.IsAgreed(agreed, item, new DocumentLineDto { Id = agreed.SourceLineId!.Value, Name = "Kabel", ItemId = item }));
+        Assert.False(DocumentAnswers.IsAgreed(agreed, item, new DocumentLineDto { Id = agreed.SourceLineId!.Value, Name = "Kabel", ItemId = other })); // the order was about another item
 
         Assert.True(DocumentAnswers.FollowsList(isEmpty: false, 749, 749));
         Assert.False(DocumentAnswers.FollowsList(isEmpty: false, 700, 749));

@@ -367,12 +367,8 @@ internal sealed partial class SyncRun
             {
                 _givenUp.Clear();
                 _listsFailedAt = null;
-            }
-
-            if (isFull && cursor is not null)
-            {
-                _isMeWanted = true; // rights or modules changed
-                if (++beginnings > 2)
+                _isMeWanted = true; // rights or modules may be others; nobody says it again, also not after a rebuild
+                if (cursor is not null && ++beginnings > 2)
                 {
                     throw new JsonException("The server starts again and again.");
                 }

@@ -257,6 +257,119 @@ public sealed class DocumentAnswerPageTests : RecordWorld
         WindowTests.Close(window);
     }
 
+    [AvaloniaTheory]
+    [InlineData(1, 749, 5, 719)]
+    [InlineData(5, 719, 1, 749)]
+    [InlineData(1, 700, 5, 700)] // a price of one's own
+    public async Task A_quantity_typed_before_the_prices_of_a_stored_line_are_here_gets_its_price(int before, int stored, int quantity, int expected)
+    {
+        var window = await OpenAsync();
+        var draft = Draft(new DocumentLineInput { ItemId = Turntable, Name = "Plattenspieler PS-200", Quantity = before, UnitPrice = stored });
+        var answer = Biz.HoldCall($"GET items/{Turntable:D}/prices");
+        var line = new DocumentLineForm(draft, draft.Lines[0].Id, DocumentLineKind.Item);
+        window.Show(DocumentKinds.QuotesKey, line);
+        await TestData.SettleAsync(4);
+        line.QuantityBox.Text = $"{quantity}";
+        await TestData.SettleAsync(4);
+        WindowTests.Click(line.SaveButton);
+        await TestData.SettleAsync(4);
+        Assert.Equal(before, Documents.Find(draft.Id).Lines[0].Quantity);
+        answer.SetResult();
+        await SettledAsync(window);
+        await TestData.UntilAsync(() => Documents.Find(draft.Id).Lines[0].Quantity == quantity);
+        Assert.Equal(expected, Documents.Find(draft.Id).Lines[0].UnitPrice);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Prices_the_server_did_not_say_are_asked_for_again_when_saving()
+    {
+        var window = await OpenAsync();
+        var draft = Draft(new DocumentLineInput { ItemId = Turntable, Name = "Plattenspieler PS-200", Quantity = 1, UnitPrice = 749 });
+        (Biz.Trouble, Biz.TroubleOnly) = (HttpStatusCode.ServiceUnavailable, $"GET items/{Turntable:D}/prices");
+        var line = await LineAsync(window, draft, null);
+        line.QuantityBox.Text = "5";
+        line.ItemPicker!.Pick(new PickEntry(Turntable, "Plattenspieler PS-200", ""));
+        await SettledAsync(window);
+        Assert.Equal("749,00", line.PriceBox.Text);
+        WindowTests.Click(line.SaveButton); // still no answer: nothing is saved, and the field says why
+        await SettledAsync(window);
+        Assert.Equal("Der Server hat den Preis nicht genannt. Gib ihn ein oder speichere noch einmal.", line.Fields.Find("unitPrice")!.Error);
+        Assert.Single(Documents.Find(draft.Id).Lines);
+        Biz.Trouble = null;
+        WindowTests.Click(line.SaveButton);
+        await TestData.UntilAsync(() => Documents.Find(draft.Id).Lines.Count == 2);
+        Assert.Equal(719, Documents.Find(draft.Id).Lines[1].UnitPrice);
+        await SettledAsync(window);
+
+        // a price somebody typed needs no answer, also when it is the same number
+        Biz.Trouble = HttpStatusCode.ServiceUnavailable;
+        line = await LineAsync(window, Documents.Find(draft.Id), null);
+        line.ItemPicker!.Pick(new PickEntry(Turntable, "Plattenspieler PS-200", ""));
+        await SettledAsync(window);
+        line.PriceBox.Text = "749";
+        await TestData.SettleAsync(4);
+        WindowTests.Click(line.SaveButton);
+        await TestData.UntilAsync(() => Documents.Find(draft.Id).Lines.Count == 3);
+        Assert.Equal(749, Documents.Find(draft.Id).Lines[2].UnitPrice);
+        await SettledAsync(window);
+
+        // a stored line keeps its price as long as its quantity is the same
+        line = await LineAsync(window, Documents.Find(draft.Id), draft.Lines[0].Id);
+        line.DescriptionBox.Text = "mit Haube";
+        WindowTests.Click(line.SaveButton);
+        await TestData.UntilAsync(() => Documents.Find(draft.Id).Lines[0].Description == "mit Haube");
+        await SettledAsync(window);
+        line = await LineAsync(window, Documents.Find(draft.Id), draft.Lines[0].Id);
+        line.QuantityBox.Text = "5";
+        await TestData.SettleAsync(4);
+        WindowTests.Click(line.SaveButton);
+        await SettledAsync(window);
+        Assert.NotNull(line.Fields.Find("unitPrice")!.Error);
+        Biz.Trouble = null;
+        WindowTests.Click(line.SaveButton);
+        await TestData.UntilAsync(() => Documents.Find(draft.Id).Lines[0].Quantity == 5);
+        Assert.Equal(719, Documents.Find(draft.Id).Lines[0].UnitPrice);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_entry_of_the_list_that_is_clicked_wins_over_the_words_in_the_field(bool isNew)
+    {
+        var window = await OpenAsync();
+        var draft = Draft(new DocumentLineInput { ItemId = SampleCompany.IdOf(214), Name = "Lautsprecherkabel", Quantity = 1, UnitPrice = 3 });
+        var line = await LineAsync(window, draft, isNew ? null : draft.Lines[0].Id);
+        var picker = line.ItemPicker!;
+        await TypeOverAsync(window, picker, "Plattenspieler");
+        Assert.True(picker.IsDropDownOpen);
+        var entry = picker.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.Popup>().Single().Child!.GetVisualDescendants().OfType<ListBoxItem>()
+            .Single(item => item.DataContext is PickEntry { Id: var id } && id == Turntable);
+        var top = TopLevel.GetTopLevel(entry)!;
+        var place = Avalonia.VisualExtensions.TranslatePoint(entry, new Avalonia.Point(20, entry.Bounds.Height / 2), top)!.Value;
+        top.MouseMove(place);
+        top.MouseDown(place, Avalonia.Input.MouseButton.Left);
+        await TestData.SettleAsync(4); // a finger is slower than the program
+        top.MouseUp(place, Avalonia.Input.MouseButton.Left);
+        await SettledAsync(window);
+        Assert.Equal((Turntable, "Plattenspieler PS-200", "749,00", false), (picker.ChosenId, line.NameBox.Text, line.PriceBox.Text, picker.IsDropDownOpen));
+
+        // and words that are left standing are still the name, with the list open or not
+        foreach (var words in new[] { "Riemen", "Aufbau vor Ort" })
+        {
+            line.QuantityBox.Focus();
+            await TypeOverAsync(window, picker, words);
+            Assert.Equal(words == "Riemen", picker.IsDropDownOpen);
+            line.QuantityBox.Focus();
+            await SettledAsync(window);
+            Assert.Equal((null, words), (picker.ChosenId, line.NameBox.Text));
+            line.NameBox.Text = "";
+        }
+
+        WindowTests.Close(window);
+    }
+
     [AvaloniaFact]
     public async Task Words_in_place_of_an_item_become_the_name_or_are_refused_but_never_lost()
     {
@@ -328,6 +441,41 @@ public sealed class DocumentAnswerPageTests : RecordWorld
         line.ItemPicker.Pick(new PickEntry(Turntable, "Plattenspieler PS-200", ""));
         await SettledAsync(window);
         Assert.Equal("749,00", line.PriceBox.Text);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_price_of_an_item_that_took_the_place_of_the_ordered_one_was_never_agreed(bool isOrderHere)
+    {
+        var window = await OpenAsync();
+        var order = Documents.Add(DocumentKinds.Order, new DocumentInput
+        {
+            PriceMode = Documents.Find(SampleCompany.IdOf(193)).PriceMode, Contact = new DocumentPartyDto { Name = "Studio Nordlicht" },
+            Lines = [new DocumentLineInput { ItemId = SampleCompany.IdOf(214), Name = "Lautsprecherkabel", Quantity = 1, UnitPrice = 3 }],
+        }, OrderStates.Confirmed);
+        if (isOrderHere)
+        {
+            Assert.NotNull((await DocumentService.FreshAsync(order.Id, DocumentKinds.Order)).Value);
+        }
+
+        var bill = await DocumentService.ConvertAsync(DocumentKinds.Order, order.Id, DocumentKinds.Invoice, null, new WriteAttempt());
+        var line = await LineAsync(window, bill, bill.Lines[0].Id);
+        line.ItemPicker!.Pick(new PickEntry(Turntable, "Plattenspieler PS-200", ""));
+        await SettledAsync(window);
+        WindowTests.Click(line.SaveButton);
+        await TestData.UntilAsync(() => Documents.Find(bill.Id).Lines[0].ItemId == Turntable);
+        await SettledAsync(window);
+
+        var calls = Biz.Calls.Count;
+        line = await LineAsync(window, Documents.Find(bill.Id), bill.Lines[0].Id);
+        Assert.Equal(("749,00", ""), (line.PriceBox.Text, line.PriceNote));
+        line.QuantityBox.Text = "5";
+        await TestData.SettleAsync(4);
+        Assert.Equal(isOrderHere ? "719,00" : "749,00", line.PriceBox.Text); // not here: nobody can say it, so the price stays and the note has the one of the list
+        Assert.Equal(isOrderHere ? "" : $"eigener Preis, laut Liste {Formats.Money(719, bill.Currency)}", line.PriceNote);
+        Assert.DoesNotContain(Biz.Calls.Skip(calls), call => call.Name.StartsWith("GET sales", StringComparison.Ordinal));
         WindowTests.Close(window);
     }
 
@@ -641,6 +789,10 @@ public sealed class DocumentAnswerPageTests : RecordWorld
         await SettledAsync(window);
         return Assert.IsType<DocumentLineForm>(window.CurrentPage);
     }
+
+    /// <summary>A quote that is still a draft, with these lines.</summary>
+    private DocumentDto Draft(params DocumentLineInput[] lines) =>
+        Documents.Add(DocumentKinds.Quote, DocumentService.InputOf(Documents.Find(SampleCompany.IdOf(193))) with { Id = null, Lines = lines });
 
     /// <summary>What a person does: into the field, all of it marked, and typed over.</summary>
     private static async Task TypeOverAsync(MainWindow window, RecordPicker picker, string text)

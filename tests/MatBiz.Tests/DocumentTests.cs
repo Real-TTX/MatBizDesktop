@@ -68,6 +68,40 @@ public sealed class DocumentTests : SyncWorld
         Assert.Equal(["GET changes"], Biz.Calls.Skip(before).Select(call => call.Name).Where(name => name != "GET me")); // nobody asks for it again
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(25)] // more than the sync asks for one by one
+    public async Task Documents_of_a_new_right_wait_until_the_server_says_who_is_signed_in(int invoices)
+    {
+        for (var at = 0; at < invoices; at++)
+        {
+            Documents.Add(DocumentKinds.Invoice, Input(Line("Kabel", 1, 10)));
+        }
+
+        var orders = Enumerable.Range(0, 3).Select(_ => Documents.Add(DocumentKinds.Order, Input(Line("Boxen", 1, 100))).Id).ToList();
+        var rights = SampleCompany.Me().Rights.ToList();
+        Biz.Rights = [.. rights.Where(right => right != "sales.orders.read")];
+        await Open();
+        Assert.Equal((invoices, 0), Here());
+
+        (Biz.Rights, Biz.Trouble, Biz.TroubleOnly) = (rights, System.Net.HttpStatusCode.ServiceUnavailable, "GET me");
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal((invoices, 0), Here());
+        Biz.Trouble = null;
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal((invoices, 3), Here());
+
+        // filled from the beginning before the next sync could notice the new right
+        Biz.Rights = [.. rights.Where(right => right != "sales.orders.read")];
+        Assert.True(await SyncService.SyncNowAsync());
+        Assert.Equal((invoices, 0), Here());
+        Biz.Rights = rights;
+        Assert.True(await SyncService.RebuildAsync());
+        Assert.Equal((invoices, 3), Here());
+
+        (int Invoices, int Orders) Here() => (Cache.Count<InvoiceListItem>(DocumentKinds.Invoice), orders.Count(id => DocumentService.RowOf(id) is not null));
+    }
+
     [Fact]
     public async Task A_payment_shows_in_the_row_although_the_document_does_not_hold_it()
     {
@@ -240,6 +274,24 @@ public sealed class DocumentTests : SyncWorld
         var open = (await DocumentService.OpenQuantitiesAsync(order, DocumentKinds.Order, DocumentKinds.Invoice)).Value!;
         Assert.Equal([(4m, 6m), (0m, 6m)], open.Select(line => (line.Drafted, line.Open)));
         Assert.Equal("RE", (await DocumentService.ChainAsync(order, DocumentKinds.Order)).Value!.Successors.Select(_ => "RE").Single());
+    }
+
+    [Fact]
+    public async Task An_order_can_be_cancelled_until_something_made_from_it_is_issued()
+    {
+        await Open();
+        var (first, second) = (Order(), Order());
+        var draft = await BillAsync(first);
+        var issued = await BillAsync(second);
+        await DocumentService.IssueAsync(DocumentKinds.Invoice, issued.Id, issued.Revision, new WriteAttempt());
+        var cancelled = await DocumentService.RunAsync(DocumentKinds.Order, first.Id, OrderActions.Cancel, first.Revision, "Doppelt", new WriteAttempt());
+        Assert.Equal(OrderStates.Cancelled, cancelled.State);
+        await Assert.ThrowsAsync<BusinessException>(() => DocumentService.IssueAsync(DocumentKinds.Invoice, draft.Id, draft.Revision, new WriteAttempt()));
+        await Assert.ThrowsAsync<BusinessException>(() => DocumentService.RunAsync(DocumentKinds.Order, second.Id, OrderActions.Cancel, second.Revision, "Doppelt", new WriteAttempt()));
+        Assert.Equal((OrderStates.Confirmed, DocumentPhase.Draft), (Documents.Find(second.Id).State, Documents.Find(draft.Id).Phase));
+
+        DocumentDto Order() => Documents.Add(DocumentKinds.Order, Input(Line("Boxen", 1, 100)), OrderStates.Confirmed);
+        static Task<DocumentDto> BillAsync(DocumentDto order) => DocumentService.ConvertAsync(DocumentKinds.Order, order.Id, DocumentKinds.Invoice, null, new WriteAttempt());
     }
 
     [Fact]

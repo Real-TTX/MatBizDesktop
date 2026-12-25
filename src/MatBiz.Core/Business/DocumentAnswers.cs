@@ -29,7 +29,7 @@ public static class DocumentAnswers
 {
     /// <summary>
     /// The document with a customer, by the rule of the server: its names and addresses, its tax case, its language and its e-invoice. The first customer only fills what nobody touched: terms that
-    /// are not the <paramref name="usual"/> ones, a due date and a buyer reference stay. The next one brings its own.
+    /// are not the <paramref name="usual"/> ones, a due date and a buyer reference stay, and with that reference the document is an XRechnung. The next one brings its own.
     /// </summary>
     /// <param name="asked">The document when the server was asked.</param>
     /// <param name="now">The document now.</param>
@@ -45,6 +45,7 @@ public static class DocumentAnswers
         var areTermsKept = terms != DocumentTerms.Of(asked) || (isFirst && usual is not null && terms != usual);
         var taxCase = now.TaxCase == asked.TaxCase ? its.TaxCase : now.TaxCase;
         var reference = its.BuyerReference ?? its.Contact?.BuyerReference;
+        var format = isFirst && its.EInvoiceFormat is not null && !string.IsNullOrWhiteSpace(now.BuyerReference) ? EInvoiceFormat.XRechnung : its.EInvoiceFormat;
         return (areTermsKept ? terms : DocumentTerms.Of(its)).On(now) with
         {
             ContactId = its.ContactId, Contact = its.Contact, Language = its.Language,
@@ -52,7 +53,7 @@ public static class DocumentAnswers
             TaxCase = taxCase, ExemptionReason = DocumentService.NeedsReason(taxCase) || now.ExemptionReason != asked.ExemptionReason ? now.ExemptionReason : null,
             DueDate = isFirst || now.DueDate != asked.DueDate ? now.DueDate : null,
             BuyerReference = now.BuyerReference != asked.BuyerReference ? now.BuyerReference : isFirst ? now.BuyerReference ?? reference : reference,
-            EInvoiceFormat = now.EInvoiceFormat == asked.EInvoiceFormat ? its.EInvoiceFormat : now.EInvoiceFormat,
+            EInvoiceFormat = now.EInvoiceFormat == asked.EInvoiceFormat ? format : now.EInvoiceFormat,
         };
     }
 
@@ -82,12 +83,13 @@ public static class DocumentAnswers
 
     /// <summary>
     /// The price of the line was agreed in the document before it (an order, a quote): it stays whatever the quantity, the day or the customer, as long as the line has the item it was agreed for.
-    /// The server keeps to the same rule.
+    /// The server keeps to the same rule: it always knows the line before, this computer only when somebody opened that document here.
     /// </summary>
-    public static bool IsAgreed(DocumentLineInput line, Guid? item)
+    /// <param name="source">The line of the document before; null: not known here, then the price counts as agreed.</param>
+    public static bool IsAgreed(DocumentLineInput line, Guid? item, DocumentLineDto? source = null)
     {
         ArgumentNullException.ThrowIfNull(line);
-        return line is { Kind: DocumentLineKind.Item, SourceLineId: not null, ItemId: not null } && line.ItemId == item;
+        return line is { Kind: DocumentLineKind.Item, SourceLineId: not null, ItemId: not null } && line.ItemId == item && (source is null || source.ItemId == item);
     }
 
     /// <summary>The price in the field is the one the list had until now, so another one of the list takes its place. Everything else somebody typed.</summary>

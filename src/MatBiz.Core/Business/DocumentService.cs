@@ -183,6 +183,10 @@ public static class DocumentService
     /// <summary>The whole document, as it was when somebody opened it here last; null: nobody did (<see cref="FreshAsync"/>).</summary>
     public static DocumentDto? Find(Guid id, string type) => Cache.Find<DocumentDto>(id, DocumentKinds.Of(type).FullType);
 
+    /// <summary>A line of a document somebody opened here; null: this computer does not know it.</summary>
+    public static DocumentLineDto? LineOf(Guid line) =>
+        DocumentKinds.All.SelectMany(type => Cache.All<DocumentDto>(type.FullType)).SelectMany(document => document.Lines).FirstOrDefault(known => known.Id == line);
+
     /// <summary>The document as the server has it now. It is a question, not a change: the state says when there is no answer.</summary>
     public static async Task<ServerAnswer<DocumentDto>> FreshAsync(Guid id, string type, CancellationToken ct = default)
     {

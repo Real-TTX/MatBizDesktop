@@ -122,7 +122,9 @@ internal sealed partial class SyncRun
             foreign.ForEach(document => open.Remove(document.Id));
         }
 
-        foreach (var document in open.Values.Where(document => !IsGivenUp(new MissingRecord("kernel", AnyDocument, document.Id, document.Revision))).Take(MostSingles).ToList())
+        // while the rights are the ones from before, one of an unknown type stays open: it may be of a type the person can only read now
+        var singles = open.Values.Where(document => (!_isMeWanted || TypeIn(document.Note) is not null) && !IsGivenUp(new MissingRecord("kernel", AnyDocument, document.Id, document.Revision)));
+        foreach (var document in singles.Take(MostSingles).ToList())
         {
             if (await FetchDocumentAsync(store, document, TypeIn(document.Note) is { } type ? [.. types.Where(known => known.Type == type)] : types, ct).ConfigureAwait(false) == Outcome.Later)
             {
