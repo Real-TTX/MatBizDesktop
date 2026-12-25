@@ -72,7 +72,7 @@ public sealed class ShellTests : IDisposable
         // the other company has no stock
         await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
         await TestData.UntilAsync(() => window.CurrentPage is TodayPage && !window.IsLoading);
-        Assert.Equal(["Heute", "Aufgaben", "Suche", "Kunden", "Angebote", "Aufträge", "Artikel", "Verbindungen", "Einstellungen"], Labels(window));
+        Assert.Equal(["Heute", "Aufgaben", "Suche", "Kunden", "Angebote", "Aufträge", "Lieferscheine", "Artikel", "Verbindungen", "Einstellungen"], Labels(window));
         Assert.Equal("Heute", window.Menu.Current?.Label);
         Assert.Equal("„Lager“ steht dir in Alpenklang Handels GmbH nicht zur Verfügung.", Today(window).Message.Text);
         TestData.Keep(window, "shell-page-gone");
@@ -225,7 +225,7 @@ public sealed class ShellTests : IDisposable
         var labels = window.Menu.Entries.Select(item => item.Label).ToList();
 
         // a browser entry says so by a sign between the label and the count, and to a screen reader; the counts stand below each other
-        Assert.Equal(11, Signs(window).Count);
+        Assert.Equal(12, Signs(window).Count);
         Assert.Null(AutomationProperties.GetHelpText(window.Menu.Find(Customers)!));
         Assert.Equal("Öffnet sich im Browser", AutomationProperties.GetHelpText(window.Menu.Find(Stock)!));
         Assert.Equal("Öffnet sich im Browser", ToolTip.GetTip(window.Menu.Find(Stock)!));
@@ -416,7 +416,7 @@ public sealed class ShellTests : IDisposable
         Assert.Empty(page.GetVisualDescendants().OfType<MatStatTile>());
 
         // no page in this program yet: every way leads to the browser and says so; with a page only the own ones stand there
-        Assert.Equal(11, page.GetVisualDescendants().OfType<Button>().Count(button => button.Tag is string));
+        Assert.Equal(12, page.GetVisualDescendants().OfType<Button>().Count(button => button.Tag is string));
         WindowTests.Click(ButtonOf(page, "Rechnungen"));
         Assert.Equal([InBrowser("/invoicing/Invoices")], _data.Opened);
         WindowTests.Close(window);
@@ -763,7 +763,7 @@ public sealed class ShellTests : IDisposable
         await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
         home.SetResult();
         menu.SetResult();
-        await TestData.UntilAsync(() => !window.IsLoading && Labels(window).Count == 9);
+        await TestData.UntilAsync(() => !window.IsLoading && Labels(window).Count == 10);
         Assert.Equal(("Montag, 14. Dezember 2026 · Heute ist nichts fällig", 0), (page.Subtitle, page.Rows));
         Assert.DoesNotContain("41.109,24 €", TextsOf(page));
         WindowTests.Close(window);
