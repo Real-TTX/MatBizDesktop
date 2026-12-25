@@ -1,0 +1,223 @@
+using System.Reflection;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using MatBiz.Core.Business;
+using MatBiz.Core.Infrastructure;
+using MatBiz.Dialogs;
+using MatBiz.Pages;
+
+namespace MatBiz.UiTests;
+
+/// <summary>
+/// Whatever ends MatBiz (an update, "Beenden", the X, "Jetzt neu starten") asks one question first: is there input that nobody saved, on the open page or on one of those behind it? In the background
+/// it waits instead of asking. Nothing is really started or ended.
+/// </summary>
+public sealed class UnsavedInputTests : RecordWorld
+{
+    private readonly UpdateTests.Channel _channel = new();
+    private readonly List<string> _started = [];
+    private readonly IDisposable _http;
+    private readonly IDisposable _installer;
+    private int _exits;
+
+    public UnsavedInputTests()
+    {
+        AppInfo.Pin("0.1.5", "release", buildNumber: 5);
+        _http = UpdateService.UseHttpHandlerForTests(_channel);
+        _installer = UpdateService.UseInstallerForTests(_started.Add);
+        UpdateCoordinator.Exit = () => _exits++;
+    }
+
+    public override void Dispose()
+    {
+        UpdateCoordinator.Exit = UpdateCoordinator.EndProgram;
+        _installer.Dispose();
+        _http.Dispose();
+        base.Dispose();
+    }
+
+    [AvaloniaFact]
+    public async Task An_update_in_the_background_waits_until_the_input_is_saved()
+    {
+        var (window, contact, address) = await OpenTwoFormsAsync(typesBelow: false);
+        var said = new List<string?>();
+        void Listen(object? sender, UpdateCheckResult result) => said.Add(UpdateCoordinator.Announcement(result));
+        UpdateCoordinator.Checked += Listen;
+        try
+        {
+            await UpdateCoordinator.CheckInBackgroundAsync();
+            await TestData.SettleAsync();
+            Assert.Null(ConfirmDialog.Current); // nobody asked for it, so nobody is asked
+            Assert.Same(address, window.CurrentPage);
+            Assert.Equal((0, true), (_started.Count, UpdateCoordinator.IsWaitingForInput));
+            Assert.Equal(["MatBiz 0.1.7 wartet, bis deine Eingaben gespeichert sind."], said);
+            Assert.EndsWith(UpdateService.ManifestFileName, Assert.Single(_channel.Requests));
+            await UpdateCoordinator.GoOnAfterInputAsync();
+            Assert.Empty(_started);
+
+            window.GoBack();
+            await SettledAsync(window);
+            WindowTests.Click(contact.SaveButton);
+            await TestData.UntilAsync(() => !contact.HasUnsavedInput);
+            await UpdateCoordinator.GoOnAfterInputAsync();
+            Assert.Equal((1, 1, false), (_started.Count, _exits, UpdateCoordinator.IsWaitingForInput));
+        }
+        finally
+        {
+            UpdateCoordinator.Checked -= Listen;
+        }
+
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task What_is_typed_while_an_update_is_downloaded_holds_it_back()
+    {
+        var window = await OpenAsync();
+        window.OpenRecord(ContactService.Type, Hotel);
+        await SettledAsync(window);
+        var contact = Assert.IsType<ContactForm>(window.CurrentPage);
+        _channel.OnPackage = () =>
+        {
+            contact.CityBox.Text = "Laboe";
+            return Task.CompletedTask;
+        };
+        await UpdateCoordinator.CheckInBackgroundAsync();
+        Assert.Equal((0, 0, true), (_started.Count, _exits, UpdateCoordinator.IsWaitingForInput));
+        Assert.Equal(0, SettingsService.Get().AttemptedUpdateBuild); // it was not tried: the next time it goes by itself
+        Assert.Equal((contact, "Laboe"), (window.CurrentPage, contact.CityBox.Text));
+        WindowTests.Close(window);
+        Assert.False(UpdateCoordinator.IsWaitingForInput);
+    }
+
+    [AvaloniaFact]
+    public async Task Installing_an_update_asks_for_the_input_behind_the_settings()
+    {
+        var (window, contact, _) = await OpenTwoFormsAsync(typesBelow: false);
+        await UpdateCoordinator.CheckAsync();
+        window.ShowSettings(SettingsPage.UpdatesTab);
+        await TestData.SettleAsync();
+        WindowTests.Click(window.SettingsPage.InstallUpdateButton);
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        Assert.Same(contact, window.CurrentPage); // what the question is about
+        await AnswerAsync(false);
+        Assert.Equal((contact, "Laboe", 0), (window.CurrentPage, contact.CityBox.Text, _started.Count));
+        Assert.Single(_channel.Requests); // nothing was downloaded
+
+        contact.Tabs.SelectedIndex = 1;
+        await SettledAsync(window);
+        WindowTests.Click(contact.Addresses.NewButton!);
+        await TestData.SettleAsync();
+        window.ShowSettings(SettingsPage.UpdatesTab);
+        await TestData.SettleAsync();
+        WindowTests.Click(window.SettingsPage.InstallUpdateButton);
+        await AnswerAsync(true);
+        await TestData.UntilAsync(() => _exits == 1);
+        Assert.Single(_started);
+        Assert.IsType<SettingsPage>(window.CurrentPage); // where the person was
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Quitting_from_the_tray_shows_the_window_and_asks()
+    {
+        SettingsService.Update(settings => settings with { MinimizeToTray = true });
+        var (window, contact, address) = await OpenTwoFormsAsync(typesBelow: true);
+        var exits = 0;
+        window.ExitRequested += (_, _) => exits++;
+        window.CloseToTrayOrExit(); // hides it, nothing is lost by that
+        await TestData.SettleAsync();
+        Assert.False(window.IsVisible);
+
+        // the entry of the tray and of the menu of macOS go through App
+        var app = App.Instance;
+        using (new Field(app, "_mainWindow", window))
+        using (new Field(app, "_isExiting", false))
+        {
+            app.Quit();
+            await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        }
+
+        Assert.Equal((true, address), (window.IsVisible, window.CurrentPage));
+        await AnswerAsync(true);
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null); // the one behind it has input too
+        Assert.Equal((contact, 0), (window.CurrentPage, exits));
+        await AnswerAsync(false);
+        Assert.Equal((contact, "Laboe", 0), (window.CurrentPage, contact.CityBox.Text, exits));
+
+        window.Quit();
+        await AnswerAsync(true);
+        Assert.Equal(1, exits);
+        window.Hide();
+        window.Quit();
+        await TestData.SettleAsync();
+        Assert.Equal((2, false), (exits, window.IsVisible)); // nothing to ask: it ends at once
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Closing_the_window_asks_about_every_form_with_input()
+    {
+        var (window, contact, address) = await OpenTwoFormsAsync(typesBelow: true);
+        var exits = 0;
+        window.ExitRequested += (_, _) => exits++;
+        window.Close();
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        Assert.Same(address, window.CurrentPage);
+        await AnswerAsync(true);
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        Assert.Equal((contact, 0), (window.CurrentPage, exits));
+        await AnswerAsync(true);
+        Assert.Equal((1, false), (exits, window.HasUnsavedInput));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Starting_again_for_another_language_asks_too()
+    {
+        var (window, contact, _) = await OpenTwoFormsAsync(typesBelow: false);
+        var restarts = 0;
+        window.RestartRequested += (_, _) => restarts++;
+        window.Restart();
+        await AnswerAsync(false);
+        Assert.Equal((0, contact), (restarts, window.CurrentPage));
+        window.Restart();
+        await AnswerAsync(true);
+        Assert.Equal(1, restarts);
+        WindowTests.Close(window);
+    }
+
+    /// <summary>A contact with a city nobody saved, and a new address of it above that form, with a city too or without.</summary>
+    private async Task<(MainWindow Window, ContactForm Contact, AddressForm Address)> OpenTwoFormsAsync(bool typesBelow)
+    {
+        var window = await OpenAsync();
+        window.OpenRecord(ContactService.Type, Hotel);
+        await SettledAsync(window);
+        var contact = Assert.IsType<ContactForm>(window.CurrentPage);
+        contact.CityBox.Text = "Laboe";
+        contact.Tabs.SelectedIndex = 1;
+        await SettledAsync(window);
+        WindowTests.Click(contact.Addresses.NewButton!);
+        await TestData.SettleAsync();
+        var address = Assert.IsType<AddressForm>(window.CurrentPage);
+        address.CityBox.Text = typesBelow ? "Plön" : "";
+        return (window, contact, address);
+    }
+
+    /// <summary>A field of the running app is another one for a moment.</summary>
+    private sealed class Field : IDisposable
+    {
+        private readonly object _owner;
+        private readonly FieldInfo _field;
+        private readonly object? _before;
+
+        public Field(object owner, string name, object? value)
+        {
+            (_owner, _field) = (owner, owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!);
+            _before = _field.GetValue(owner);
+            _field.SetValue(owner, value);
+        }
+
+        public void Dispose() => _field.SetValue(_owner, _before);
+    }
+}

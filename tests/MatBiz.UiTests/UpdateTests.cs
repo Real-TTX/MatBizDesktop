@@ -137,7 +137,7 @@ public sealed class UpdateTests : IDisposable
     }
 
     /// <summary>The release of a channel with one build: its manifest and its package.</summary>
-    private sealed class Channel : HttpMessageHandler
+    internal sealed class Channel : HttpMessageHandler
     {
         private static readonly byte[] Package = "package"u8.ToArray();
 

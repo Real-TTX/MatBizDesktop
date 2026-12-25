@@ -248,7 +248,8 @@ internal static class Snapshot
         Shot("search-nothing");
         search.Field.Text = "";
 
-        // the pages of the modules
+        // the pages of the modules, as they look to somebody with a mouse: the keyboard was in the search
+        window.FocusManager?.ClearFocus();
         window.Show(ContactPages.Key);
         ((ContactsPage)window.CurrentPage!).List.Table.SelectedItem = ContactService.Find(SampleCompany.IdOf(SampleCompany.Hafenblick));
         Shot("contacts");

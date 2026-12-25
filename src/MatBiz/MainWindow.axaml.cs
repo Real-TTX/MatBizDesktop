@@ -34,6 +34,7 @@ public partial class MainWindow : MatWindow
     private Place _place;
     private NavEntry? _left; // its page was open when the company changed; the menu of the new one has not said yet whether it is there
     private bool _isAsked; // whether what was typed may go
+    private NavigationMethod? _askedFrom; // the keyboard was in the page before the question took it
     private bool _isEnterHeld;
     private object? _client; // the connection and company the pages belong to
     private string _drawnMenu = "";
@@ -92,12 +93,14 @@ public partial class MainWindow : MatWindow
         Deactivated += (_, _) => _isEnterHeld = false; // it is released in another window
         // Esc last: an open list or menu closes first
         AddHandler(KeyDownEvent, OnKeyDownLast, RoutingStrategies.Bubble);
+        UpdateCoordinator.Watch(this);
         UpdateCoordinator.Checked += OnUpdateChecked;
         Session.Changed += OnSessionChanged;
         Cache.Changed += OnCacheChanged;
         Closed += (_, _) =>
         {
             _sizeTimer.Stop();
+            UpdateCoordinator.Unwatch(this);
             UpdateCoordinator.Checked -= OnUpdateChecked;
             Session.Changed -= OnSessionChanged;
             Cache.Changed -= OnCacheChanged;
@@ -106,10 +109,13 @@ public partial class MainWindow : MatWindow
     }
 
     /// <summary>
-    /// Raised when closing the window should end MatBiz ("Anwendung ins Tray minimieren" is off); App ends it. Tests listen here instead of
+    /// Raised when MatBiz should end: the window was closed ("Anwendung ins Tray minimieren" is off), or the person chose "Beenden" (<see cref="Quit"/>). App ends it. Tests listen here instead of
     /// ending the test host.
     /// </summary>
     public event EventHandler? ExitRequested;
+
+    /// <summary>Raised when MatBiz should start again (<see cref="Restart"/>); App does it.</summary>
+    public event EventHandler? RestartRequested;
 
     /// <summary>Set by App when the application ends: then the window really closes.</summary>
     public bool IsExiting { get; set; }
@@ -132,6 +138,11 @@ public partial class MainWindow : MatWindow
 
     /// <summary>The menu or the open page waits for the server (the pictures and the tests wait for them).</summary>
     internal bool IsLoading => _menu.IsAsking || _place.Page is TodayPage { IsLoading: true } or SearchPage { IsLoading: true } or FormPage { IsLoading: true };
+
+    /// <summary>Something is typed that nobody saved, on the open page or on one "Zurück" leads to. Whatever ends MatBiz asks here first.</summary>
+    internal bool HasUnsavedInput => PlaceWithInput is not null;
+
+    private Place? PlaceWithInput => HasInput(_place) ? _place : _history.FindLast(HasInput);
 
     /// <summary>The company in the middle of the title bar.</summary>
     public Controls.CompanySwitch CompanySwitch => Company;
@@ -334,12 +345,14 @@ public partial class MainWindow : MatWindow
         }
 
         _isAsked = true;
+        _askedFrom = PageHost.FocusWithin();
         var asked = _place;
         try
         {
             if (!await FormPage.AskToDiscardAsync(this))
             {
                 Sidebar.Select(Sidebar.Find(_place.Key)); // the menu goes back to the page that stays
+                _askedFrom = null;
                 return;
             }
         }
@@ -352,6 +365,59 @@ public partial class MainWindow : MatWindow
         {
             go(true);
         }
+    }
+
+    /// <summary>
+    /// Asks for every form with input that nobody saved, one after the other, each one on the screen while its question stands. True: there is none, or the person let them all go, and is where they
+    /// were. False: they keep one and look at it, or a question stands there already.
+    /// </summary>
+    internal async Task<bool> LetInputGoAsync()
+    {
+        var from = _place;
+        while (PlaceWithInput is { } waiting)
+        {
+            if (!IsVisible || WindowState == WindowState.Minimized)
+            {
+                ShowFromTray();
+            }
+
+            if (_isAsked)
+            {
+                return false;
+            }
+
+            _isAsked = true;
+            _history.RemoveAll(place => place.Page == waiting.Page);
+            Display(waiting); // the person sees what the question is about
+            try
+            {
+                if (!await FormPage.AskToDiscardAsync(this))
+                {
+                    return false;
+                }
+            }
+            finally
+            {
+                _isAsked = false;
+            }
+
+            if (_place.Page != waiting.Page)
+            {
+                continue; // the company changed meanwhile, and the window with it
+            }
+
+            if (from.Page != waiting.Page)
+            {
+                Display(from);
+            }
+            else
+            {
+                ShowPlaceBefore();
+                from = _place;
+            }
+        }
+
+        return true;
     }
 
     private static bool HasInput(Place place) => place.Page is IKeepsInput { HasUnsavedInput: true };
@@ -379,9 +445,32 @@ public partial class MainWindow : MatWindow
     {
         _place = place;
         Sidebar.CurrentKey = place.Key;
-        if (PageHost.Content != place.Page)
+        if (PageHost.Content == place.Page)
         {
-            PageHost.Content = place.Page;
+            return;
+        }
+
+        var focus = PageHost.FocusWithin() ?? _askedFrom;
+        _askedFrom = null;
+        PageHost.Content = place.Page;
+        if (focus is { } method)
+        {
+            HandFocusOn(place.Page, method);
+        }
+    }
+
+    /// <summary>The keyboard was in the page that went: it goes on in the one that came, once that is laid out, unless the person put it somewhere else by then. Else Tab would start at the top.</summary>
+    private void HandFocusOn(Control page, NavigationMethod method)
+    {
+        if (page is ITakesFocus next)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (PageHost.Content == page && FocusManager?.GetFocusedElement() is null or TopLevel)
+                {
+                    next.TakeFocus(method);
+                }
+            }, DispatcherPriority.Loaded);
         }
     }
 
@@ -526,17 +615,30 @@ public partial class MainWindow : MatWindow
     {
         if (!TrayBehavior.MinimizeToTray)
         {
-            if (!HasInput(_place) && _history.FindLast(HasInput) is { } waiting)
-            {
-                Display(waiting); // the person sees what the question is about
-            }
-
-            Leave(_ => ExitRequested?.Invoke(this, EventArgs.Empty));
+            Quit();
             return;
         }
 
         Hide();
         TrayBehavior.ApplyDock(windowShown: false);
+    }
+
+    /// <summary>"Beenden" of the tray and of the menu of macOS (⌘Q), also from a window that is hidden: MatBiz ends, once every input that nobody saved may go.</summary>
+    public async void Quit()
+    {
+        if (await LetInputGoAsync())
+        {
+            ExitRequested?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>"Jetzt neu starten" of the settings, with the same question.</summary>
+    public async void Restart()
+    {
+        if (await LetInputGoAsync())
+        {
+            RestartRequested?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     protected override void OnClosing(WindowClosingEventArgs e)

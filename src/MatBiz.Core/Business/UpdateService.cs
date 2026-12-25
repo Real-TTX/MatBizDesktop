@@ -153,7 +153,12 @@ public static class UpdateService
     /// right afterwards (Windows: the update would end it anyway; macOS: the bundle is replaced once it has ended).
     /// Whatever goes wrong on the way (the network, the disk, a program Windows refuses to start) is a <see cref="BusinessException"/> with a line in the log.
     /// </summary>
-    public static async Task DownloadAndStartInstallerAsync(UpdateManifest manifest, IProgress<double>? progress = null,
+    /// <param name="manifest">What a check found.</param>
+    /// <param name="progress">How much is here, from 0 to 1.</param>
+    /// <param name="mayStart">Asked when the package is here, on the thread of the caller: the installation ends MatBiz, and a person may have begun to type meanwhile. Null: it may.</param>
+    /// <param name="cancellationToken">Ends the download.</param>
+    /// <returns>False: it did not start, because <paramref name="mayStart"/> said no.</returns>
+    public static async Task<bool> DownloadAndStartInstallerAsync(UpdateManifest manifest, IProgress<double>? progress = null, Func<Task<bool>>? mayStart = null,
         CancellationToken cancellationToken = default)
     {
         AccessPolicy.EnsureUpdatesAllowed();
@@ -164,7 +169,7 @@ public static class UpdateService
 
         try
         {
-            await DownloadAndStartAsync(manifest, progress, cancellationToken);
+            return await DownloadAndStartAsync(manifest, progress, mayStart, cancellationToken);
         }
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -178,7 +183,7 @@ public static class UpdateService
         }
     }
 
-    private static async Task DownloadAndStartAsync(UpdateManifest manifest, IProgress<double>? progress, CancellationToken cancellationToken)
+    private static async Task<bool> DownloadAndStartAsync(UpdateManifest manifest, IProgress<double>? progress, Func<Task<bool>>? mayStart, CancellationToken cancellationToken)
     {
         // every build replaces the package of the rolling channel: the manifest of an earlier check may name one that is gone
         manifest = await FreshManifestAsync(manifest, cancellationToken);
@@ -221,17 +226,22 @@ public static class UpdateService
             // replaced by a newer build while it downloaded: that one (its build number is higher, so this ends)
             if (await NewerManifestAsync(manifest, cancellationToken) is { } newer)
             {
-                await DownloadAndStartAsync(newer, progress, cancellationToken);
-                return;
+                return await DownloadAndStartAsync(newer, progress, mayStart, cancellationToken);
             }
 
             throw new BusinessException(T("Das heruntergeladene Update ist beschädigt (Prüfsumme stimmt nicht).", "The downloaded update is damaged (checksum doesn’t match)."));
+        }
+
+        if (mayStart is not null && !await mayStart())
+        {
+            return false;
         }
 
         Log.Info($"Starting update to {manifest.Version}");
         // before the start: MatBiz ends now, and whatever stops the installation leaves the old build, which finds this number again
         SettingsService.Remember(settings => settings with { AttemptedUpdateBuild = manifest.BuildNumber });
         await _startInstaller(packagePath, cancellationToken);
+        return true;
     }
 
     /// <summary>Hands a checked package to the system: the setup on Windows, the script that swaps the bundle on macOS.</summary>

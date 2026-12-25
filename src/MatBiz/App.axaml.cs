@@ -56,7 +56,7 @@ public partial class App : Application
             about: () => ShowMainWindow(window => window.ShowAbout()),
             settings: () => ShowMainWindow(window => window.ShowSettings()),
             // "beenden" (⌘Q) ends MatBiz as the tray's "Beenden" does (closing the window may only hide it)
-            quit: ExitApplication);
+            quit: Quit);
     }
 
     public override void OnFrameworkInitializationCompleted()
@@ -116,6 +116,7 @@ public partial class App : Application
         ModulePages.Register();
         _mainWindow = new MainWindow();
         _mainWindow.ExitRequested += (_, _) => Dispatcher.UIThread.Post(ExitApplication);
+        _mainWindow.RestartRequested += (_, _) => Restart();
         _trayIcon = new TrayIcon(this);
         // "Anwendung ins Tray minimieren": the icon only while it is on (Einstellungen › Allgemein changes it at once)
         TrayBehavior.ApplyTrayIcon();
@@ -179,7 +180,7 @@ public partial class App : Application
     public static string ApplyLanguage(string? setting) => MatLanguage.Apply(setting);
 
     /// <summary>"Jetzt neu starten" of the setting Language: a new process waits for this one, which ends as Beenden does.</summary>
-    public void Restart()
+    private void Restart()
     {
         if (MatRestart.Start())
         {
@@ -187,7 +188,20 @@ public partial class App : Application
         }
     }
 
-    /// <summary>"Beenden": ends the application.</summary>
+    /// <summary>"Beenden" as a person chooses it: input that nobody saved is asked for first.</summary>
+    public void Quit()
+    {
+        if (_mainWindow is { } window && !_isExiting)
+        {
+            window.Quit();
+        }
+        else
+        {
+            ExitApplication(); // the setup has no main window
+        }
+    }
+
+    /// <summary>Ends the application without a question: the setup asks for it, an update has started, or the person was asked.</summary>
     public void ExitApplication()
     {
         if (_isExiting)
