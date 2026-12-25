@@ -161,6 +161,7 @@ internal sealed class FakeModules
             : input.Kind == ContactKind.Person && string.IsNullOrWhiteSpace(input.LastName) ? FakeAnswer.Refused("required", "LastName")
             : input.Email is { } email && !Regex.IsMatch(email, @"^[^@\s]+@[^@\s]+\.[^@\s]+$") ? FakeAnswer.Refused(ApiCodes.Invalid, "Email")
             : input.Country is { Length: not 2 } ? FakeAnswer.Refused(ApiCodes.Invalid, "Country")
+            : input.Status == ContactStatus.Locked ? FakeAnswer.Refused(ApiCodes.Invalid, "Status")
             : null;
         var (custom, wrong) = CustomFields(ContactService.Type, before?.CustomFields, input.CustomFields);
         return (problem ?? wrong) is { } refused ? (null, refused) : (new ContactDto

@@ -419,13 +419,9 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         again = await PartAsync("another note with its id", "POST", contact + "/notes", new JsonObject { ["id"] = chosen, ["kind"] = "Note", ["text"] = "Twice" });
         lines.Add($"it is the first one: {again["text"]}");
         await PartAsync("a note without words", "POST", contact + "/notes", new JsonObject { ["kind"] = "Note" });
-        var shut = $"contacts/{Guid.NewGuid():D}";
-        var closed = New(shut, "The talk of the tests");
-        closed["status"] = "Locked";
-        await PartAsync("a locked contact", "POST", "contacts", closed);
-        await PartAsync("a change of it", "PUT", shut, new JsonObject { ["kind"] = "Company", ["name"] = "Too late", ["revision"] = 1 });
-        await PartAsync("an address of it", "POST", shut + "/addresses", new JsonObject { ["kind"] = "Shipping", ["city"] = "Kiel" });
-        await PartAsync("a note about it", "POST", shut + "/notes", new JsonObject { ["kind"] = "Note", ["text"] = "It goes on" });
+        var locked = New($"contacts/{Guid.NewGuid():D}", "The talk of the tests");
+        locked["status"] = "Locked"; // only the server locks one, when a document names it
+        await PartAsync("a contact locked by hand", "POST", "contacts", locked);
         await PartAsync("the person deleted", "DELETE", person);
         await PartAsync("the contact deleted", "DELETE", contact);
         await PartAsync("the addresses of nobody", "GET", contact + "/addresses");
