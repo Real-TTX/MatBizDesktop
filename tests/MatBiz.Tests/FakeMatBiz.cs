@@ -53,6 +53,9 @@ internal sealed class FakeMatBiz : HttpMessageHandler
     /// <summary>The companies the person may work in.</summary>
     public IReadOnlyList<MeCompanyChoiceDto> Companies { get; set; } = SampleCompany.Me().Companies;
 
+    /// <summary>The companies are small businesses (section 19 UStG).</summary>
+    public bool IsSmallBusiness { get; set; }
+
     /// <summary>The company the server names when the call names none; null: the person has several and chose none yet.</summary>
     public Guid? LastCompany { get; set; } = SampleCompany.Id;
 
@@ -429,7 +432,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         {
             Person = sample.Person! with { Id = AccountId(account), Email = account },
             Companies = Companies,
-            Company = named is null ? null : sample.Company! with { Id = named.Id, Name = named.Name },
+            Company = named is null ? null : sample.Company! with { Id = named.Id, Name = named.Name, SmallBusiness = IsSmallBusiness },
             Rights = named is null ? [] : Rights ?? sample.Rights,
             Modules = named is null ? [] : [.. sample.Modules, .. MoreModules.Select((module, at) => new MeModuleDto(module, module, "operations", "box", 200 + at))],
             Features = named is null ? [] : sample.Features,

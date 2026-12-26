@@ -378,8 +378,9 @@ public static class DocumentService
 
     /// <summary>
     /// What an item costs in a document: its price for the quantity, the group of the customer and the day of the document (<see cref="ItemService.PriceFor(Contracts.Items.ItemDto,
-    /// IEnumerable{Contracts.Items.ItemPriceDto}, decimal, string?, DateOnly)"/>), net or gross as the document is written. As at the server the rate is the domestic one of the item on that day,
-    /// whatever the tax case of the document: who sells for 119 gross at home sells for 100 net abroad. Null: it has none.
+    /// IEnumerable{Contracts.Items.ItemPriceDto}, decimal, string?, DateOnly)"/>), net or gross as the document is written. As at the server the rate is the domestic one of the item on the
+    /// (last) day of supply, whatever the tax case of the document: who sells for 119 gross at home sells for 100 net abroad. A small business has one price for both
+    /// (<see cref="ItemService.RatesOf"/>). Null: it has none.
     /// </summary>
     public static decimal? PriceFor(DocumentInput input, Contracts.Items.ItemDto item, IEnumerable<Contracts.Items.ItemPriceDto> tiers, decimal quantity)
     {
@@ -393,9 +394,7 @@ public static class DocumentService
         }
 
         return item.PriceMode == input.PriceMode ? price
-            : TaxEngine.Decide(Profile, TaxCaseKeys.Taxable, string.IsNullOrWhiteSpace(item.RateClass) ? TaxRateClasses.Standard : item.RateClass, day, null).Value is { } domestic
-                ? Domain.Items.ItemMath.Convert(price, item.PriceMode, input.PriceMode, domestic.Percent)
-            : null;
+            : ItemService.RatesOf(Profile, SupplyDayOf(input)).Convert(price, item.PriceMode, input.PriceMode, string.IsNullOrWhiteSpace(item.RateClass) ? TaxRateClasses.Standard : item.RateClass);
     }
 
     /// <summary>
@@ -792,7 +791,10 @@ public static class DocumentService
         Profile,
         string.IsNullOrWhiteSpace(line.TaxCase) ? string.IsNullOrWhiteSpace(input.TaxCase) ? TaxCaseKeys.Taxable : input.TaxCase : line.TaxCase,
         string.IsNullOrWhiteSpace(line.RateClass) ? TaxRateClasses.Standard : line.RateClass,
-        input.SupplyDate ?? input.DocumentDate ?? AppClock.Today, input.Contact?.Country).Value;
+        SupplyDayOf(input), input.Contact?.Country).Value;
+
+    /// <summary>The day whose rate counts: the last one of the supply (<see cref="SupplyDay"/>).</summary>
+    internal static DateOnly SupplyDayOf(DocumentInput input) => SupplyDay.Of(input.DocumentDate ?? AppClock.Today, input.SupplyDate, input.SupplyDateTo);
 
     private static IOrderedEnumerable<InvoiceListItem> Newest(IEnumerable<InvoiceListItem> rows) =>
         rows.OrderByDescending(row => row.DocumentDate).ThenByDescending(row => row.Number is null).ThenByDescending(row => row.Number, StringComparer.OrdinalIgnoreCase).ThenByDescending(row => row.Updated);

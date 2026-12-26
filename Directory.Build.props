@@ -66,8 +66,8 @@
     DTOs and the client of its app API. One version for every project; raise it here to take a new one.
   -->
   <PropertyGroup>
-    <MatBizDomainVersion>0.27.0</MatBizDomainVersion>
-    <MatBizContractsVersion>0.54.0</MatBizContractsVersion>
+    <MatBizDomainVersion>0.38.0</MatBizDomainVersion>
+    <MatBizContractsVersion>0.66.0</MatBizContractsVersion>
   </PropertyGroup>
 
 </Project>

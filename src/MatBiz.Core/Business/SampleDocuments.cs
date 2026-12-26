@@ -147,7 +147,7 @@ internal static partial class SampleCompany
         var day = input.DocumentDate ?? AppClock.Today;
         var taxCase = input.TaxCase ?? TaxCaseKeys.Taxable;
         TaxDecision? Decide(DocumentLineInput line) => line.Kind == DocumentLineKind.Text ? null
-            : TaxEngine.Decide(profile, line.TaxCase ?? taxCase, line.RateClass ?? TaxRateClasses.Standard, input.SupplyDate ?? day, input.Contact?.Country).Value;
+            : TaxEngine.Decide(profile, line.TaxCase ?? taxCase, line.RateClass ?? TaxRateClasses.Standard, DocumentService.SupplyDayOf(input), input.Contact?.Country).Value;
         List<DocumentLineDto> lines = [];
         foreach (var line in input.Lines ?? [])
         {

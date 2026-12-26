@@ -101,6 +101,12 @@ public static class ItemService
     /// <summary>The rate of a class in the country of the open company today; null: none is known.</summary>
     public static decimal? PercentOf(string rateClass) => Profile?.Rate(rateClass, AppClock.Today)?.Percent;
 
+    /// <summary>
+    /// The rates that turn the price of an item between net and gross on a day, as at the server: those of the country, and 0 when the open company is a small business, whose net and gross
+    /// price are the same.
+    /// </summary>
+    internal static PriceRates RatesOf(TaxProfile profile, DateOnly day) => new(profile, Session.Company?.SmallBusiness == true, day);
+
     /// <summary>The sales price without the tax: a gross one is taken net at the rate of today. Null without a price or a rate.</summary>
     public static decimal? NetPriceOf(ItemDto item)
     {
@@ -110,7 +116,7 @@ public static class ItemService
 
     /// <summary>The same for a price that is just being typed.</summary>
     public static decimal? NetPriceOf(decimal? price, PriceMode mode, string rateClass) =>
-        price is not { } amount ? null : mode == PriceMode.Net ? amount : PercentOf(rateClass) is { } percent ? ItemMath.Convert(amount, PriceMode.Gross, PriceMode.Net, percent) : null;
+        price is not { } amount ? null : mode == PriceMode.Net ? amount : Profile is { } profile ? RatesOf(profile, AppClock.Today).Convert(amount, mode, PriceMode.Net, rateClass) : null;
 
     /// <summary>What an item costs for a quantity, a price group and a day, as the server will calculate it in a document. The price has the mode of the item (net or gross).</summary>
     public static decimal? PriceFor(ItemDto item, IEnumerable<ItemPriceDto> tiers, decimal quantity, string? group, DateOnly day)

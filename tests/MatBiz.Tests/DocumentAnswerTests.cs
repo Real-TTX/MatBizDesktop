@@ -154,6 +154,33 @@ public sealed class DocumentAnswerTests : SyncWorld
         Assert.Equal(100m, DocumentService.PriceFor(day, item with { SalesPrice = 100, PriceMode = PriceMode.Net }, [], 1));
     }
 
+    [Fact]
+    public async Task A_small_business_has_one_price_for_net_and_gross()
+    {
+        Biz.IsSmallBusiness = true;
+        await Open();
+        Assert.True(Session.Company!.SmallBusiness);
+        var item = SampleCompany.Items()[0];
+        Assert.Equal(119m, DocumentService.PriceFor(Empty, item with { SalesPrice = 119, PriceMode = PriceMode.Gross }, [], 1));
+        Assert.Equal(100m, DocumentService.PriceFor(Empty with { PriceMode = PriceMode.Gross }, item with { SalesPrice = 100, PriceMode = PriceMode.Net }, [], 1));
+        Assert.Equal(119m, ItemService.NetPriceOf(119, PriceMode.Gross, TaxRateClasses.Standard));
+    }
+
+    [Fact]
+    public void The_last_day_of_the_supply_says_the_rate()
+    {
+        // the profile knows the rates from 2021 on: a day before has none
+        var input = Empty with { DocumentDate = new DateOnly(2020, 12, 15), SupplyDate = new DateOnly(2020, 12, 1), SupplyDateTo = new DateOnly(2021, 1, 31) };
+        var item = SampleCompany.Items()[0] with { SalesPrice = 119, PriceMode = PriceMode.Gross, RateClass = TaxRateClasses.Standard };
+        var line = new DocumentLineInput { Name = "Kabel", Quantity = 1, UnitPrice = 100, RateClass = TaxRateClasses.Standard };
+        Assert.Equal((19m, 100m), (DocumentService.PercentOf(input, line), DocumentService.PriceFor(input, item, [], 1)));
+
+        var before = input with { SupplyDateTo = null };
+        Assert.Null(DocumentService.PercentOf(before, line));
+        Assert.Null(DocumentService.PriceFor(before, item, [], 1));
+        Assert.Equal(19m, DocumentService.PercentOf(before with { SupplyDate = null, DocumentDate = new DateOnly(2021, 1, 4) }, line)); // without a day of supply the date of the document
+    }
+
     // ---------------------------------------------------------------------------------------------------------------- the rules of the server
 
     [Fact]
