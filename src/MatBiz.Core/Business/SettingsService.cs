@@ -20,12 +20,12 @@ public static class SettingsService
     /// <summary>The pause between two questions for changes, whatever somebody wrote into settings.json.</summary>
     public static TimeSpan SyncInterval => TimeSpan.FromSeconds(Math.Clamp(Get().SyncIntervalSeconds, ShortestSyncInterval, 3600));
 
-    /// <summary>Changes the settings a person makes.</summary>
+    /// <summary>Changes the settings a person makes. The sign-in at MatCloud is none of them: resetting everything keeps it.</summary>
     public static AppSettings Update(Func<AppSettings, AppSettings> change) => Save(current =>
     {
         var next = change(current);
         return Enum.IsDefined(next.Theme)
-            ? next
+            ? next with { Cloud = current.Cloud }
             : throw new BusinessException(T("Diese Auswahl gibt es nicht.", "This choice doesn’t exist."), nameof(AppSettings.Theme));
     });
 

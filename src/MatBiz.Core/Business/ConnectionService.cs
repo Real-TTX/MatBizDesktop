@@ -528,5 +528,9 @@ public static class ConnectionService
 
     private static BusinessException Gone() => new(T("Diese Verbindung gibt es nicht mehr.", "This connection no longer exists."), AddressField);
 
-    private static void Raise() => Changed?.Invoke(null, EventArgs.Empty);
+    private static void Raise()
+    {
+        ServerDirectory.Follow();
+        Changed?.Invoke(null, EventArgs.Empty);
+    }
 }

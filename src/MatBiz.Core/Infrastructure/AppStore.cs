@@ -157,7 +157,7 @@ internal static class AppStore
         }
     }
 
-    private static int Execute(string sql, params (string Name, object Value)[] values)
+    internal static int Execute(string sql, params (string Name, object Value)[] values)
     {
         lock (Database.Gate)
         {
@@ -166,7 +166,7 @@ internal static class AppStore
         }
     }
 
-    private static SqliteCommand Command(string sql, params (string Name, object Value)[] values)
+    internal static SqliteCommand Command(string sql, params (string Name, object Value)[] values)
     {
         var command = Database.Connection.CreateCommand();
         command.CommandText = sql;
@@ -178,7 +178,7 @@ internal static class AppStore
         return command;
     }
 
-    private static object Text(Guid? id) => id is { } value ? value.ToString("D") : DBNull.Value;
+    internal static object Text(Guid? id) => id is { } value ? value.ToString("D") : DBNull.Value;
 
-    private static object Text(DateTimeOffset? moment) => moment is { } value ? value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) : DBNull.Value;
+    internal static object Text(DateTimeOffset? moment) => moment is { } value ? value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) : DBNull.Value;
 }

@@ -27,6 +27,11 @@ public sealed record AppSettings
     /// <summary>The seconds between two questions for changes (settings.json only, at least <see cref="Business.SettingsService.ShortestSyncInterval"/>).</summary>
     public int SyncIntervalSeconds { get; init; } = 10;
 
+    // ---- MatCloud ----
+
+    /// <summary>The account of MatCloud this computer is signed in with; null: none. Only <see cref="Business.CloudService"/> changes it, resetting the settings keeps it.</summary>
+    public CloudAccount? Cloud { get; init; }
+
     // ---- Updates ----
 
     public bool CheckForUpdates { get; init; } = true;

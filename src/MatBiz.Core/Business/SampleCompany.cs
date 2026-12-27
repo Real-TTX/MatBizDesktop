@@ -27,6 +27,16 @@ internal static partial class SampleCompany
 
     private static readonly Guid DeviceId = new("0198c1a0-0000-7000-8000-0000000000d1");
 
+    /// <summary>The person at MatCloud, without a key.</summary>
+    public static CloudAccount Cloud => new() { ServerUrl = CloudService.DefaultServer, UserName = "anna@klangwerk.example", DisplayName = "Anna Beispiel", CheckedAt = AppClock.UtcNow, KeyId = Guid.Empty };
+
+    /// <summary>The servers of the person's other computers.</summary>
+    public static IReadOnlyList<OfferedServer> OfferedServers =>
+    [
+        new(new Guid("0198c1a0-0000-7000-8000-0000000000e1"), "https://biz.alpenklang.example", "MatBiz", OtherId, OtherName),
+        new(new Guid("0198c1a0-0000-7000-8000-0000000000e2"), "https://verein.example.org", "MatBiz", null, "Musikverein Seeblick e. V."),
+    ];
+
     /// <summary>The connection of the sample: open, answered, without a key.</summary>
     public static Connection Connection => new()
     {

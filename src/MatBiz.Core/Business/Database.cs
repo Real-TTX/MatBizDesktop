@@ -35,6 +35,7 @@ public static class Database
                 Execute(connection, "PRAGMA journal_mode = WAL");
                 Execute(connection, "PRAGMA busy_timeout = 5000");
                 AppStore.Prepare(connection);
+                ServerListStore.Prepare(connection);
             }
             catch
             {
