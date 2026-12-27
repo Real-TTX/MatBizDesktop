@@ -16,6 +16,8 @@ namespace MatBiz.Pages;
 /// </summary>
 internal sealed class PrintingSettings : UserControl
 {
+    private const double ControlWidth = 390; // the same in every row, so the printers stand one below the other
+
     private readonly MatInfoBar _message = new() { Margin = new Thickness(0, 0, 0, 10) };
     private readonly ComboBox _labelFormat = Choice(T("Format der Etiketten", "Format of the labels"), 150);
     private readonly Dictionary<string, IReadOnlyList<PaperSource>> _sources = new(StringComparer.Ordinal);
@@ -34,7 +36,7 @@ internal sealed class PrintingSettings : UserControl
         LabelPrinter = Choice(T("Etikettendrucker", "Label printer"), 230);
         LabelPrinter.SelectionChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { Labels = settings.Labels with { Printer = ChoiceBox.KeyOf(LabelPrinter) } }));
         _labelFormat.SelectionChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { Labels = settings.Labels with { Format = ChoiceBox.KeyOf(_labelFormat) } }));
-        rows.Children.Add(MatFormFields.Row(T("Etiketten", "Labels"), null, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { LabelPrinter, _labelFormat } }, isLast: true));
+        rows.Children.Add(MatFormFields.Row(T("Etiketten", "Labels"), null, new StackPanel { Width = ControlWidth, Orientation = Orientation.Horizontal, Spacing = 10, Children = { LabelPrinter, _labelFormat } }, isLast: true));
         Content = rows;
         Ui.WhileShown(this, () => SettingsService.Changed += OnChanged, () => SettingsService.Changed -= OnChanged, AskPrinters);
         Fill();
@@ -168,7 +170,7 @@ internal sealed class PrintingSettings : UserControl
                 Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 6, 0, 0),
                 Children = { Copies, new TextBlock { Text = T("Exemplare", "copies"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(-4, 0, 8, 0) }.Themed("MatText.Muted"), WhenIssued },
             };
-            View = MatFormFields.Row(name, null, new StackPanel { Children = { new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { Printer, Source } }, _further } });
+            View = MatFormFields.Row(name, null, new StackPanel { Width = ControlWidth, Children = { new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { Printer, Source } }, _further } });
         }
 
         public string Type { get; }
@@ -187,11 +189,11 @@ internal sealed class PrintingSettings : UserControl
         {
             var known = PrintSettings.Of(Type);
             var canPrint = Printing.CanPrint(Type);
-            Printer.IsEnabled = canPrint;
+            Printer.IsVisible = canPrint;
             View.Description = canPrint ? null : T("Auf Windows nur über die PDF-Datei.", "On Windows only from the PDF file.");
-            ChoiceBox.Set(Printer, _owner.Entries, canPrint ? known.Printer : null, canPrint ? T("Vorher fragen", "Ask first") : "–");
+            ChoiceBox.Set(Printer, _owner.Entries, canPrint ? known.Printer : null, T("Vorher fragen", "Ask first"));
             var sources = known.Printer is { } printer ? _owner._sources.GetValueOrDefault(printer) ?? [] : [];
-            ChoiceBox.Set(Source, sources.Select(source => new ChoiceEntry(source.Key, source.Name)), known.Source, T("Fach des Druckers", "The printer’s tray"));
+            ChoiceBox.Set(Source, sources.Select(source => new ChoiceEntry(source.Key, source.Name)), known.Source, T("Standardfach", "Default tray"));
             Source.IsVisible = canPrint && (sources.Count > 1 || known.Source is not null);
             _further.IsVisible = canPrint && known.Printer is not null;
             if (!Copies.IsFocused)

@@ -44,7 +44,6 @@ internal sealed class LabelPage : UserControl, ITakesFocus, IScanTarget
         };
         Table = new MatTable<LabelOrder>(T("Etiketten", "Labels")) { EmptyText = T("Noch kein Artikel", "No item yet") };
         Table.AddColumn(T("Artikel", "Item"), "*", order => MatTable.TwoLineCell(order.Item.Name, order.Item.Number))
-            .AddColumn(T("Preis brutto", "Gross price"), "120", order => BizCells.Money(LabelContent.GrossPriceOf(order.Item)), alignRight: true)
             .AddColumn(T("Etiketten", "Labels"), "90", order => MatTable.NumberCell(Formats.Quantity(order.Count), isStrong: true), alignRight: true);
         Table.SelectionChanged += (_, _) => ShowChosen();
 
@@ -62,12 +61,13 @@ internal sealed class LabelPage : UserControl, ITakesFocus, IScanTarget
         AutomationProperties.SetName(_label, T("Vorschau des Etiketts", "Preview of the label"));
         var side = new ScrollViewer
         {
-            Width = 300,
+            Width = 306,
             Margin = new Thickness(24, 0, 0, 0),
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
             Content = new StackPanel
             {
                 Spacing = 4,
+                Margin = new Thickness(0, 0, 16, 0), // room for the scroll bar, as beside every form
                 Children =
                 {
                     preview, _problem, _fields.Add("count", T("Anzahl", "Number"), _count), _fields.Add("format", "Format", _format), _fields.Add("printer", T("Etikettendrucker", "Label printer"), _printer),
@@ -160,6 +160,8 @@ internal sealed class LabelPage : UserControl, ITakesFocus, IScanTarget
     /// <summary>One more label of an item.</summary>
     private void Add(ItemDto item)
     {
+        TakeCount(); // the box tells of a change a moment later, and by then another row is the chosen one
+        _fields.Clear();
         var at = _orders.FindIndex(order => order.Item.Id == item.Id);
         if (at < 0)
         {
@@ -211,6 +213,11 @@ internal sealed class LabelPage : UserControl, ITakesFocus, IScanTarget
         }
 
         _fields.Clear();
+        if (Formats.ReadNumber(_count.Text) == order.Count)
+        {
+            return;
+        }
+
         if (Formats.ReadNumber(_count.Text) is { } count && count == Math.Truncate(count) && count is >= 1 and <= LabelService.Most)
         {
             _orders[_orders.FindIndex(known => known.Item.Id == order.Item.Id)] = order with { Count = (int)count };

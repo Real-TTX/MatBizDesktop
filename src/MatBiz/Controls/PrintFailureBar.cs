@@ -16,7 +16,7 @@ internal sealed class PrintFailureBar : UserControl
     public PrintFailureBar()
     {
         IsVisible = false;
-        Margin = new Thickness(MatTokens.Size.Space6, MatTokens.Size.Space3, MatTokens.Size.Space6, 0);
+        Margin = new Thickness(32, MatTokens.Size.Space3, 32, 0);
         RetryButton.Click += (_, _) =>
         {
             foreach (var failure in PrintQueue.Failures)
