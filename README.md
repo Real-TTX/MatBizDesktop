@@ -10,7 +10,8 @@ Haupt-Repo [Real-TTX/MatBiz](https://github.com/Real-TTX/MatBiz); hier liegt nur
 ## Stand
 
 Das Programm ist im Aufbau. Es installiert und aktualisiert sich selbst, meldet sich im Browser an einem MatBiz-Server an und zeigt das
-Menü der Firma, „Heute“ und die Suche. Die Seiten der Module öffnen sich noch im Browser.
+Menü der Firma, „Heute“ und die Suche. Mit MatCloud verbunden, schlägt es auf jedem Computer die Server der anderen vor; Schlüssel und
+Daten bleiben dabei, wo sie sind. Die Seiten der Module öffnen sich noch im Browser.
 
 | | |
 |---|---|
