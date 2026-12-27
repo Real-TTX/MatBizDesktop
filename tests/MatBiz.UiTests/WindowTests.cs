@@ -398,7 +398,7 @@ public sealed class WindowTests : IDisposable
             .Where(file => Path.GetExtension(file) is ".cs" or ".axaml")
             .Where(file => !Path.GetRelativePath(Repository.Root, file).Split(Path.DirectorySeparatorChar).Any(folder => folder is "MatDesktop" or "obj" or "bin"));
         var offenders = sources.Where(file => Regex.IsMatch(File.ReadAllText(file), "(Color\\.Parse|Color\\.FromRgb|SolidColorBrush\\(|Brushes\\.|\"#[0-9A-Fa-f]{6}\")")).Select(Path.GetFileName).ToList();
-        Assert.Equal(["App.axaml.cs"], offenders);
+        Assert.Equal(["App.axaml.cs", "LabelView.cs"], offenders); // a label is paper: black on white in every theme
 
         // the accent stands once: in the call that installs the theme
         var app = File.ReadAllText(Path.Combine(Repository.Root, "src", "MatBiz", "App.axaml.cs"));

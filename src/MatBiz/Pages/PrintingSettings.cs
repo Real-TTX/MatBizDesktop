@@ -27,7 +27,7 @@ internal sealed class PrintingSettings : UserControl
     public PrintingSettings()
     {
         var rows = new StackPanel { Children = { _message } };
-        Rows = [.. PrintSettings.Types.Select(type => new KindRow(this, type))];
+        Rows = [.. PrintSettings.Types.Where(type => DocumentKinds.Find(type) is not null).Select(type => new KindRow(this, type))];
         foreach (var row in Rows)
         {
             rows.Children.Add(row.View);

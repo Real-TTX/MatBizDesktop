@@ -220,6 +220,7 @@ public sealed class StockPageTests : RecordWorld
         var count = await ClickToAsync<StocktakeCountForm>(window, form.CountButton);
         var title = count.Page.Title;
         window.KeyTextInput("1");
+        await TestData.UntilAsync(() => count.CountedBox.Text == "1"); // a click with the mouse would bring it at once
         var name = $"PUT stock/stocktakes/{SampleStock.OpenStocktake:D}";
         var hold = Biz.HoldCall(name);
         WindowTests.Click(count.NextButton);

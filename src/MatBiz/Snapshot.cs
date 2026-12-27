@@ -349,6 +349,7 @@ internal static class Snapshot
         Settle(notice, waitLonger: true);
         Save(notice, folder, $"notice-{theme}.png", report);
         notice.Close();
+        window.ShowToday();
 
         // a small company, and a server without "Heute"
         Session.OpenSample(["contacts", "invoicing"]);

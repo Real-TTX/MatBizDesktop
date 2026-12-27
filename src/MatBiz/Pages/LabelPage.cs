@@ -118,7 +118,7 @@ internal sealed class LabelPage : UserControl, ITakesFocus, IScanTarget
 
     internal Button PrintButton { get; } = Ui.Button("print", T("Drucken", "Print"), "MatButton.Primary");
 
-    internal Button RemoveButton { get; } = Ui.Button("trash", T("Entfernen", "Remove"));
+    internal Button RemoveButton { get; } = Ui.Button("trash", T("Herausnehmen", "Remove"));
 
     internal Button BackButton { get; } = Ui.Button("back", T("Zurück", "Back"));
 

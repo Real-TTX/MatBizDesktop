@@ -69,6 +69,7 @@ internal sealed class TestData : IDisposable
         InboxFolderService.Reset();
         NoticeSources.Reset();
         PrintQueue.Reset();
+        ScanInput.SilenceForTests = TimeSpan.FromMilliseconds(1); // what is typed stands in its field with the next round
         KeyClock.ForTests = () => TimeSpan.FromSeconds(++_keys); // whoever types in a test is no scanner, however fast the test is
         NoticeWindows.ForTests = (notice, open) => Shown.Add((notice, open)); // no window beside the one of the test
         Printing.UseForTests(Printer); // no test ever reaches a printer of this computer
@@ -140,7 +141,7 @@ internal sealed class TestData : IDisposable
         NoticeSources.Reset();
         NoticeWindows.Stop();
         NoticeWindows.ForTests = null;
-        KeyClock.ForTests = null;
+        (KeyClock.ForTests, ScanInput.SilenceForTests) = (null, null);
         PrintQueue.Reset();
         Task.Run(SyncService.StopAsync).GetAwaiter().GetResult(); // nothing of it runs on this thread
         Task.Run(ServerDirectory.SettledAsync).GetAwaiter().GetResult();

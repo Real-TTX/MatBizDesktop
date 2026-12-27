@@ -28,7 +28,7 @@ internal static class Scanner
             _now += TimeSpan.FromSeconds(1);
         }
 
-        var clock = KeyClock.ForTests;
+        var (clock, silence) = (KeyClock.ForTests, ScanInput.SilenceForTests);
         KeyClock.ForTests = () => _now;
         ScanInput.SilenceForTests = TimeSpan.FromHours(1); // a slow computer is no silence
         try
@@ -50,8 +50,7 @@ internal static class Scanner
         }
         finally
         {
-            ScanInput.SilenceForTests = null;
-            KeyClock.ForTests = clock;
+            (KeyClock.ForTests, ScanInput.SilenceForTests) = (clock, silence);
         }
     }
 }

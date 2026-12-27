@@ -1,3 +1,4 @@
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using MatBiz.Contracts.Documents;
@@ -110,10 +111,32 @@ public sealed class ScanPageTests : RecordWorld
         Scanner.Begin(window, TurntableCode[..8]);
         window.OpenRecord(DocumentKinds.Invoice, SampleCompany.IdOf(SampleCompany.DraftInvoice));
         await TestData.UntilAsync(() => window.CurrentPage is DocumentForm other && other != form);
+        var opened = Assert.IsType<DocumentForm>(window.CurrentPage);
+        opened.Tabs.SelectedIndex = 1;
+        await TestData.SettleAsync();
+        opened.SubjectBox.Focus();
+        var subject = opened.SubjectBox.Text;
+        Scanner.End(window, TurntableCode[8..]); // neither the digits nor the Enter come here
+        await SettledAsync(window);
+        Assert.Equal((subject, changes), (opened.SubjectBox.Text, Changes()));
+        Scanner.Type(window, "x", enter: false); // who types after it types
+        window.KeyPressQwerty(PhysicalKey.End, RawInputModifiers.None);
+        await SettledAsync(window);
+        Assert.Contains("x", opened.SubjectBox.Text, StringComparison.Ordinal);
+        opened.SubjectBox.Text = subject;
+
+        // the same into a page where nothing can be scanned
+        window.OpenRecord(DocumentKinds.Order, Order);
+        await SettledAsync(window);
+        Scanner.Begin(window, TurntableCode[..8]);
+        window.ShowSearch();
+        await TestData.UntilAsync(() => window.CurrentPage is SearchPage);
+        var search = ((SearchPage)window.CurrentPage!).Field;
+        search.Focus();
         Scanner.End(window, TurntableCode[8..]);
         await SettledAsync(window);
+        Assert.True(string.IsNullOrEmpty(search.Text));
         Assert.Equal(changes, Changes());
-        Assert.IsType<DocumentForm>(window.CurrentPage);
 
         // one that is on its way stays with its document, also when another page is open by then
         window.OpenRecord(DocumentKinds.Order, Order);
