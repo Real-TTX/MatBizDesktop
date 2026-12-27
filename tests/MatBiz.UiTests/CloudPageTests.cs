@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Styling;
 using Avalonia.VisualTree;
 using MatBiz.Core.Business;
 using MatBiz.Core.Models;
@@ -165,6 +166,7 @@ public sealed class CloudPageTests : IDisposable
     {
         var window = await TestData.WindowAsync();
         window.ShowConnections();
+        await TestData.SettleAsync();
         var page = (ConnectionsPage)window.CurrentPage!;
         await SignInAtTheCloud(window, page.Cloud.ActionButton);
         var form = (CloudForm)window.CurrentPage!;
@@ -209,6 +211,32 @@ public sealed class CloudPageTests : IDisposable
         Assert.Equal("https://biz.example.com", form.AddressBox.Text);
         window.ShowToday(); // left: the sign-in ends
         await TestData.SettleAsync();
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_section_leaves_room_for_the_servers_in_the_smallest_window()
+    {
+        Session.OpenSample();
+        CloudService.ShowSample(SampleCompany.Cloud, [.. SampleCompany.OfferedServers, SampleCompany.OfferedServers[0] with { Id = Guid.NewGuid(), ServerUrl = "https://third.example.com" }]);
+        var window = await TestData.WindowAsync();
+        (window.Width, window.Height) = (window.MinWidth, window.MinHeight);
+        window.ShowConnections();
+        foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
+        {
+            Avalonia.Application.Current!.RequestedThemeVariant = theme;
+            await TestData.SettleAsync();
+            var page = (ConnectionsPage)window.CurrentPage!;
+            Assert.True(page.List.Table.Bounds.Height >= 120, $"The table has only {page.List.Table.Bounds.Height}"); // its head and a row at least
+            Assert.Equal(3, page.Cloud.SignInButtons.Count);
+            TestData.Keep(window, $"small-connections-{theme}");
+            window.ShowCloud();
+            await TestData.SettleAsync();
+            TestData.Keep(window, $"small-cloud-{theme}");
+            window.ShowConnections();
+        }
+
+        Avalonia.Application.Current!.RequestedThemeVariant = ThemeVariant.Default;
         WindowTests.Close(window);
     }
 

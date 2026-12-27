@@ -17,13 +17,17 @@ namespace MatBiz.Pages;
 /// </summary>
 public sealed class CloudSection : UserControl
 {
-    /// <summary>Room for two servers and the beginning of the third, so it shows that there are more; the table above keeps its place in a small window.</summary>
-    private const double OffersHeight = 150;
+    /// <summary>Room for three servers, and in a small window for one and the beginning of the next, so it shows that there are more.</summary>
+    private const double MostHeight = 150, LeastHeight = 62;
+
+    /// <summary>What the connections above and the rest of this section need.</summary>
+    private const double HeightOfTheRest = 280;
 
     private readonly TextBlock _sentence = Ui.Text("", "MatText.Muted");
     private readonly MatIconLabel _action = new();
     private readonly StackPanel _offers = new();
     private readonly StackPanel _offered;
+    private readonly ScrollViewer _scroll;
 
     public CloudSection()
     {
@@ -31,11 +35,12 @@ public sealed class CloudSection : UserControl
         AutomationProperties.SetLiveSetting(_sentence, AutomationLiveSetting.Polite);
         ActionButton = new Button { Content = _action, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
         ActionButton.Click += (_, _) => Ui.MainOf(this)?.ShowCloud();
+        AutomationProperties.SetHelpText(ActionButton, "MatCloud"); // the page has another "Bearbeiten"
         var head = Row("cloud", new StackPanel { Children = { Ui.Text("MatCloud", weight: FontWeight.SemiBold), _sentence } }, ActionButton);
 
         // the room at the right is for the scroll bar
-        var scroll = new ScrollViewer { MaxHeight = OffersHeight, Margin = new Thickness(0, 0, -12, 0), Padding = new Thickness(0, 0, 12, 0), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = _offers };
-        _offered = new StackPanel { Children = { Ui.Line(new Thickness(0, 12)), Ui.Text(T("Server aus MatCloud", "Servers from MatCloud"), "MatText.FieldLabel"), scroll } };
+        _scroll = new ScrollViewer { MaxHeight = MostHeight, Margin = new Thickness(0, 0, -12, 0), Padding = new Thickness(0, 0, 12, 0), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = _offers };
+        _offered = new StackPanel { Children = { Ui.Line(new Thickness(0, 12)), Ui.Text(T("Server aus MatCloud", "Servers from MatCloud"), "MatText.FieldLabel"), _scroll } };
         Content = Ui.Card(new StackPanel { Children = { head, _offered } }, new Thickness(16, 12));
 
         Ui.WhileShown(this, () =>
@@ -59,6 +64,9 @@ public sealed class CloudSection : UserControl
 
     /// <summary>"Anmelden im Browser" of every offered server.</summary>
     internal IReadOnlyList<Button> SignInButtons { get; private set; } = [];
+
+    /// <summary>The connections come first: the page says how high the room for both is.</summary>
+    internal void FitInto(double height) => _scroll.MaxHeight = Math.Clamp(height - HeightOfTheRest, LeastHeight, MostHeight);
 
     private static DockPanel Row(string icon, Control words, Button action)
     {
@@ -97,6 +105,7 @@ public sealed class CloudSection : UserControl
             var name = Ui.Text(server.Title, weight: FontWeight.SemiBold);
             var host = Ui.Text(server.Host, "MatText.Muted");
             name.TextTrimming = host.TextTrimming = TextTrimming.CharacterEllipsis;
+            name.TextWrapping = host.TextWrapping = TextWrapping.NoWrap;
             var button = new Button { Tag = server, Content = new MatIconLabel("globe", T("Anmelden im Browser", "Sign in in the browser")), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
             AutomationProperties.SetHelpText(button, server.Host);
             button.Click += (_, _) => Ui.MainOf(this)?.SignInAt(server.ServerUrl);

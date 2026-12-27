@@ -38,7 +38,9 @@ public sealed class ConnectionsPage : UserControl
 
         _page.SetToolbar(List.Toolbar);
         Cloud.Margin = new Avalonia.Thickness(0, 16, 0, 0);
-        _page.Body = new DockPanel { Children = { Ui.Docked(Cloud, Dock.Bottom), new Panel { Children = { List.Table, _empty } } } };
+        var body = new DockPanel { Children = { Ui.Docked(Cloud, Dock.Bottom), new Panel { Children = { List.Table, _empty } } } };
+        body.SizeChanged += (_, e) => Cloud.FitInto(e.NewSize.Height);
+        _page.Body = body;
         _page.SetFooter(new MatActionBar { Children = { ConnectButton, OpenButton, EditButton, DisconnectButton } }, List.Pager);
         Content = _page;
 
