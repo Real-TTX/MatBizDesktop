@@ -65,8 +65,8 @@ public sealed class CloudTests : IDisposable
 
         _cloud.Approve();
         var account = await signIn;
-        Assert.Equal(account, CloudService.Account);
-        Assert.Equal((FakeCloud.Server, "anna@klangwerk.example", "Anna Berger", CloudState.Connected), (account!.ServerUrl, account.UserName, account.DisplayName, account.State));
+        Assert.Equal(account!.KeyId, CloudService.Account!.KeyId); // the sync that follows notes when MatCloud answered last
+        Assert.Equal((FakeCloud.Server, "anna@klangwerk.example", "Anna Berger", CloudState.Connected), (account.ServerUrl, account.UserName, account.DisplayName, account.State));
         Assert.True(CloudService.IsConnected);
 
         // what MatCloud got: the app, the program with its version, the name of this computer
