@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Platform;
+using MatCloud.Contract;
 
 [assembly: CollectionBehavior(DisableTestParallelization = true)]
 
@@ -26,6 +27,10 @@ internal sealed class TestData : IDisposable
         CacheKinds.Reset();
         Pause.ForTests = (time, ct) => time < TimeSpan.FromSeconds(3) ? Task.CompletedTask : Task.Delay(Timeout.Infinite, ct); // the sync goes on when a test says so (SyncNowAsync)
         AccessPolicy.UsePolicyReaderForTests(_ => false);
+        CloudKeys.UseStoreForTests(MatDesktop.MatTokenStore.InMemory());
+        CloudClient.UseHandlerForTests(new NoNetwork()); // a test that needs MatCloud makes a FakeCloud
+        CloudHandoff.Folder = Path.Combine(Folder, "handoff"); // never the one of MatLauncher
+        CloudService.Reset();
         LauncherLink.Folder = Path.Combine(Folder, "launcher");
         LauncherLink.Forget();
         FileSystemActions.ForTests = (_, _) => { };
@@ -36,11 +41,16 @@ internal sealed class TestData : IDisposable
 
     /// <summary>Before the first test, between two and after the last one: never the data folder of the person at this computer.</summary>
     [ModuleInitializer]
-    internal static void KeepOffTheRealData() => AppPaths.UseDirectoryForTests(Path.Combine(Path.GetTempPath(), "matbiz-tests", "between"));
+    internal static void KeepOffTheRealData()
+    {
+        AppPaths.UseDirectoryForTests(Path.Combine(Path.GetTempPath(), "matbiz-tests", "between"));
+        CloudHandoff.Folder = Path.Combine(Path.GetTempPath(), "matbiz-tests", "between-handoff");
+    }
 
     public void Dispose()
     {
         Task.Run(SyncService.StopAsync).GetAwaiter().GetResult(); // nothing of it runs on this thread
+        Task.Run(ServerDirectory.SettledAsync).GetAwaiter().GetResult();
         CacheKinds.Reset();
         Pause.ForTests = null;
         Database.Close();
@@ -49,6 +59,9 @@ internal sealed class TestData : IDisposable
         DeviceKeys.UseStoreForTests(null);
         ServerHttp.UseHandlerForTests(null);
         Session.Reset();
+        CloudKeys.UseStoreForTests(null);
+        CloudClient.UseHandlerForTests(null);
+        CloudService.Reset();
         LauncherLink.Folder = LauncherLink.DefaultFolder();
         LauncherLink.Forget();
         SettingsStore.Reset();

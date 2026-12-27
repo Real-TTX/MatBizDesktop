@@ -265,7 +265,7 @@ public sealed class WindowTests : IDisposable
             foreach (var open in new Action[] { Session.CloseSample, () => Session.OpenSample() })
             {
                 open();
-                foreach (var show in new Action[] { window.ShowToday, window.ShowSearch, window.ShowConnections, () => window.ShowConnection(ConnectionService.Current?.Id) })
+                foreach (var show in new Action[] { window.ShowToday, window.ShowSearch, window.ShowConnections, window.ShowCloud, () => window.ShowConnection(ConnectionService.Current?.Id) })
                 {
                     show();
                     await TestData.SettleAsync(2);
@@ -304,13 +304,15 @@ public sealed class WindowTests : IDisposable
         ModulePages.Register();
         Session.OpenSample();
         AppStore.Save(new Connection { Id = Guid.NewGuid(), ServerUrl = "https://a-server-with-a-long-name.example.com:8443", ServerName = "MatBiz", AccountName = "anna.with.a.long.name@example.com", State = ConnectionState.Lost }, "");
+        CloudService.ShowSample(SampleCompany.Cloud with { UserName = "anna.with.a.long.name@a-server-with-a-long-name.example.com" },
+            [.. SampleCompany.OfferedServers, new OfferedServer(Guid.NewGuid(), "https://another-server-with-a-very-long-name-that-goes-on.example.com:8443", "MatBiz", null, "")]);
         var window = await TestData.WindowAsync();
         (window.Width, window.Height) = (window.MinWidth, window.MinHeight);
         await TestData.UntilAsync(() => !window.IsLoading);
         foreach (var (name, show) in (IEnumerable<(string, Action)>)
                  [
                      .. ModulePagesOf(window).Select((page, index) => ($"{index:00}-{page.Page.Name}", page.Show)),
-                     ("today", window.ShowToday), ("search", () => SearchFor(window, "nord")), ("connections", window.ShowConnections), ("connection", () => window.ShowConnection(SampleCompany.Connection.Id)),
+                     ("today", window.ShowToday), ("search", () => SearchFor(window, "nord")), ("connections", window.ShowConnections), ("cloud", window.ShowCloud), ("connection", () => window.ShowConnection(SampleCompany.Connection.Id)),
                      ("general", () => window.ShowSettings(SettingsPage.GeneralTab)), ("updates", () => window.ShowSettings(SettingsPage.UpdatesTab)),
                      ("advanced", () => window.ShowSettings(SettingsPage.AdvancedTab)), ("about", window.ShowAbout),
                  ])

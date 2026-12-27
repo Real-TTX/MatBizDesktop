@@ -204,14 +204,17 @@ public sealed class ConnectionSignInTests : IDisposable
         window.ShowConnection(null);
         await TestData.SettleAsync();
         words.UnionWith(TextsOf(window));
-        Assert.Superset(new HashSet<string> { "Verbindungen", "Server", "Server verbinden", "Anmelden im Browser", "Prüfen", "Neu verbinden", "Trennen", "E-Mail", "Adresse", "Verbunden" }, words);
+        window.ShowCloud();
+        await TestData.SettleAsync();
+        words.UnionWith(TextsOf(window));
+        Assert.Superset(new HashSet<string> { "MatCloud", "Mit MatCloud verbinden", "Verbindungen", "Server", "Server verbinden", "Anmelden im Browser", "Prüfen", "Neu verbinden", "Trennen", "E-Mail", "Adresse", "Verbunden" }, words);
         WindowTests.Close(window);
 
         // and the words the family does not use stand in no text of the program
         var wrong = new Regex("\"[^\"\\n]*\\b(Entfernen|Abmelden|Benutzername|Bibliothek(en)?)\\b[^\"\\n]*\"");
         var offenders = Directory.EnumerateFiles(Path.Combine(Repository.Root, "src"), "*.*", SearchOption.AllDirectories)
             .Where(file => Path.GetExtension(file) is ".cs" or ".axaml" or ".json")
-            .Where(file => !Path.GetRelativePath(Repository.Root, file).Split(Path.DirectorySeparatorChar).Any(folder => folder is "MatDesktop" or "obj" or "bin"))
+            .Where(file => !Path.GetRelativePath(Repository.Root, file).Split(Path.DirectorySeparatorChar).Any(folder => folder is "MatDesktop" or "MatCloud" or "obj" or "bin"))
             .SelectMany(file => wrong.Matches(File.ReadAllText(file)).Select(match => $"{Path.GetFileName(file)}: {match.Value}"));
         Assert.Empty(offenders);
     }

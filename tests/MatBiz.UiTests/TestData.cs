@@ -5,6 +5,7 @@ using Avalonia.Threading;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Platform;
+using MatCloud.Contract;
 
 [assembly: CollectionBehavior(DisableTestParallelization = true)]
 [assembly: AvaloniaTestApplication(typeof(MatBiz.UiTests.TestApp))]
@@ -57,6 +58,10 @@ internal sealed class TestData : IDisposable
         Pause.ForTests = (time, ct) => time < TimeSpan.FromSeconds(3) ? Task.CompletedTask : Task.Delay(Timeout.Infinite, ct); // the sync goes on when a test says so (SyncNowAsync)
         AccessPolicy.UsePolicyReaderForTests(_ => false);
         AutostartService.UseInMemoryEntry(false);
+        CloudKeys.UseStoreForTests(MatDesktop.MatTokenStore.InMemory());
+        CloudClient.UseHandlerForTests(new MatBiz.Tests.NoNetwork()); // a test that needs MatCloud makes a FakeCloud
+        CloudHandoff.Folder = Path.Combine(Folder, "handoff"); // never the one of MatLauncher
+        CloudService.Reset();
         LauncherLink.Folder = Path.Combine(Folder, "launcher");
         LauncherLink.Forget();
         AppClock.Pin(null);
@@ -73,7 +78,11 @@ internal sealed class TestData : IDisposable
 
     /// <summary>Before the first test (the app reads its settings when it starts), between two and after the last one: never the data folder of the person at this computer.</summary>
     [ModuleInitializer]
-    internal static void KeepOffTheRealData() => AppPaths.UseDirectoryForTests(Path.Combine(Path.GetTempPath(), "matbiz-uitests", "between"));
+    internal static void KeepOffTheRealData()
+    {
+        AppPaths.UseDirectoryForTests(Path.Combine(Path.GetTempPath(), "matbiz-uitests", "between"));
+        CloudHandoff.Folder = Path.Combine(Path.GetTempPath(), "matbiz-uitests", "between-handoff");
+    }
 
     public static async Task<MainWindow> WindowAsync()
     {
@@ -118,6 +127,7 @@ internal sealed class TestData : IDisposable
     public void Dispose()
     {
         Task.Run(SyncService.StopAsync).GetAwaiter().GetResult(); // nothing of it runs on this thread
+        Task.Run(ServerDirectory.SettledAsync).GetAwaiter().GetResult();
         CacheKinds.Reset();
         Pause.ForTests = null;
         Ui.OpenExternalForTests = null;
@@ -127,6 +137,9 @@ internal sealed class TestData : IDisposable
         DeviceKeys.UseStoreForTests(null);
         ServerHttp.UseHandlerForTests(null);
         Session.Reset();
+        CloudKeys.UseStoreForTests(null);
+        CloudClient.UseHandlerForTests(null);
+        CloudService.Reset();
         LauncherLink.Folder = LauncherLink.DefaultFolder();
         LauncherLink.Forget();
         SettingsStore.Reset();

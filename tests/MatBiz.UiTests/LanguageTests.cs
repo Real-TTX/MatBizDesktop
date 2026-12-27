@@ -75,6 +75,18 @@ public sealed partial class LanguageTests : IDisposable
         await Look("Connection, new");
         form.ShowSample("https://biz.example.com", new MatDeviceStart("", "WXYZ-1234", "https://biz.example.com", 5, 600));
         await Look("Connection, code");
+        window.ShowCloud();
+        await Look("MatCloud, not signed in");
+        ((CloudForm)window.CurrentPage!).ShowSample(new CloudCode("ABCD-EFGH", "https://cloud.example.com"));
+        await Look("MatCloud, code");
+        window.ShowToday();
+        foreach (var offered in new[] { SampleCompany.OfferedServers, [SampleCompany.OfferedServers[0]] })
+        {
+            CloudService.ShowSample(SampleCompany.Cloud, offered);
+            await Look($"Today, {offered.Count} servers from MatCloud");
+        }
+
+        CloudService.ShowSample(null);
         Session.OpenSample();
         window.ShowToday();
         await TestData.UntilAsync(() => window.CurrentPage is TodayPage { Rows: 5 });
@@ -112,6 +124,24 @@ public sealed partial class LanguageTests : IDisposable
         await Look("Connection");
         window.ShowConnections();
         await Look("Connections");
+        foreach (var state in new[] { CloudState.Connected, CloudState.Lost, CloudState.SwitchedOff })
+        {
+            CloudService.ShowSample(SampleCompany.Cloud with { State = state, Notice = "In the words of MatCloud." }, SampleCompany.OfferedServers);
+            foreach (var show in new Action[] { window.ShowConnections, window.ShowCloud })
+            {
+                show();
+                await Look($"MatCloud, {state}");
+            }
+        }
+
+        var disconnectCloud = CloudViews.DisconnectAsync(window, CloudService.Account!);
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        await Look("Disconnect MatCloud", ConfirmDialog.Current!);
+        ConfirmDialog.Current!.Answer(true);
+        await TestData.UntilAsync(() => ConfirmDialog.Current is { LinkButton: not null });
+        await Look("Disconnect MatCloud only here", ConfirmDialog.Current!);
+        ConfirmDialog.Current!.Answer(true);
+        Assert.True(await disconnectCloud);
         foreach (var state in new[] { ConnectionState.Lost, ConnectionState.Refused })
         {
             AppStore.SetState(SampleCompany.Connection.Id, SampleCompany.Connection.KeyId, state);

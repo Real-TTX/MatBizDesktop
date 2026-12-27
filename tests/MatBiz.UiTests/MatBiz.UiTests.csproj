@@ -27,6 +27,7 @@
   <ItemGroup>
     <!-- the server of the tests, one class for both projects -->
     <Compile Include="..\MatBiz.Tests\FakeMatBiz.cs" Link="FakeMatBiz.cs" />
+    <Compile Include="..\MatBiz.Tests\FakeCloud.cs" Link="FakeCloud.cs" />
     <Compile Include="..\MatBiz.Tests\FakeNotes.cs" Link="FakeNotes.cs" />
     <Compile Include="..\MatBiz.Tests\FakeModules.cs" Link="FakeModules.cs" />
     <Compile Include="..\MatBiz.Tests\FakeDocuments.cs" Link="FakeDocuments.cs" />
