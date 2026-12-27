@@ -38,6 +38,7 @@ public partial class MainWindow : MatWindow
     private NavEntry? _left; // its page was open when the company changed; the menu of the new one has not said yet whether it is there
     private bool _isAsked; // whether what was typed may go
     private NavigationMethod? _askedFrom; // the keyboard was in the page before the question took it
+    private readonly Platform.ScanInput _scanner;
     private Control? _installing; // stands over the window while an update is started
     private bool _isEnterHeld;
     private object? _client; // the connection and company the pages belong to
@@ -92,17 +93,26 @@ public partial class MainWindow : MatWindow
             _sizeTimer.Start();
         };
 
+        _scanner = new Platform.ScanInput(this, () => ScanPage, OnScanned);
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, (_, e) => _isEnterHeld &= e.Key != Key.Enter, RoutingStrategies.Tunnel, handledEventsToo: true);
-        Deactivated += (_, _) => _isEnterHeld = false; // it is released in another window
+        Deactivated += (_, _) =>
+        {
+            _isEnterHeld = false; // it is released in another window
+            _scanner.Leave();
+        };
         // Esc last: an open list or menu closes first
         AddHandler(KeyDownEvent, OnKeyDownLast, RoutingStrategies.Bubble);
         UpdateCoordinator.Watch(this);
         UpdateCoordinator.Checked += OnUpdateChecked;
         Session.Changed += OnSessionChanged;
         Cache.Changed += OnCacheChanged;
+        SettingsService.Changed += OnSettingsChanged;
+        PrintFailures.Follow();
         Closed += (_, _) =>
         {
+            SettingsService.Changed -= OnSettingsChanged;
+            PrintFailures.Unfollow();
             _sizeTimer.Stop();
             UpdateCoordinator.Unwatch(this);
             UpdateCoordinator.Checked -= OnUpdateChecked;
@@ -148,6 +158,15 @@ public partial class MainWindow : MatWindow
 
     /// <summary>Somebody is in the middle of something an update by itself must wait for: input that nobody saved, or the sign-in at a server. Nobody is asked about the latter.</summary>
     internal bool IsInUse => HasUnsavedInput || _place.Page is ISignInPage { IsInUse: true };
+
+    /// <summary>
+    /// The page that takes a scan; null: the letters of a scanner are letters like any others there. The window's own pages have fields for addresses and names and nothing to scan, "Heute" and the
+    /// pages of the modules have.
+    /// </summary>
+    private object? ScanPage => _installing is null && Session.Company is not null && (_place.Entry is not null || _place.Page is TodayPage) ? _place.Page : null;
+
+    /// <summary>What was not printed (tests).</summary>
+    internal Controls.PrintFailureBar PrintFailureBar => PrintFailures;
 
     private Place? PlaceWithInput => HasInput(_place) ? _place : _history.FindLast(HasInput);
 
@@ -712,9 +731,23 @@ public partial class MainWindow : MatWindow
         base.OnClosing(e);
     }
 
+    private void OnSettingsChanged(object? sender, AppSettings settings) => Ui.Post(_scanner.Configure);
+
+    private void OnScanned(object page, string code)
+    {
+        if (page is IScanTarget target)
+        {
+            target.TakeScan(code);
+        }
+        else
+        {
+            Scans.Open(this, page, code);
+        }
+    }
+
     private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
     {
-        if (_installing is not null || IsHeldEnter(e))
+        if (_installing is not null || _scanner.TakesKey(e) || IsHeldEnter(e))
         {
             e.Handled = true;
             return;

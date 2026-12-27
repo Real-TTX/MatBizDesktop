@@ -20,7 +20,7 @@ namespace MatBiz.Pages;
 /// A line of a document on its own page: an item from the list or words of one's own, how many, at what price. "Speichern und nächste" goes on with the line after it, or with a new one, so a whole order
 /// is typed without the mouse. The document is saved as a whole each time; what the page does not show of the line goes back as it came.
 /// </summary>
-internal sealed class DocumentLineForm : FormPage
+internal sealed class DocumentLineForm : FormPage, IScanTarget
 {
     private readonly DocumentTypeInfo _type;
     private readonly RecordPicker? _item;
@@ -281,8 +281,30 @@ internal sealed class DocumentLineForm : FormPage
         .Select(item => (Item: item, Terms: PurchasingService.ConditionsOf(item.Id).FirstOrDefault(condition => condition.SupplierId == _document.ContactId))).OrderBy(entry => entry.Terms is null)
         .Select(entry => new PickEntry(entry.Item.Id, entry.Item.Name, string.Join(" · ", new[] { entry.Item.Number, entry.Terms?.SupplierSku, entry.Terms?.Price is { } price ? Formats.Money(price, entry.Terms.Currency) : null }.Where(word => !string.IsNullOrWhiteSpace(word)))));
 
-    /// <summary>The word a document has for the unit of an item: the server stores the words, not the key.</summary>
-    private static string? UnitOf(ItemDto item) => Lookups.LabelOf(Lookups.UnitList, item.Unit) is { } label && label != item.Unit ? label : item.UnitLabel;
+    /// <summary>In a new line that is still empty the scanned item is the picked one; into another one nobody scans by mistake.</summary>
+    public void TakeScan(string code)
+    {
+        try
+        {
+            if (_item is not { ChosenId: null, IsEffectivelyEnabled: true } || !string.IsNullOrWhiteSpace(_item.Text) || !string.IsNullOrWhiteSpace(_name.Text) || !CanChange || IsBusy)
+            {
+                Page.Message.Show(T("Speichere zuerst diese Position.", "Save this line first."), MatInfoSeverity.Info);
+            }
+            else if (ItemService.FindByCode(code) is not { } item)
+            {
+                Page.Message.Show(Scans.Unknown(code), MatInfoSeverity.Warning);
+            }
+            else
+            {
+                Page.Message.Hide();
+                _item.Pick(new PickEntry(item.Id, item.Name, item.Number));
+            }
+        }
+        catch (BusinessException exception)
+        {
+            Page.Message.Show(exception.Message, MatInfoSeverity.Warning);
+        }
+    }
 
     private async Task SaveAndGoOnAsync()
     {
@@ -368,7 +390,7 @@ internal sealed class DocumentLineForm : FormPage
         }
 
         (_name.Text, _description.Text, _itsName) = (item.Name, item.ShortDescription, item.Name);
-        ChoiceBox.Set(_unit, Lookups.Units().Select(unit => new ChoiceEntry(unit.Label, unit.Label)), UnitOf(item), "–");
+        ChoiceBox.Set(_unit, Lookups.Units().Select(unit => new ChoiceEntry(unit.Label, unit.Label)), ItemService.UnitWordOf(item), "–");
         ChoiceBox.Set(_rateClass, ItemService.RateClasses(item.RateClass).Select(rate => new ChoiceEntry(rate.Key, rate.Name)), item.RateClass);
         (_tiers, _tiersAnswer, _offer, _isPriceTyped) = ([], null, null, false);
         if (IsAgreed(id))

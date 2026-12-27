@@ -10,6 +10,7 @@ using MatBiz.Core.Business;
 using MatBiz.Core.Models;
 using MatBiz.Dialogs;
 using MatBiz.Domain.Documents;
+using MatBiz.Platform;
 using MatDesktop;
 
 namespace MatBiz.Pages;
@@ -220,6 +221,11 @@ internal sealed partial class DocumentForm
         while (wrong is not null);
 
         _attempts.Remove(action.Action);
+        if (action.Effect == DocumentEffect.Issue)
+        {
+            Printing.AfterIssue(document.TypeId, document.Id); // in the background: nobody waits, and nothing that goes wrong there is about the document
+        }
+
         var now = Record ?? document;
         Page.Message.Show(action.Effect switch
         {

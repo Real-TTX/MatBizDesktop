@@ -75,6 +75,8 @@ internal sealed class ItemsPage : RecordListPage<ItemDto>
             }
         };
         List.Toolbar.AddItem(_category);
+        LabelButton.Click += (_, _) => Ui.MainOf(this)?.Show(ItemPages.Key, new LabelPage(List.Table.SelectedItem));
+        Page.AddHeaderButton(LabelButton);
         _order = List.Toolbar.AddChoice(T("Sortierung", "Sort"), ["Name", T("Nummer", "Number"), T("Preis", "Price")], 120);
         List.Arrange = items => ItemService.Arrange(items, Filter);
         List.Table
@@ -84,6 +86,9 @@ internal sealed class ItemsPage : RecordListPage<ItemDto>
             .AddColumn(T("USt", "VAT"), "80", item => MatTable.TextCell(ItemService.PercentOf(item.RateClass) is { } percent ? Formats.Quantity(percent) + " %" : "–", "Mat.TextMuted"), alignRight: true)
             .AddColumn(T("Preis netto", "Net price"), "140", item => BizCells.Money(ItemService.NetPriceOf(item), isStrong: true), alignRight: true);
     }
+
+    /// <summary>"Etiketten", beginning with the chosen item.</summary>
+    internal Button LabelButton { get; } = Ui.Button("tag", T("Etiketten", "Labels"));
 
     /// <summary>What the list shows now.</summary>
     internal ItemFilter Filter => new(List.Toolbar.SearchText, _kind.SelectedIndex switch { 1 => ItemKind.Goods, 2 => ItemKind.Service, _ => null }, _chosenCategory, (ItemOrder)Math.Max(0, _order.SelectedIndex));
@@ -244,6 +249,8 @@ internal sealed class ItemForm : RecordForm<ItemDto>
         };
         _supplierTab.Content = Rows(Conditions, new MatActionBar { Margin = new Avalonia.Thickness(0, MatTokens.Size.Space3, 0, 0), Children = { ConditionLink } });
         Tabs = new TabControl { Items = { _generalTab, _priceTab, _stockTab, _supplierTab, _fieldTab } };
+        LabelButton.Click += (_, _) => Ui.MainOf(this)?.Show(ItemPages.Key, new LabelPage(Record));
+        Page.AddHeaderButton(LabelButton);
         Load(id, Tabs);
         if (isStock && _stockTab.IsVisible)
         {
@@ -254,6 +261,9 @@ internal sealed class ItemForm : RecordForm<ItemDto>
     internal override bool IsLoading => base.IsLoading || Prices.IsLoading || _stock.IsLoading;
 
     internal TabControl Tabs { get; }
+
+    /// <summary>The label of this item.</summary>
+    internal Button LabelButton { get; } = Ui.Button("tag", T("Etiketten", "Labels"));
 
     internal PartList<ItemPriceDto> Prices { get; }
 
@@ -325,7 +335,7 @@ internal sealed class ItemForm : RecordForm<ItemDto>
         ChoiceBox.Set(_priceMode, ChoiceBox.Of(mode => mode == PriceMode.Gross ? T("brutto", "gross") : T("netto", "net"), PriceMode.Net, PriceMode.Gross), input.PriceMode?.ToString(), input.PriceMode is null ? CompanyDefault : null);
         _purchasePrice.Text = Formats.Number(input.PurchasePrice, 2);
         _customFields.Show(input.CustomFields);
-        _furtherPrices.IsVisible = record is not null;
+        _furtherPrices.IsVisible = LabelButton.IsVisible = record is not null;
         var groups = ItemPages.PriceGroups();
         ChoiceBox.Set(_priceGroup, groups, ChoiceBox.KeyOf(_priceGroup), T("Ohne Preisgruppe", "No price group"));
         _priceGroup.IsVisible = groups.Count > 0;

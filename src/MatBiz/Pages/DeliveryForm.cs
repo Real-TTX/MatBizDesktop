@@ -9,6 +9,7 @@ using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
 using MatBiz.Dialogs;
 using MatBiz.Domain.Documents;
+using MatBiz.Platform;
 using MatDesktop;
 
 namespace MatBiz.Pages;
@@ -77,7 +78,9 @@ internal sealed class DeliveryForm : RecordForm<DeliveryDto>
                 Ui.MainOf(this)?.OpenRecord(DocumentKinds.Order, order);
             }
         };
-        SetFurtherButtons([IssueButton, PdfButton, OrderButton], [], [CancelButton]);
+        PrintButton.IsVisible = Printing.CanPrint(DocumentKinds.Delivery);
+        PrintButton.Click += async (_, _) => await DocumentPages.PrintAsync(Page, PrintButton, id);
+        SetFurtherButtons([IssueButton, PdfButton, PrintButton, OrderButton], [], [CancelButton]);
         Page.AddHeaderButton(_pill);
         Load(id, Tabs);
         _answer = new FreshAnswer(this, LoadAsync);
@@ -88,6 +91,8 @@ internal sealed class DeliveryForm : RecordForm<DeliveryDto>
     internal TabControl Tabs { get; }
 
     internal MatTable<DeliveryLineDto> Lines { get; }
+
+    internal Button PrintButton { get; } = Ui.Button("print", T("Drucken", "Print"));
 
     internal Button IssueButton { get; } = Ui.Button("lock", T("Ausstellen", "Issue"), "MatButton.Primary");
 
@@ -164,7 +169,7 @@ internal sealed class DeliveryForm : RecordForm<DeliveryDto>
         bool Offers(string action) => Record?.Actions.Any(known => known.Action == action) == true;
         (IssueButton.IsVisible, CancelButton.IsVisible) = (Offers(DeliveryActions.Issue), Offers(DeliveryActions.Cancel));
         IssueButton.IsEnabled = CancelButton.IsEnabled = !IsBusy && IsAtHome && SyncService.CanWrite;
-        PdfButton.IsEnabled = !IsBusy && IsAtHome && Record is not null;
+        PrintButton.IsEnabled = PdfButton.IsEnabled = !IsBusy && IsAtHome && Record is not null;
         OrderButton.IsVisible = Record?.OrderId is not null && DocumentKinds.Of(DocumentKinds.Order).IsReadable;
     }
 
@@ -212,6 +217,11 @@ internal sealed class DeliveryForm : RecordForm<DeliveryDto>
         if (await RunAsync(button, () => DeliveryService.RunAsync(delivery.Id, action, reason, delivery.Revision, attempt)))
         {
             _attempts.Remove(action);
+            if (isIssue)
+            {
+                Printing.AfterIssue(DocumentKinds.Delivery, delivery.Id);
+            }
+
             ShowAgain();
             Page.Message.Show(isIssue ? F("Ausgestellt als {0}.", "Issued as {0}.", Record?.Number ?? "") : T("Storniert.", "Cancelled."), MatInfoSeverity.Success);
         }

@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using MatBiz.Contracts.Documents;
+using MatBiz.Contracts.Items;
 using MatBiz.Contracts.Purchasing;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
@@ -20,7 +21,7 @@ namespace MatBiz.Pages;
 /// (<see cref="DocumentLineForm"/>); the head is saved before one is opened, so nothing typed is lost. A document that is final is shown and never changed. What can be done with it says the server
 /// (DocumentForm.Actions.cs).
 /// </summary>
-internal sealed partial class DocumentForm : RecordForm<DocumentDto>
+internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarget
 {
     /// <summary>From this width of the page on the card of the customer stands beside the document.</summary>
     internal const double WidthForSide = 860;
@@ -62,6 +63,12 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
     private readonly MatFormField _buyerReferenceField;
     private readonly ComboBox _priceMode;
     private readonly TextBlock _lineCount = new TextBlock { VerticalAlignment = VerticalAlignment.Center }.Themed("MatText.Muted");
+    private readonly StackPanel _scanHint = new()
+    {
+        Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center,
+        Children = { new BarcodeIcon(), Ui.Text(T("Scanner bereit", "Scanner ready"), "MatText.Muted") },
+    };
+    private readonly ScanQueue _scans;
     private readonly ContentControl _pill = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly TabItem _lineTab = new() { Header = T("Positionen", "Lines") };
     private readonly TabItem _headTab = new() { Header = T("Kopf", "Head") };
@@ -129,6 +136,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         };
         Input(Lines, () => string.Join('|', (_base.Lines ?? []).Select(line => $"{line.Id:N}{line.UnitPrice}")));
 
+        _scans = new ScanQueue(AddScannedAsync, Page);
         _lineTab.Content = LineTab();
         _exemptionField = Fields.Add("exemptionReason", T("Grund der Befreiung *", "Reason for the exemption *"), _exemption, tab: _headTab);
         _buyerReferenceField = Fields.Add("buyerReference", T("Leitweg-ID", "Buyer reference"), _buyerReference, tab: _headTab);
@@ -205,7 +213,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         _answer = new FreshAnswer(this, LoadAsync);
     }
 
-    internal override bool IsLoading => base.IsLoading || _answer.IsAsking || !_taking.IsCompleted || !_pricing.IsCompleted || _papers > 0 || Receipts?.IsLoading == true;
+    internal override bool IsLoading => base.IsLoading || _scans.IsRunning || _answer.IsAsking || !_taking.IsCompleted || !_pricing.IsCompleted || _papers > 0 || Receipts?.IsLoading == true;
 
     internal TabControl Tabs { get; }
 
@@ -252,6 +260,9 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
     internal AddressBox BillingAddress => _billing;
 
     internal CalendarDatePicker DateBox => _documentDate;
+
+    /// <summary>"Scanner bereit" stands above the lines (tests).</summary>
+    internal bool IsReadyToScan => _scanHint.IsVisible;
 
     internal DocumentDto? Document => Record;
 
@@ -439,9 +450,11 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
     {
         Avalonia.Automation.AutomationProperties.SetName(_priceMode, T("Preise", "Prices"));
         ToolTip.SetTip(_priceMode, T("Preise netto oder brutto", "Prices net or gross"));
-        var above = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 10) };
+        var above = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(0, 0, 0, 10) };
+        ToolTip.SetTip(_scanHint, T("Ein gescannter Artikel kommt in die Positionen.", "A scanned item goes into the lines."));
         above.Children.Add(Ui.Cell(_lineCount, 0, 0));
-        above.Children.Add(Ui.Cell(_priceMode, 0, 1));
+        above.Children.Add(Ui.Cell(_scanHint, 0, 1));
+        above.Children.Add(Ui.Cell(_priceMode, 0, 2));
         var below = new Grid { ColumnDefinitions = new ColumnDefinitions("*,24,Auto"), Margin = new Thickness(0, 18, 0, 0) };
         var closing = Fields.Add("closingText", T("Bemerkung auf dem Beleg", "Note on the document"), _closing, tab: _lineTab);
         closing.VerticalAlignment = VerticalAlignment.Top;
@@ -649,6 +662,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         var canChange = CanChange && IsDraft && Tabs.IsEnabled;
         Lines.Currency = Currency;
         Lines.Show(rows, showsTax ?? Lines.ShowsTax, canChange, canChange && !IsCounter, chosen);
+        _scanHint.IsVisible = canChange && !IsCounter;
         _lineCount.Text = (rows.Count == 1 ? T("1 Position", "1 line") : F("{0} Positionen", "{0} lines", rows.Count))
             + " · " + (input.PriceMode == PriceMode.Gross ? T("Preise brutto", "gross prices") : T("Preise netto", "net prices"));
     }
@@ -815,6 +829,49 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>
         {
             Ui.MainOf(this)?.Show(_type.MenuKey, new DocumentLineForm(document, line, kind) { Saved = id => _savedLine = id });
         }
+    }
+
+    /// <summary>
+    /// An item was scanned: one more in its line, or a line of its own. As before the page of a line opens, what is typed in the head is saved first, and the line goes the same way as one from there
+    /// (<see cref="DocumentScans"/>). It belongs to this document, also when another page is open by then.
+    /// </summary>
+    public void TakeScan(string code)
+    {
+        if (!IsAtHome || !CanChange || !IsDraft || IsCounter)
+        {
+            Page.Message.Show(ReasonNotToSave ?? Note ?? Scans.NothingHere, MatInfoSeverity.Warning);
+            return;
+        }
+
+        _scans.Add(code);
+    }
+
+    private async Task<bool> AddScannedAsync(ItemDto item, WriteAttempt attempt)
+    {
+        await IdleAsync();
+        if (!IsAtHome || ((IsNew || HasUnsavedInput) && !await SaveNowAsync()) || Record is not { } document)
+        {
+            return false; // the page says what is missing in the head
+        }
+
+        DocumentScan? done = null;
+        if (!await RunAsync(null, async () => done = await DocumentScans.AddAsync(document, item, attempt)) || done is null)
+        {
+            return false;
+        }
+
+        Tabs.SelectedItem = _lineTab;
+        ShowLines(chosen: done.Line);
+        if (done.HasPrice)
+        {
+            Page.Message.Show(F("„{0}“: {1} {2}", "“{0}”: {1} {2}", item.Name, Formats.Quantity(done.Quantity), ItemService.UnitWordOf(item)).TrimEnd(), MatInfoSeverity.Success);
+        }
+        else
+        {
+            Page.Message.Show(F("„{0}“ hat keinen Preis, trag ihn in der Position ein.", "“{0}” has no price, enter it in the line.", item.Name), MatInfoSeverity.Warning);
+        }
+
+        return true;
     }
 
     /// <summary>A line goes up or down; the document is saved with the rest of what is typed.</summary>

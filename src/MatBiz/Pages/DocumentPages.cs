@@ -77,9 +77,17 @@ internal static class DocumentPages
         }
     }
 
-    /// <summary>Asks, names the printer, and prints. What went wrong or that it is done says the page.</summary>
+    /// <summary>
+    /// Prints: at once where the settings name a printer for this kind of document, else after a question that names the usual one. What went wrong or that it is done says the page.
+    /// </summary>
     public static async Task PrintAsync(MatPage page, Button button, Guid id)
     {
+        if (DocumentService.RowOf(id) is { } known && PrintOptions.Of(known.TypeId) is { Printer: { } chosen } options)
+        {
+            await SendAsync(page, button, id, options, chosen);
+            return;
+        }
+
         if (Printing.DefaultPrinter is not { } printer)
         {
             page.Message.Show(Printing.NoPrinter, MatInfoSeverity.Error);
@@ -89,14 +97,19 @@ internal static class DocumentPages
         var title = DocumentService.RowOf(id) is { } row ? DocumentService.TitleOf(row) : T("Beleg", "Document");
         if (await ConfirmDialog.AskAsync(Ui.WindowOf(page), F("„{0}“ drucken?", "Print “{0}”?", title), F("Der Beleg geht an „{0}“.", "The document goes to “{0}”.", printer), T("Drucken", "Print"), icon: "print"))
         {
-            try
-            {
-                await PageActions.RunAsync(page, () => Printing.PrintDocumentAsync(id), F("An „{0}“ gesendet.", "Sent to “{0}”.", printer), button: button);
-            }
-            catch (OperationCanceledException)
-            {
-                // the printer asked where to put the file, and the person thought better of it: nothing went wrong and nothing was sent
-            }
+            await SendAsync(page, button, id, new PrintOptions(printer), printer);
+        }
+    }
+
+    private static async Task SendAsync(MatPage page, Button button, Guid id, PrintOptions options, string printer)
+    {
+        try
+        {
+            await PageActions.RunAsync(page, () => PrintQueue.RunAsync(Printing.TaskOf(id, options)), F("An „{0}“ gesendet.", "Sent to “{0}”.", printer), button: button);
+        }
+        catch (OperationCanceledException)
+        {
+            // the printer asked where to put the file, and the person thought better of it: nothing went wrong and nothing was sent
         }
     }
 

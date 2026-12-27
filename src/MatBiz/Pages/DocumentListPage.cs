@@ -1,11 +1,13 @@
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Platform.Storage;
 using MatBiz.Contracts.Invoicing;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
 using MatBiz.Domain.Documents;
+using MatBiz.Platform;
 using MatDesktop;
 
 namespace MatBiz.Pages;
@@ -70,7 +72,7 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
             }
         };
         ToolTip.SetTip(PrintButton, Shortcuts.Name("P"));
-        PrintButton.IsVisible = Type.HasPrices; // it is printed from the pictures of its pages, and of the others there are none
+        PrintButton.IsVisible = Printing.CanPrint(Type.Type);
         ReceiveButton.IsVisible = Type.IsPurchase;
         ReceiveButton.Click += (_, _) =>
         {
@@ -101,6 +103,13 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
             }
         };
         Content = _split;
+        if (Type.IsPurchase)
+        {
+            DragDrop.SetAllowDrop(this, true);
+            AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = CanTakeFiles && e.DataTransfer.Contains(DataFormat.File) ? DragDropEffects.Copy : DragDropEffects.None);
+            AddHandler(DragDrop.DropEvent, async (_, e) => await TakeFilesAsync([.. (e.DataTransfer.TryGetFiles() ?? []).Select(file => file.TryGetLocalPath()).OfType<string>()]));
+        }
+
         if (_types.Any(type => type.HasDueDate))
         {
             _period.SelectedIndex = (int)DocumentPeriod.Last30Days;
@@ -166,6 +175,36 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         if (List.Table.SelectedItem is { } row)
         {
             DocumentPages.Open(this, row);
+        }
+    }
+
+    private static bool CanTakeFiles => InboxFolderService.IsOffered && InboxFolderService.IsAllowed && SyncService.CanWrite;
+
+    /// <summary>Invoices of suppliers dropped onto the page become drafts, as those of the incoming folder do; the files stay where they are.</summary>
+    internal async Task TakeFilesAsync(IReadOnlyList<string> paths)
+    {
+        if (_isBusy || paths.Count == 0 || !Type.IsPurchase)
+        {
+            return;
+        }
+
+        _isBusy = true;
+        UpdateActions();
+        try
+        {
+            Page.Message.Show(T("Wird hochgeladen …", "Uploading …"), MatInfoSeverity.Info);
+            var report = await InboxFolderService.SendAsync(paths);
+            var left = report.Left.Count switch { 0 => "", 1 => $"{report.Left[0].Name}: {report.Left[0].Reason}", var count => F("{0} Dateien gingen nicht: {1}", "{0} files did not work: {1}", count, report.Left[0].Reason) };
+            Page.Message.Show($"{report.Text} {left}".Trim(), report.Refused.Count + report.Left.Count > 0 ? MatInfoSeverity.Warning : MatInfoSeverity.Success);
+        }
+        catch (BusinessException exception)
+        {
+            Page.Message.Show(exception.Message, MatInfoSeverity.Error);
+        }
+        finally
+        {
+            _isBusy = false;
+            UpdateActions();
         }
     }
 

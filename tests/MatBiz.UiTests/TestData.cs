@@ -66,12 +66,22 @@ internal sealed class TestData : IDisposable
         LauncherLink.Forget();
         AppClock.Pin(null);
         Ui.OpenExternalForTests = Opened.Add;
+        InboxFolderService.Reset();
+        NoticeSources.Reset();
+        PrintQueue.Reset();
+        KeyClock.ForTests = () => TimeSpan.FromSeconds(++_keys); // whoever types in a test is no scanner, however fast the test is
+        NoticeWindows.ForTests = (notice, open) => Shown.Add((notice, open)); // no window beside the one of the test
         Printing.UseForTests(Printer); // no test ever reaches a printer of this computer
     }
+
+    private long _keys;
 
     public string Folder { get; }
 
     public List<string> Opened { get; } = [];
+
+    /// <summary>The notices that came up, each with what a click on it does.</summary>
+    public List<(Notice Notice, Action Open)> Shown { get; } = [];
 
     /// <summary>The usual printer of the tests; it keeps what it was sent.</summary>
     public MemoryPrinter Printer { get; } = new("Brother HL-L2350DW");
@@ -126,6 +136,12 @@ internal sealed class TestData : IDisposable
 
     public void Dispose()
     {
+        InboxFolderService.Reset();
+        NoticeSources.Reset();
+        NoticeWindows.Stop();
+        NoticeWindows.ForTests = null;
+        KeyClock.ForTests = null;
+        PrintQueue.Reset();
         Task.Run(SyncService.StopAsync).GetAwaiter().GetResult(); // nothing of it runs on this thread
         Task.Run(ServerDirectory.SettledAsync).GetAwaiter().GetResult();
         CacheKinds.Reset();

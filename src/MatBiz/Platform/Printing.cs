@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.IO.Compression;
+using System.Text;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Avalonia;
@@ -14,7 +17,34 @@ namespace MatBiz.Platform;
 /// <param name="Title">What stands in the queue of the printer (the number of the document).</param>
 /// <param name="Pages">A picture for each page; empty when there is a <paramref name="Pdf"/>.</param>
 /// <param name="Pdf">The PDF; null: the pictures count.</param>
-internal sealed record PrintJob(string Printer, string Title, IReadOnlyList<byte[]> Pages, byte[]? Pdf);
+internal sealed record PrintJob(string Printer, string Title, IReadOnlyList<byte[]> Pages, byte[]? Pdf)
+{
+    /// <summary>The paper source, as the printer calls it; null: the printer decides.</summary>
+    public string? Source { get; init; }
+
+    public int Copies { get; init; } = 1;
+
+    /// <summary>The dots of the <see cref="Pages"/> for each inch: that is how big they are.</summary>
+    public int Dpi { get; init; } = DocumentService.PrintDpi;
+
+    /// <summary>The size of the paper; null: the one the printer has.</summary>
+    public PaperSize? Paper { get; init; }
+}
+
+/// <summary>A size in millimetres.</summary>
+internal sealed record PaperSize(double Width, double Height);
+
+/// <summary>A tray of a printer.</summary>
+/// <param name="Key">What the printer calls it.</param>
+/// <param name="Name">What a person reads.</param>
+internal sealed record PaperSource(string Key, string Name);
+
+/// <summary>Where a document goes; null for the printer: the usual one.</summary>
+internal sealed record PrintOptions(string? Printer = null, string? Source = null, int Copies = 1)
+{
+    /// <summary>What the settings say about a type of document.</summary>
+    public static PrintOptions Of(string type) => PrintSettings.Of(type) is var known ? new PrintOptions(known.Printer, known.Source, known.Copies) : new PrintOptions();
+}
 
 /// <summary>The printers of the computer; the tests put another one in its place and nothing is ever printed there.</summary>
 internal interface IPrintSystem
@@ -24,6 +54,15 @@ internal interface IPrintSystem
 
     /// <summary>It takes the PDF as it is.</summary>
     bool TakesPdf { get; }
+
+    /// <summary>The names of all printers.</summary>
+    IReadOnlyList<string> Printers();
+
+    /// <summary>The trays of a printer; none when it does not tell.</summary>
+    IReadOnlyList<PaperSource> SourcesOf(string printer);
+
+    /// <summary>How many dots a printer makes on an inch; 0 when it does not tell.</summary>
+    int DpiOf(string printer);
 
     void Print(PrintJob job);
 }
@@ -39,7 +78,20 @@ internal sealed class MemoryPrinter(string? name) : IPrintSystem
     public bool TakesPdf { get; init; }
 
     /// <summary>What goes wrong when it is given a job; null: nothing.</summary>
-    public Exception? Fault { get; init; }
+    public Exception? Fault { get; set; }
+
+    /// <summary>The printers of the computer beside the usual one.</summary>
+    public IReadOnlyList<string> Others { get; init; } = [];
+
+    public IReadOnlyList<PaperSource> Sources { get; init; } = [];
+
+    public int Dpi { get; init; } = 300;
+
+    public IReadOnlyList<string> Printers() => name is null ? Others : [name, .. Others];
+
+    public IReadOnlyList<PaperSource> SourcesOf(string printer) => Sources;
+
+    public int DpiOf(string printer) => Dpi;
 
     public void Print(PrintJob job)
     {
@@ -68,6 +120,95 @@ internal static class PrintPages
     public static bool NeedsTurn(double sheetWidth, double sheetHeight, double pageWidth, double pageHeight) =>
         sheetWidth > 0 && sheetHeight > 0 && ((pageWidth > pageHeight && sheetWidth < sheetHeight) || (pageWidth < pageHeight && sheetWidth > sheetHeight));
 
+    /// <summary>So many letters has the name of a tray (DC_BINNAMES).</summary>
+    internal const int BinName = 24;
+
+    // where the wishes stand in a DEVMODEW, and the bits that say they are meant
+    private const int Fields = 72;
+    private const int PaperKind = 78;
+    private const int PaperLength = 80;
+    private const int PaperWidth = 82;
+    private const int CopyCount = 86;
+    private const int DefaultSource = 88;
+    private const int Collate = 100;
+    private const short OwnPaper = 256;
+
+    /// <summary>The names in what EnumPrinters answers at level 4: for each printer the address of its name, the one of its server and a number.</summary>
+    public static IReadOnlyList<string> NamesIn(nint room, int count) =>
+        [.. Enumerable.Range(0, count).Select(printer => Marshal.PtrToStringUni(Marshal.ReadIntPtr(room, printer * 3 * IntPtr.Size))).OfType<string>().Where(name => name.Length > 0)];
+
+    /// <summary>The trays with their names, each in a field of <see cref="BinName"/> letters.</summary>
+    public static IReadOnlyList<PaperSource> SourcesIn(ushort[] numbers, ushort[] names) =>
+        [.. numbers.Select((number, place) => new PaperSource(number.ToString(CultureInfo.InvariantCulture), NameAt(names, place)) is { Name.Length: > 0 } source ? source
+            : new PaperSource(number.ToString(CultureInfo.InvariantCulture), number.ToString(CultureInfo.InvariantCulture)))];
+
+    /// <summary>Writes the wishes of a job into the settings of a printer (DEVMODEW).</summary>
+    public static void Wish(byte[] mode, string? source, int copies, PaperSize? paper)
+    {
+        ArgumentNullException.ThrowIfNull(mode);
+        var fields = BitConverter.ToUInt32(mode, Fields);
+        if (short.TryParse(source, NumberStyles.Integer, CultureInfo.InvariantCulture, out var bin) || (ushort.TryParse(source, NumberStyles.Integer, CultureInfo.InvariantCulture, out var high) && (bin = (short)high) != 0))
+        {
+            Write(DefaultSource, bin, 0x200);
+        }
+
+        if (copies > 1)
+        {
+            Write(CopyCount, (short)copies, 0x100);
+            Write(Collate, 1, 0x8000); // a document as a whole, and then once more
+        }
+
+        if (paper is not null)
+        {
+            Write(PaperKind, OwnPaper, 0x2);
+            Write(PaperLength, (short)Math.Round(paper.Height * 10), 0x4);
+            Write(PaperWidth, (short)Math.Round(paper.Width * 10), 0x8);
+        }
+
+        BitConverter.TryWriteBytes(mode.AsSpan(Fields), fields);
+
+        void Write(int place, short value, uint field)
+        {
+            BitConverter.TryWriteBytes(mode.AsSpan(place), value);
+            fields |= field;
+        }
+    }
+
+    private static string NameAt(ushort[] names, int place)
+    {
+        var letters = MemoryMarshal.Cast<ushort, char>(names.AsSpan(place * BinName, BinName));
+        var end = letters.IndexOf('\0');
+        return new string(end < 0 ? letters : letters[..end]).Trim();
+    }
+
+    /// <summary>The picture as rows of blue, green, red and one byte that means nothing to GDI.</summary>
+    public static (byte[] Pixels, PixelSize Size) Decode(byte[] page)
+    {
+        using var stream = new MemoryStream(page);
+        using var picture = WriteableBitmap.Decode(stream);
+        using var frame = picture.Lock();
+        if (frame.Format != Avalonia.Platform.PixelFormat.Bgra8888)
+        {
+            using var copy = new WriteableBitmap(picture.PixelSize, picture.Dpi, Avalonia.Platform.PixelFormat.Bgra8888, Avalonia.Platform.AlphaFormat.Premul);
+            using var target = copy.Lock();
+            picture.CopyPixels(target, Avalonia.Platform.AlphaFormat.Premul);
+            return Rows(target);
+        }
+
+        return Rows(frame);
+
+        static (byte[], PixelSize) Rows(Avalonia.Platform.ILockedFramebuffer frame)
+        {
+            var pixels = new byte[frame.Size.Width * 4 * frame.Size.Height];
+            for (var row = 0; row < frame.Size.Height; row++)
+            {
+                Marshal.Copy(frame.Address + (row * frame.RowBytes), pixels, row * frame.Size.Width * 4, frame.Size.Width * 4);
+            }
+
+            return (pixels, frame.Size);
+        }
+    }
+
     /// <summary>The picture turned by a quarter to the right: its left edge is the upper one then. Four bytes a point, row by row.</summary>
     public static (byte[] Pixels, PixelSize Size) Turn(byte[] pixels, PixelSize size)
     {
@@ -87,7 +228,9 @@ internal static class PrintPages
     }
 }
 
-/// <summary>Prints a document as the server draws it on the usual printer of the computer. Nobody is asked here: the page does that before, and names the printer.</summary>
+/// <summary>
+/// Prints a document as the server draws it, or pictures of labels, on a printer of the computer. Nobody is asked here: that does the page, when no printer is chosen in the settings.
+/// </summary>
 internal static class Printing
 {
     private static IPrintSystem? _system;
@@ -97,13 +240,55 @@ internal static class Printing
 
     private static IPrintSystem Printers => _system ??= OperatingSystem.IsWindows() ? new WindowsPrinting() : new CupsPrinting();
 
-    /// <summary>Sends the document to the usual printer; its name is the answer.</summary>
+    /// <summary>The labels are drawn finer than this on no printer.</summary>
+    private const int FinestDpi = 600;
+
+    /// <summary>The names of the printers, in the order of the alphabet; none when the system does not tell.</summary>
+    public static IReadOnlyList<string> Names() => Quietly(() => Printers.Printers(), "The printers") is { } names ? [.. names.Distinct().Order(StringComparer.CurrentCultureIgnoreCase)] : [];
+
+    /// <summary>The trays of a printer; none when it does not tell.</summary>
+    public static IReadOnlyList<PaperSource> SourcesOf(string printer) => Quietly(() => Printers.SourcesOf(printer), "The paper sources") ?? [];
+
+    /// <summary>The dots for an inch the pictures for a printer are drawn with: its own, so that every bar ends where one of its dots does.</summary>
+    public static int DpiOf(string printer)
+    {
+        var own = Quietly(() => (int?)Printers.DpiOf(printer), "The dots of a printer") is { } dpi and >= 100 ? dpi : DocumentService.PrintDpi;
+        var share = 1;
+        while (own / share > FinestDpi)
+        {
+            share++;
+        }
+
+        return own / share;
+    }
+
+    /// <summary>This computer can print this type: Windows gets the pictures of the pages, and the server draws none of a delivery note.</summary>
+    public static bool CanPrint(string type) => Printers.TakesPdf || DocumentKinds.Find(type) is { HasPrices: true };
+
+    /// <summary>A document as a job for the <see cref="PrintQueue"/>. It belongs to the company that is open now: once another one is, it is not printed.</summary>
+    public static PrintTask TaskOf(Guid id, PrintOptions? options = null)
+    {
+        var (title, place) = (TitleOf(id), (Session.ConnectionId, Session.Company?.Id));
+        return new PrintTask(title, id, ct => (Session.ConnectionId, Session.Company?.Id) == place ? PrintDocumentAsync(id, options, ct)
+            : throw new BusinessException(T("Der Beleg gehört zu einer anderen Firma.", "The document belongs to another company.")));
+    }
+
+    /// <summary>"Beim Ausstellen drucken": hands a document that was just issued to the queue, when the settings say so. Nothing that goes wrong there changes the document.</summary>
+    public static void AfterIssue(string type, Guid id)
+    {
+        if (PrintSettings.Of(type) is { WhenIssued: true, Printer: not null } && CanPrint(type))
+        {
+            PrintQueue.Enqueue(TaskOf(id, PrintOptions.Of(type)));
+        }
+    }
+
+    /// <summary>Sends the document to a printer; its name is the answer.</summary>
     /// <exception cref="BusinessException">There is no printer, the server did not give the pages, or the printer did not take them.</exception>
-    public static async Task<string> PrintDocumentAsync(Guid id, CancellationToken ct = default)
+    public static async Task<string> PrintDocumentAsync(Guid id, PrintOptions? options = null, CancellationToken ct = default)
     {
         var system = Printers;
-        var printer = await Task.Run(() => system.DefaultPrinter, ct) ?? throw new BusinessException(NoPrinter);
-        var title = DocumentService.RowOf(id) is { } row ? DocumentService.TitleOf(row) : T("Beleg", "Document");
+        var printer = options?.Printer ?? await Task.Run(() => system.DefaultPrinter, ct) ?? throw new BusinessException(NoPrinter);
+        var title = TitleOf(id);
         PrintJob job;
         if (system.TakesPdf)
         {
@@ -116,17 +301,48 @@ internal static class Printing
             job = new PrintJob(printer, title, pages.Value?.Images ?? throw NotHere(pages.State), null);
         }
 
+        await SendAsync(system, job with { Source = options?.Source, Copies = Math.Max(1, options?.Copies ?? 1) }, ct);
+        return printer;
+    }
+
+    /// <summary>Sends pictures to a printer, each on a sheet of its own size.</summary>
+    /// <param name="title">What stands in the queue of the printer.</param>
+    /// <param name="images">The pictures (PNG).</param>
+    /// <param name="printer">The printer.</param>
+    /// <param name="size">The size of a sheet.</param>
+    /// <param name="dpi">The dots of the pictures for each inch.</param>
+    /// <param name="ct">Ends the waiting.</param>
+    /// <exception cref="BusinessException">The printer did not take them.</exception>
+    public static Task PrintImagesAsync(string title, IReadOnlyList<byte[]> images, string printer, PaperSize size, int dpi, CancellationToken ct = default) =>
+        SendAsync(Printers, new PrintJob(printer, title, images, null) { Paper = size, Dpi = dpi }, ct);
+
+    private static async Task SendAsync(IPrintSystem system, PrintJob job, CancellationToken ct)
+    {
         try
         {
             await Task.Run(() => system.Print(job), ct);
         }
         catch (Exception exception) when (exception is not (BusinessException or OperationCanceledException))
         {
-            Log.Error("A document was not printed", exception);
-            throw new BusinessException(F("„{0}“ hat den Auftrag nicht angenommen.", "“{0}” did not take the job.", printer));
+            Log.Error("A job was not printed", exception);
+            throw new BusinessException(F("„{0}“ hat den Auftrag nicht angenommen.", "“{0}” did not take the job.", job.Printer));
         }
+    }
 
-        return printer;
+    private static string TitleOf(Guid id) => DocumentService.RowOf(id) is { } row ? DocumentService.TitleOf(row) : T("Beleg", "Document");
+
+    /// <summary>What the printing system says about itself is good to know and nothing to fail at.</summary>
+    private static TAnswer? Quietly<TAnswer>(Func<TAnswer> ask, string what)
+    {
+        try
+        {
+            return ask();
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            Log.Info($"{what} are not known: {exception.GetType().Name}");
+            return default;
+        }
     }
 
     /// <summary>What a page says when the computer has no usual printer.</summary>
@@ -167,6 +383,13 @@ internal sealed partial class WindowsPrinting : IPrintSystem
     private const int PhysicalOffsetY = 113;
     private const int Halftone = 4;
     private const uint SrcCopy = 0x00CC0020;
+    private const int LocalPrinters = 2;
+    private const int ConnectedPrinters = 4;
+    private const ushort BinNumbers = 6;
+    private const ushort BinNames = 12;
+    private const ushort MostCopies = 18;
+    private const int InBuffer = 8;
+    private const int OutBuffer = 2;
 
     public string? DefaultPrinter
     {
@@ -186,9 +409,95 @@ internal sealed partial class WindowsPrinting : IPrintSystem
 
     public bool TakesPdf => false;
 
+    public IReadOnlyList<string> Printers()
+    {
+        _ = EnumPrinters(LocalPrinters | ConnectedPrinters, null, 4, 0, 0, out var size, out _); // says how much room the names need
+        if (size <= 0)
+        {
+            return [];
+        }
+
+        var room = Marshal.AllocHGlobal(size); // the names stand behind the rows, and the rows point at them: nothing may move
+        try
+        {
+            Demand(EnumPrinters(LocalPrinters | ConnectedPrinters, null, 4, room, size, out _, out var count), "EnumPrinters");
+            return PrintPages.NamesIn(room, count);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(room);
+        }
+    }
+
+    public IReadOnlyList<PaperSource> SourcesOf(string printer)
+    {
+        var count = DeviceCapabilities(printer, null, BinNumbers, null, 0);
+        if (count <= 0)
+        {
+            return [];
+        }
+
+        var (numbers, names) = (new ushort[count], new ushort[count * PrintPages.BinName]);
+        return DeviceCapabilities(printer, null, BinNumbers, numbers, 0) == count && DeviceCapabilities(printer, null, BinNames, names, 0) == count ? PrintPages.SourcesIn(numbers, names) : [];
+    }
+
+    public int DpiOf(string printer)
+    {
+        var device = CreateDC(null, printer, null, null);
+        if (device == 0)
+        {
+            return 0;
+        }
+
+        try
+        {
+            return GetDeviceCaps(device, LogPixelsX);
+        }
+        finally
+        {
+            _ = DeleteDC(device);
+        }
+    }
+
     public void Print(PrintJob job)
     {
-        var printer = CreateDC(null, job.Printer, null, 0);
+        // a printer that makes several copies by itself gets the document once
+        var isCopying = job.Copies == 1 || DeviceCapabilities(job.Printer, null, MostCopies, null, 0) >= job.Copies;
+        var wishes = WishesOf(job, isCopying ? job.Copies : 1);
+        for (var copy = isCopying ? job.Copies : 1; copy <= job.Copies; copy++)
+        {
+            PrintOnce(job, wishes);
+        }
+    }
+
+    /// <summary>The settings of the printer with the wishes of the job in them; null: it stays as it is set up.</summary>
+    private static byte[]? WishesOf(PrintJob job, int copies)
+    {
+        if (job.Source is null && copies == 1 && job.Paper is null)
+        {
+            return null;
+        }
+
+        Demand(OpenPrinter(job.Printer, out var printer, 0), "OpenPrinter");
+        try
+        {
+            var size = DocumentProperties(0, printer, job.Printer, null, null, 0);
+            Demand(size > 0, "DocumentProperties");
+            var mode = new byte[size];
+            Demand(DocumentProperties(0, printer, job.Printer, mode, null, OutBuffer) >= 0, "DocumentProperties");
+            PrintPages.Wish(mode, job.Source, copies, job.Paper);
+            Demand(DocumentProperties(0, printer, job.Printer, mode, mode, InBuffer | OutBuffer) >= 0, "DocumentProperties"); // the driver takes what it can
+            return mode;
+        }
+        finally
+        {
+            _ = ClosePrinter(printer);
+        }
+    }
+
+    private static void PrintOnce(PrintJob job, byte[]? wishes)
+    {
+        var printer = CreateDC(null, job.Printer, null, wishes);
         if (printer == 0)
         {
             throw new InvalidOperationException($"No device context (error {Marshal.GetLastPInvokeError()})");
@@ -204,7 +513,7 @@ internal sealed partial class WindowsPrinting : IPrintSystem
                 foreach (var page in job.Pages)
                 {
                     Demand(StartPage(printer) > 0, "StartPage");
-                    Draw(printer, page);
+                    Draw(printer, page, job.Dpi);
                     Demand(EndPage(printer) > 0, "EndPage");
                 }
             }
@@ -231,7 +540,7 @@ internal sealed partial class WindowsPrinting : IPrintSystem
         Demand(memory != 0, "CreateCompatibleDC");
         try
         {
-            Draw(memory, page);
+            Draw(memory, page, DocumentService.PrintDpi);
         }
         finally
         {
@@ -245,9 +554,9 @@ internal sealed partial class WindowsPrinting : IPrintSystem
     /// A page in its own size on the paper: the picture is one of the whole sheet, and a printer begins to draw where it can. On other paper than the document was made for it becomes smaller, never
     /// larger and never cut. A page that lies across is turned when the sheet stands.
     /// </summary>
-    private static void Draw(nint device, byte[] page)
+    private static void Draw(nint device, byte[] page, int dpi)
     {
-        var (pixels, size) = Decode(page);
+        var (pixels, size) = PrintPages.Decode(page);
         var (sheetWidth, sheetHeight) = (GetDeviceCaps(device, PhysicalWidth), GetDeviceCaps(device, PhysicalHeight));
         var (left, top) = (-GetDeviceCaps(device, PhysicalOffsetX), -GetDeviceCaps(device, PhysicalOffsetY));
         if (sheetWidth <= 0 || sheetHeight <= 0)
@@ -261,40 +570,12 @@ internal sealed partial class WindowsPrinting : IPrintSystem
             (pixels, size) = PrintPages.Turn(pixels, size);
         }
 
-        var (width, height) = ((double)size.Width / DocumentService.PrintDpi * dotsAcross, (double)size.Height / DocumentService.PrintDpi * dotsDown);
+        var (width, height) = ((double)size.Width / dpi * dotsAcross, (double)size.Height / dpi * dotsDown);
         var scale = Math.Min(1, Math.Min((sheetWidth + 1) / width, (sheetHeight + 1) / height));
         var header = new BitmapInfoHeader { Size = Marshal.SizeOf<BitmapInfoHeader>(), Width = size.Width, Height = -size.Height, Planes = 1, BitCount = 32 }; // a negative height: the first row is the top
         _ = SetStretchBltMode(device, Halftone);
         _ = SetBrushOrgEx(device, 0, 0, 0);
         Demand(StretchDIBits(device, left, top, (int)Math.Round(width * scale), (int)Math.Round(height * scale), 0, 0, size.Width, size.Height, pixels, in header, 0, SrcCopy) != 0, "StretchDIBits");
-    }
-
-    /// <summary>The picture as rows of blue, green, red and one byte that means nothing to GDI.</summary>
-    private static (byte[] Pixels, PixelSize Size) Decode(byte[] page)
-    {
-        using var stream = new MemoryStream(page);
-        using var picture = WriteableBitmap.Decode(stream);
-        using var frame = picture.Lock();
-        if (frame.Format != Avalonia.Platform.PixelFormat.Bgra8888)
-        {
-            using var copy = new WriteableBitmap(picture.PixelSize, picture.Dpi, Avalonia.Platform.PixelFormat.Bgra8888, Avalonia.Platform.AlphaFormat.Premul);
-            using var target = copy.Lock();
-            picture.CopyPixels(target, Avalonia.Platform.AlphaFormat.Premul);
-            return Rows(target);
-        }
-
-        return Rows(frame);
-
-        static (byte[], PixelSize) Rows(Avalonia.Platform.ILockedFramebuffer frame)
-        {
-            var pixels = new byte[frame.Size.Width * 4 * frame.Size.Height];
-            for (var row = 0; row < frame.Size.Height; row++)
-            {
-                Marshal.Copy(frame.Address + (row * frame.RowBytes), pixels, row * frame.Size.Width * 4, frame.Size.Width * 4);
-            }
-
-            return (pixels, frame.Size);
-        }
     }
 
     private static void Demand(bool isDone, string step)
@@ -335,8 +616,25 @@ internal sealed partial class WindowsPrinting : IPrintSystem
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetDefaultPrinter([Out] ushort[]? name, ref int length);
 
+    [LibraryImport("winspool.drv", EntryPoint = "EnumPrintersW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool EnumPrinters(int flags, string? name, int level, nint room, int size, out int needed, out int count);
+
+    [LibraryImport("winspool.drv", EntryPoint = "DeviceCapabilitiesW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int DeviceCapabilities(string device, string? port, ushort what, [Out] ushort[]? answer, nint mode);
+
+    [LibraryImport("winspool.drv", EntryPoint = "OpenPrinterW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool OpenPrinter(string name, out nint printer, nint defaults);
+
+    [LibraryImport("winspool.drv", SetLastError = true)]
+    private static partial int ClosePrinter(nint printer);
+
+    [LibraryImport("winspool.drv", EntryPoint = "DocumentPropertiesW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int DocumentProperties(nint window, nint printer, string device, [In, Out] byte[]? output, [In] byte[]? input, int mode);
+
     [LibraryImport("gdi32.dll", EntryPoint = "CreateDCW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-    private static partial nint CreateDC(string? driver, string device, string? port, nint mode);
+    private static partial nint CreateDC(string? driver, string device, string? port, [In] byte[]? mode);
 
     [LibraryImport("gdi32.dll", SetLastError = true)]
     private static partial nint CreateCompatibleDC(nint device);
@@ -373,6 +671,74 @@ internal sealed partial class WindowsPrinting : IPrintSystem
         uint usage, uint operation);
 }
 
+/// <summary>Pictures as a PDF, one to a page of its size: what the printing system of macOS reads. Grey, for a printer of labels has one colour.</summary>
+internal static class PicturePdf
+{
+    public static byte[] Of(IReadOnlyList<(byte[] Pixels, PixelSize Size)> pictures, int dpi)
+    {
+        ArgumentNullException.ThrowIfNull(pictures);
+        using var file = new MemoryStream();
+        var places = new List<long>();
+        Write("%PDF-1.4\n");
+        Begin("<< /Type /Catalog /Pages 2 0 R >>");
+        Begin($"<< /Type /Pages /Count {pictures.Count} /Kids [{string.Join(' ', pictures.Select((_, page) => $"{3 + (page * 3)} 0 R"))}] >>");
+        for (var page = 0; page < pictures.Count; page++)
+        {
+            var (pixels, size) = pictures[page];
+            var (width, height) = (Points(size.Width), Points(size.Height));
+            var first = 3 + (page * 3);
+            Begin($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents {first + 1} 0 R /Resources << /XObject << /P {first + 2} 0 R >> >> >>");
+            Stream("", Encoding.ASCII.GetBytes($"{width} 0 0 {height} 0 0 cm /P Do"));
+            Stream($"/Type /XObject /Subtype /Image /Width {size.Width} /Height {size.Height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode ", Packed(pixels));
+        }
+
+        var table = file.Position;
+        Write($"xref\n0 {places.Count + 1}\n0000000000 65535 f \n");
+        foreach (var place in places)
+        {
+            Write($"{place:0000000000} 00000 n \n");
+        }
+
+        Write($"trailer\n<< /Size {places.Count + 1} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n");
+        return file.ToArray();
+
+        string Points(int dots) => (dots * 72d / dpi).ToString("0.###", CultureInfo.InvariantCulture);
+
+        void Write(string text) => file.Write(Encoding.ASCII.GetBytes(text));
+
+        void Begin(string content)
+        {
+            places.Add(file.Position);
+            Write($"{places.Count} 0 obj\n{content}\nendobj\n");
+        }
+
+        void Stream(string head, byte[] content)
+        {
+            places.Add(file.Position);
+            Write($"{places.Count} 0 obj\n<< {head}/Length {content.Length} >>\nstream\n");
+            file.Write(content);
+            Write("\nendstream\nendobj\n");
+        }
+    }
+
+    private static byte[] Packed(byte[] pixels)
+    {
+        var grey = new byte[pixels.Length / 4];
+        for (var dot = 0; dot < grey.Length; dot++)
+        {
+            grey[dot] = (byte)(((pixels[(dot * 4) + 2] * 299) + (pixels[(dot * 4) + 1] * 587) + (pixels[dot * 4] * 114)) / 1000);
+        }
+
+        using var packed = new MemoryStream();
+        using (var way = new ZLibStream(packed, CompressionLevel.Optimal, leaveOpen: true))
+        {
+            way.Write(grey);
+        }
+
+        return packed.ToArray();
+    }
+}
+
 /// <summary>macOS: its own printing system takes the PDF from the program every Mac has for it.</summary>
 internal sealed class CupsPrinting : IPrintSystem
 {
@@ -397,18 +763,64 @@ internal sealed class CupsPrinting : IPrintSystem
 
     public bool TakesPdf => true;
 
+    public IReadOnlyList<string> Printers()
+    {
+        try
+        {
+            return NamesIn(Run("/usr/bin/lpstat", ["-a"]));
+        }
+        catch (InvalidOperationException exception)
+        {
+            Log.Info($"No printer is known: {exception.GetType().Name}"); // without one it ends with an error
+            return [];
+        }
+    }
+
+    public IReadOnlyList<PaperSource> SourcesOf(string printer) => SourcesIn(Run("/usr/bin/lpoptions", ["-p", printer, "-l"]));
+
+    /// <summary>The system turns a PDF into dots itself.</summary>
+    public int DpiOf(string printer) => 0;
+
     public void Print(PrintJob job)
     {
         var file = Path.Combine(Path.GetTempPath(), $"matbiz-{Guid.NewGuid():N}.pdf");
         try
         {
-            File.WriteAllBytes(file, job.Pdf ?? throw new InvalidOperationException("No PDF to print"));
-            Run(Program, ["-P", job.Printer, "-T", job.Title, file]); // it has read the file when it ends
+            File.WriteAllBytes(file, job.Pdf ?? PicturePdf.Of([.. job.Pages.Select(PrintPages.Decode)], job.Dpi));
+            Run(Program, [.. ArgumentsOf(job), file]); // it has read the file when it ends
         }
         finally
         {
             File.Delete(file);
         }
+    }
+
+    /// <summary>"Brother_HL_L2350DW accepting requests since …", a line for each printer.</summary>
+    internal static IReadOnlyList<string> NamesIn(string said) => [.. said.Split('\n').Select(line => line.Split(' ', 2)[0].Trim()).Where(name => name.Length > 0)];
+
+    /// <summary>"InputSlot/Media Source: *Auto Tray1 Manual": the star stands before the usual one.</summary>
+    internal static IReadOnlyList<PaperSource> SourcesIn(string said) => said.Split('\n').FirstOrDefault(line => line.StartsWith("InputSlot", StringComparison.Ordinal)) is { } line && line.Split(':', 2) is [_, var slots]
+        ? [.. slots.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(slot => slot.Trim().TrimStart('*')).Where(slot => slot.Length > 0).Select(slot => new PaperSource(slot, slot))] : [];
+
+    internal static IReadOnlyList<string> ArgumentsOf(PrintJob job)
+    {
+        List<string> arguments = ["-P", job.Printer, "-T", job.Title];
+        if (job.Copies > 1)
+        {
+            arguments.AddRange(["-#", job.Copies.ToString(CultureInfo.InvariantCulture), "-o", "collate=true"]);
+        }
+
+        if (job.Source is { } source)
+        {
+            arguments.AddRange(["-o", $"InputSlot={source}"]);
+        }
+
+        if (job.Paper is { } paper)
+        {
+            arguments.AddRange(["-o", string.Create(CultureInfo.InvariantCulture, $"media=Custom.{paper.Width:0.##}x{paper.Height:0.##}mm"), "-o", "print-scaling=none"]);
+        }
+
+        return arguments;
     }
 
     private static string Run(string program, IReadOnlyList<string> arguments)

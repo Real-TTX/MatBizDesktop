@@ -163,7 +163,7 @@ public sealed partial class LanguageTests : IDisposable
         ConfirmDialog.Current!.Answer(true);
         Assert.True(await disconnect);
 
-        foreach (var tab in new[] { SettingsPage.GeneralTab, SettingsPage.UpdatesTab, SettingsPage.AdvancedTab })
+        foreach (var tab in new[] { SettingsPage.GeneralTab, SettingsPage.PrintingTab, SettingsPage.InboxTab, SettingsPage.UpdatesTab, SettingsPage.AdvancedTab })
         {
             window.ShowSettings(tab);
             await Look($"Settings, {tab}");

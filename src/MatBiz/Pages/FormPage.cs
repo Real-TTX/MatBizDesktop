@@ -39,8 +39,8 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     private readonly MatActionBar _footer;
     private List<Button> _further = [];
     private string _clean = "";
-    private bool _isBusy;
     private bool _isQueued;
+    private TaskCompletionSource? _busy; // ends when what is on its way is through
 
     /// <param name="writeRight">The right "Speichern" needs.</param>
     /// <param name="deleteRight">The right "Löschen" needs; null: the form deletes nothing.</param>
@@ -318,7 +318,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     /// Does something else than saving with the record, as "Speichern" does it: one at a time, an error at its place, a conflict in the bar. False: it was not done. It sends nothing that is typed, so
     /// a form with input saves that first (<see cref="SaveNowAsync"/>).
     /// </summary>
-    protected async Task<bool> RunAsync(Button button, Func<Task> work, string? success = null)
+    protected async Task<bool> RunAsync(Button? button, Func<Task> work, string? success = null)
     {
         if (_isBusy)
         {
@@ -368,6 +368,30 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
 
     /// <summary>Something is being saved or done.</summary>
     protected bool IsBusy => _isBusy;
+
+    /// <summary>Whether the frame does something; what waits for its end goes on (<see cref="IdleAsync"/>).</summary>
+    private bool _isBusy
+    {
+        get => _busy is not null;
+        set
+        {
+            var before = _busy;
+            _busy = value ? before ?? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+            if (!value)
+            {
+                before?.SetResult();
+            }
+        }
+    }
+
+    /// <summary>What is on its way is through. For something that comes by itself (a scan) and must not get lost because "Speichern" runs.</summary>
+    protected async Task IdleAsync()
+    {
+        while (_busy is { } busy)
+        {
+            await busy.Task;
+        }
+    }
 
     /// <summary>The inputs can be typed in, or only be read (a document that is final): a text can still be copied then.</summary>
     protected void SetReadOnly(bool isReadOnly, params ReadOnlySpan<Control> except)

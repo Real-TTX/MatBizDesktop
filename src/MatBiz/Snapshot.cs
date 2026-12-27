@@ -42,7 +42,7 @@ internal static class Snapshot
 
     private static readonly string[] Themes = ["light", "dark"];
 
-    private static readonly string[] SettingsTabs = [SettingsPage.GeneralTab, SettingsPage.UpdatesTab, SettingsPage.AdvancedTab];
+    private static readonly string[] SettingsTabs = [SettingsPage.GeneralTab, SettingsPage.PrintingTab, SettingsPage.InboxTab, SettingsPage.UpdatesTab, SettingsPage.AdvancedTab];
 
     /// <summary>Every file a snapshot writes.</summary>
     public static IReadOnlyList<string> FileNames { get; } =
@@ -50,7 +50,7 @@ internal static class Snapshot
         .. new[]
         {
             "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
-            "main-start", "main-start-cloud", "connection-sign-in", "cloud-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "stock", "stock-booking", "stocktake", "stocktake-count", "movements", "item-stock", "purchase-orders", "purchase-order", "receipt", "reorder", "order-stock", "delivery", "connections", "connections-cloud", "connection", "cloud", "settings-general", "settings-updates", "settings-advanced", "about",
+            "main-start", "main-start-cloud", "connection-sign-in", "cloud-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "stock", "stock-booking", "stocktake", "stocktake-count", "movements", "item-stock", "purchase-orders", "purchase-order", "receipt", "reorder", "order-stock", "delivery", "connections", "connections-cloud", "connection", "cloud", "labels", "label-57x32", "label-62x29", "label-100x50", "notice", "print-failed", "settings-general", "settings-printing", "settings-inbox", "settings-updates", "settings-advanced", "about",
         }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
     ];
 
@@ -323,6 +323,33 @@ internal static class Snapshot
         Shot("delivery");
         window.ShowToday();
 
+        // the labels, and what is said about a print that failed
+        window.Show(ItemPages.Key, new LabelPage(ItemService.Find(SampleCompany.IdOf(SampleCompany.Turntable))));
+        ((LabelPage)window.CurrentPage!).CountBox.Text = "4";
+        ((LabelPage)window.CurrentPage!).TakeScan("A-00301");
+        Shot("labels");
+        foreach (var format in LabelFormats.All)
+        {
+            using var label = Controls.LabelView.Draw(LabelContent.Of(SampleCompany.Items()[0]), format, DocumentService.PrintDpi);
+            label.Save(Path.Combine(folder, $"label-{format.Key}-{theme}.png"));
+            report.Written.Add($"label-{format.Key}-{theme}.png");
+        }
+
+        window.OpenRecord(DocumentKinds.Invoice, SampleCompany.IdOf(SampleCompany.LatestInvoice));
+        PrintQueue.Enqueue(new PrintTask(T("Rechnung RE-2026-0431", "Invoice RE-2026-0431"), null, _ => throw new BusinessException(F("„{0}“ hat den Auftrag nicht angenommen.", "“{0}” did not take the job.", "Brother HL-L2350DW"))));
+        PrintQueue.SettledAsync().GetAwaiter().GetResult();
+        Shot("print-failed");
+        foreach (var failure in PrintQueue.Failures)
+        {
+            PrintQueue.Drop(failure);
+        }
+
+        var notice = new MatNotification(T("Eingangsordner", "Incoming folder"), F("„{0}“ ist als Entwurf angekommen.", "“{0}” arrived as a draft.", "Rechnung-4711.pdf"), false, null);
+        notice.Show();
+        Settle(notice, waitLonger: true);
+        Save(notice, folder, $"notice-{theme}.png", report);
+        notice.Close();
+
         // a small company, and a server without "Heute"
         Session.OpenSample(["contacts", "invoicing"]);
         Shot("main-two-modules");
@@ -339,12 +366,22 @@ internal static class Snapshot
         window.ShowConnection(SampleCompany.Connection.Id);
         Shot("connection");
 
+        PrintSettings.Set(DocumentKinds.Invoice, known => known with { Printer = "Brother HL-L2350DW", Source = "2", Copies = 2, WhenIssued = true });
+        PrintSettings.Set(DocumentKinds.Order, known => known with { Printer = "Brother HL-L2350DW" });
+        var inbox = new InboxFolder { Connection = SampleCompany.Connection.Id, Company = SampleCompany.Id, Path = OperatingSystem.IsMacOS() ? "/Users/anna/Documents/Rechnungen" : @"C:\Users\Anna\Documents\Rechnungen", IsOn = true };
+        SettingsService.Update(settings => settings with { Labels = new LabelPrinting { Printer = "Zebra ZD421" }, InboxFolders = [inbox] });
+        InboxStore.SaveRun(inbox.Connection, inbox.Company, Moment.AddMinutes(-1));
         foreach (var tab in SettingsTabs)
         {
             window.ShowSettings(tab);
             // the data folder of a typical installation, not the temporary one of the pictures
             window.SettingsPage.DataFolderRow.Description = DataFolder;
             window.SettingsPage.CacheRow.Description = Controls.Formats.Size(2_500_000);
+            for (var round = 0; window.SettingsPage.PrintingRows.IsLoading && round < 200; round++)
+            {
+                Settle(window);
+            }
+
             Shot($"settings-{tab}");
         }
 
@@ -397,7 +434,7 @@ internal static class Snapshot
         ModulePages.RegisterKinds();
         ModulePages.Register();
         SamplePaper.Use();
-        Printing.UseForTests(new MemoryPrinter("Brother HL-L2350DW"));
+        Printing.UseForTests(new MemoryPrinter("Brother HL-L2350DW") { Others = ["Zebra ZD421"], Sources = [new("1", T("Fach 1", "Tray 1")), new("2", T("Fach 2", "Tray 2"))] });
         return new Restore(() =>
         {
             Printing.UseForTests(null);

@@ -22,6 +22,8 @@ internal static class SessionCoordinator
         ModulePages.RegisterKinds(); // before the first cache is opened
         SyncService.Start();
         Lookups.Start();
+        InboxFolderService.Start();
+        NoticeSources.Start();
         Ui.Post(async () => await ConnectionService.OpenLastAsync());
         _ = CloudService.StartAsync(); // in the background, the window waits for nothing
     }
@@ -30,6 +32,8 @@ internal static class SessionCoordinator
     public static void Stop()
     {
         Timer.Stop();
+        NoticeSources.Stop();
+        InboxFolderService.Stop();
         Lookups.Stop();
         SyncService.Stop();
     }

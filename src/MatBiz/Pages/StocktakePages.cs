@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using MatBiz.Contracts.Items;
 using MatBiz.Contracts.Stock;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
@@ -106,19 +107,21 @@ internal sealed class StocktakeStartForm : FormPage
 /// A stocktake: what should be there, what was counted and the difference, to read. Each item is counted on a page of its own (<see cref="StocktakeCountForm"/>); "Abschließen" books the differences,
 /// and from then on nothing changes here any more.
 /// </summary>
-internal sealed class StocktakeForm : FormPage
+internal sealed class StocktakeForm : FormPage, IScanTarget
 {
     private readonly Guid _id;
     private readonly ComboBox _show;
     private readonly ContentControl _pill = new() { VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
     private readonly MatEntryList<StocktakeLineDto> _list;
     private readonly Dictionary<string, WriteAttempt> _attempts = [];
+    private readonly ScanQueue _scans;
     private StocktakeDto? _stocktake;
 
     public StocktakeForm(Guid id)
         : base(StockService.BookRight)
     {
         _id = id;
+        _scans = new ScanQueue(CountScannedAsync, Page);
         _list = new MatEntryList<StocktakeLineDto>(T("Artikel suchen", "Search items"), T("Artikel der Inventur", "Items of the stocktake"), () => _stocktake?.Items ?? [],
             (line, search) => SearchWords.Match(search, line.ItemName, line.ItemNumber), line => line.ItemId);
         _show = _list.Toolbar.AddChoice(T("Auswahl", "Choice"), [T("Alle", "All"), T("Noch nicht gezählt", "Not counted yet"), T("Mit Abweichung", "With a difference")], 170);
@@ -227,6 +230,40 @@ internal sealed class StocktakeForm : FormPage
         _list.Refresh();
         MarkClean();
         Refresh();
+    }
+
+    /// <summary>An item was scanned: one more of it is counted, and its row is the chosen one.</summary>
+    public void TakeScan(string code)
+    {
+        if (!IsAtHome || !CanChange || _stocktake is null)
+        {
+            Page.Message.Show(ReasonNotToSave ?? Note ?? Scans.NothingHere, MatInfoSeverity.Warning);
+            return;
+        }
+
+        _scans.Add(code);
+    }
+
+    internal override bool IsLoading => base.IsLoading || _scans?.IsRunning == true;
+
+    private async Task<bool> CountScannedAsync(ItemDto item, WriteAttempt attempt)
+    {
+        await IdleAsync();
+        if (!IsAtHome)
+        {
+            return false;
+        }
+
+        decimal counted = 0;
+        if (!await RunAsync(null, async () => counted = await StocktakeService.CountOneAsync(_id, item.Id, attempt)))
+        {
+            return false;
+        }
+
+        _list.ChosenKey = item.Id;
+        Fill();
+        Page.Message.Show(F("„{0}“: {1} gezählt", "“{0}”: {1} counted", item.Name, Formats.Quantity(counted)), MatInfoSeverity.Success);
+        return true;
     }
 
     private void CountNext()

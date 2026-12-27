@@ -16,6 +16,8 @@ namespace MatBiz.Pages;
 public partial class SettingsPage : UserControl
 {
     public const string GeneralTab = "general";
+    public const string PrintingTab = "printing";
+    public const string InboxTab = "inbox";
     public const string UpdatesTab = "updates";
     public const string AdvancedTab = "advanced";
 
@@ -43,6 +45,11 @@ public partial class SettingsPage : UserControl
         TraySwitch.IsCheckedChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { MinimizeToTray = TraySwitch.IsChecked == true }));
         LanguageRow.LanguageChanged += (_, language) => Apply(() => SettingsService.Update(settings => settings with { Language = language }));
         LanguageRow.RestartRequested += (_, _) => Ui.MainOf(this)?.Restart();
+        NoticeSwitch.IsCheckedChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { ShowNotices = NoticeSwitch.IsChecked == true }));
+        ScanGapChoice.SelectionChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { ScanGapMilliseconds = NumberOf(ScanGapChoice, settings.ScanGapMilliseconds) }));
+        ScanLengthChoice.SelectionChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { ScanShortestCode = NumberOf(ScanLengthChoice, settings.ScanShortestCode) }));
+        PrintingTabItem.Content = PrintingRows = new PrintingSettings();
+        InboxTabItem.Content = InboxRows = new InboxSettings(() => SelectTab(GeneralTab));
         ThemeChoice.SelectionChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { Theme = (ThemeChoice)Math.Max(0, ThemeChoice.SelectedIndex) }));
         CheckUpdatesSwitch.IsCheckedChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { CheckForUpdates = CheckUpdatesSwitch.IsChecked == true }));
         AutoInstallSwitch.IsCheckedChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { InstallUpdatesAutomatically = AutoInstallSwitch.IsChecked == true }));
@@ -51,8 +58,14 @@ public partial class SettingsPage : UserControl
         Load();
     }
 
+    internal PrintingSettings PrintingRows { get; }
+
+    internal InboxSettings InboxRows { get; }
+
     public void SelectTab(string tab) => Tabs.SelectedItem = tab switch
     {
+        PrintingTab => PrintingTabItem,
+        InboxTab when InboxTabItem.IsVisible => InboxTabItem,
         UpdatesTab => UpdatesTabItem,
         AdvancedTab => AdvancedTabItem,
         _ => GeneralTabItem,
@@ -63,6 +76,7 @@ public partial class SettingsPage : UserControl
         SettingsService.Changed += OnSettingsChanged;
         UpdateCoordinator.Checked += OnUpdateChecked;
         SyncService.StatusChanged += OnSyncStatusChanged;
+        Session.Changed += OnSessionChanged;
     }
 
     private void Unsubscribe()
@@ -70,10 +84,25 @@ public partial class SettingsPage : UserControl
         SettingsService.Changed -= OnSettingsChanged;
         UpdateCoordinator.Checked -= OnUpdateChecked;
         SyncService.StatusChanged -= OnSyncStatusChanged;
+        Session.Changed -= OnSessionChanged;
         _updateFailure = null; // checks go on without this page
     }
 
     private void OnSettingsChanged(object? sender, AppSettings settings) => Ui.Post(Load);
+
+    private void OnSessionChanged(object? sender, EventArgs e) => Ui.Post(ShowInboxTab);
+
+    /// <summary>Only a company that buys with MatBiz has a folder for the invoices of its suppliers.</summary>
+    private void ShowInboxTab()
+    {
+        InboxTabItem.IsVisible = InboxFolderService.IsOffered;
+        if (Tabs.SelectedItem == InboxTabItem && !InboxTabItem.IsVisible)
+        {
+            Tabs.SelectedItem = GeneralTabItem;
+        }
+    }
+
+    private static int NumberOf(ComboBox box, int otherwise) => int.TryParse(ChoiceBox.KeyOf(box), out var number) ? number : otherwise;
 
     private void OnUpdateChecked(object? sender, UpdateCheckResult result) => Ui.Post(() =>
     {
@@ -102,6 +131,10 @@ public partial class SettingsPage : UserControl
             AutostartSwitch.IsChecked = AutostartService.IsEnabled();
             AutostartSwitch.IsEnabled = AutostartService.IsSupported;
             TraySwitch.IsChecked = settings.MinimizeToTray;
+            NoticeSwitch.IsChecked = settings.ShowNotices;
+            ChoiceBox.Set(ScanGapChoice, new[] { 20, 30, 40, 50 }.Append(settings.ScanGapMilliseconds).Distinct().Order().Select(gap => new ChoiceEntry($"{gap}", $"{gap} ms")), $"{settings.ScanGapMilliseconds}");
+            ChoiceBox.Set(ScanLengthChoice, new[] { 4, 6, 8, 12 }.Append(settings.ScanShortestCode).Distinct().Order().Select(length => new ChoiceEntry($"{length}", F("{0} Zeichen", "{0} characters", length))), $"{settings.ScanShortestCode}");
+            ShowInboxTab();
 
             InstalledVersionText.Text = MatVersion.Value(AppInfo.Version, AppInfo.Channel);
             ChannelText.Text = AppInfo.Channel switch
@@ -295,7 +328,7 @@ public partial class SettingsPage : UserControl
     private async void OnResetClick(object? sender, RoutedEventArgs e)
     {
         if (!await ConfirmDialog.AskAsync(Ui.WindowOf(this), T("Einstellungen zurücksetzen?", "Reset settings?"),
-                T("Erscheinungsbild, Sprache, Tray und Updates gehen auf den Anfang.", "Appearance, language, tray and updates go back to the start."),
+                T("Auch die Drucker und die Eingangsordner sind danach vergessen.", "The printers and the incoming folders are forgotten too."),
                 T("Zurücksetzen", "Reset"), isDestructive: true))
         {
             return;

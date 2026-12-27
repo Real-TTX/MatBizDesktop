@@ -107,6 +107,43 @@ internal static class SelfTest
 
         await Check("printing (no job is sent)", () => Task.FromResult(Platform.Printing.Probe(SamplePaper.Draw(SampleCompany.Documents()[0].Document, 72))));
 
+        await Check("printers and trays (only asked)", () => Task.FromResult(Platform.Printing.Names() is { Count: > 0 } names
+            ? string.Join("; ", names.Select(name => $"{name} ({Platform.Printing.SourcesOf(name).Count} trays)")) : "none"));
+
+        await Check("labels", async () =>
+        {
+            Session.OpenSample();
+            var item = SampleCompany.Items()[0];
+            var sizes = new List<string>();
+            foreach (var format in LabelFormats.All)
+            {
+                using var picture = new Avalonia.Media.Imaging.Bitmap(new MemoryStream(await Platform.LabelService.RenderAsync(item, format)));
+                Ensure(picture.PixelSize.Width == (int)Math.Round(format.Width / 25.4 * 300), $"{format.Key} is {picture.PixelSize}");
+                sizes.Add($"{format.Key} {picture.PixelSize.Width}x{picture.PixelSize.Height}");
+            }
+
+            Session.CloseSample();
+            return string.Join(", ", sizes);
+        });
+
+        await Check("scanner (times of the keys)", () =>
+        {
+            string? code = null;
+            var typed = "";
+            var detector = new ScanDetector(TimeSpan.FromMilliseconds(30), 6);
+            detector.Scanned += scan => code = scan;
+            detector.Typed += text => typed += text;
+            for (var (at, keys) = (0, "4006381333931\r"); at < keys.Length; at++)
+            {
+                detector.Feed(keys[at], TimeSpan.FromMilliseconds(1000 + (at * 5)));
+            }
+
+            Ensure(code == "4006381333931" && typed.Length == 0, "a scan was not recognised");
+            var now = Platform.KeyClock.Now;
+            Ensure(Platform.KeyClock.Now >= now, "the clock of the keys goes back");
+            return Task.FromResult("");
+        });
+
         await Check("menu, home, search (JSON)", () =>
         {
             Same(SampleCompany.Menu(), ShellJson.Default.MenuDto);
@@ -239,7 +276,7 @@ internal static class SelfTest
             window.ShowFromTray();
             await Settle(20);
             Ensure(window.CurrentPage is Pages.TodayPage, "Heute is not the first page");
-            foreach (var tab in new[] { Pages.SettingsPage.GeneralTab, Pages.SettingsPage.UpdatesTab, Pages.SettingsPage.AdvancedTab })
+            foreach (var tab in new[] { Pages.SettingsPage.GeneralTab, Pages.SettingsPage.PrintingTab, Pages.SettingsPage.UpdatesTab, Pages.SettingsPage.AdvancedTab })
             {
                 window.ShowSettings(tab);
                 await Settle();

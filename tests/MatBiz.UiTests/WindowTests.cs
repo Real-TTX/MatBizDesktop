@@ -281,7 +281,7 @@ public sealed class WindowTests : IDisposable
                 Assert.NotNull(window.CaptureRenderedFrame());
             }
 
-            foreach (var tab in new[] { SettingsPage.GeneralTab, SettingsPage.UpdatesTab, SettingsPage.AdvancedTab })
+            foreach (var tab in new[] { SettingsPage.GeneralTab, SettingsPage.PrintingTab, SettingsPage.InboxTab, SettingsPage.UpdatesTab, SettingsPage.AdvancedTab })
             {
                 window.ShowSettings(tab);
                 await TestData.SettleAsync(2);
@@ -313,7 +313,8 @@ public sealed class WindowTests : IDisposable
                  [
                      .. ModulePagesOf(window).Select((page, index) => ($"{index:00}-{page.Page.Name}", page.Show)),
                      ("today", window.ShowToday), ("search", () => SearchFor(window, "nord")), ("connections", window.ShowConnections), ("cloud", window.ShowCloud), ("connection", () => window.ShowConnection(SampleCompany.Connection.Id)),
-                     ("general", () => window.ShowSettings(SettingsPage.GeneralTab)), ("updates", () => window.ShowSettings(SettingsPage.UpdatesTab)),
+                     ("general", () => window.ShowSettings(SettingsPage.GeneralTab)), ("printing", () => window.ShowSettings(SettingsPage.PrintingTab)), ("inbox", () => window.ShowSettings(SettingsPage.InboxTab)),
+                     ("updates", () => window.ShowSettings(SettingsPage.UpdatesTab)),
                      ("advanced", () => window.ShowSettings(SettingsPage.AdvancedTab)), ("about", window.ShowAbout),
                  ])
         {
@@ -335,6 +336,7 @@ public sealed class WindowTests : IDisposable
     internal static IEnumerable<(Type Page, Action Show)> ModulePagesOf(MainWindow window) =>
     [
         (typeof(ContactsPage), () => window.Show(ContactPages.Key)),
+        (typeof(LabelPage), () => window.Show(ItemPages.Key, new LabelPage(ItemService.Find(SampleCompany.IdOf(SampleCompany.Turntable))))),
         (typeof(ContactForm), () => window.OpenRecord(ContactService.Type, SampleCompany.IdOf(SampleCompany.Hafenblick))),
         (typeof(AddressForm), () => window.Show(ContactPages.Key, new AddressForm(ContactService.Find(SampleCompany.IdOf(SampleCompany.Hafenblick))!, null))),
         (typeof(PersonForm), () => window.Show(ContactPages.Key, new PersonForm(ContactService.Find(SampleCompany.IdOf(SampleCompany.Hafenblick))!, null, []))),

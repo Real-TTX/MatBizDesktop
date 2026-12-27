@@ -153,6 +153,7 @@ public partial class App : Application
             }
         };
         UpdateCoordinator.Start();
+        NoticeWindows.Start(navigate => ShowMainWindow(navigate));
         SessionCoordinator.Start();
     }
 
@@ -233,6 +234,8 @@ public partial class App : Application
             _mainWindow.Close();
         }
 
+        NoticeWindows.Stop();
+        PrintQueue.SettledAsync().Wait(TimeSpan.FromSeconds(5)); // what is on its way to a printer still gets there
         SessionCoordinator.Stop();
         Database.Close();
         _instance?.Dispose();

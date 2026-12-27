@@ -33,11 +33,18 @@
                   <ToggleSwitch x:Name="AutostartSwitch" OnContent="" OffContent="" AutomationProperties.Name="{mat:T 'Bei der Anmeldung starten', 'Start at sign-in'}" />
                 </mat:MatSettingRow>
                 <!-- "Anwendung ins Tray minimieren" (TrayBehavior: its description says what it does on this system) -->
-                <mat:MatSettingRow x:Name="TrayRow" Title="{mat:T 'Anwendung ins Tray minimieren', 'Minimize to tray'}" BorderThickness="0">
+                <mat:MatSettingRow x:Name="TrayRow" Title="{mat:T 'Anwendung ins Tray minimieren', 'Minimize to tray'}">
                   <ToggleSwitch x:Name="TraySwitch" OnContent="" OffContent="" AutomationProperties.Name="{mat:T 'Anwendung ins Tray minimieren', 'Minimize to tray'}" />
+                </mat:MatSettingRow>
+                <mat:MatSettingRow Title="{mat:T 'Hinweise anzeigen', 'Show notices'}" Description="{mat:T 'Für neue Benachrichtigungen, Eingangsrechnungen und Druckfehler.', 'For new notifications, incoming invoices and print errors.'}" BorderThickness="0">
+                  <ToggleSwitch x:Name="NoticeSwitch" OnContent="" OffContent="" AutomationProperties.Name="{mat:T 'Hinweise anzeigen', 'Show notices'}" />
                 </mat:MatSettingRow>
               </StackPanel>
             </TabItem>
+
+            <!-- ===== Printing, and the incoming folder of the open company (PrintingSettings, InboxSettings) ===== -->
+            <TabItem x:Name="PrintingTabItem" Header="{mat:T Drucken, Printing}" />
+            <TabItem x:Name="InboxTabItem" Header="{mat:T Eingangsordner, 'Incoming folder'}" />
 
             <!-- ===== Updates ===== -->
             <TabItem x:Name="UpdatesTabItem" Header="Updates">
@@ -99,6 +106,12 @@
                     <Button x:Name="RebuildCacheButton" Click="OnRebuildCacheClick">
                       <controls:IconLabel Icon="refresh" Text="{mat:T 'Neu aufbauen', Rebuild}" />
                     </Button>
+                  </StackPanel>
+                </mat:MatSettingRow>
+                <mat:MatSettingRow Title="{mat:T 'Scanner erkennen', 'Recognize scanner'}" Description="{mat:T 'So schnell und so lang muss ein Code kommen, damit er als Scan gilt.', 'How fast and how long a code has to be to count as a scan.'}">
+                  <StackPanel Orientation="Horizontal" Spacing="10">
+                    <ComboBox x:Name="ScanGapChoice" Width="110" AutomationProperties.Name="{mat:T 'Höchstens so lange zwischen zwei Zeichen', 'At most this long between two characters'}" ToolTip.Tip="{mat:T 'Höchstens so lange zwischen zwei Zeichen', 'At most this long between two characters'}" />
+                    <ComboBox x:Name="ScanLengthChoice" Width="130" AutomationProperties.Name="{mat:T 'Mindestens so viele Zeichen', 'At least so many characters'}" ToolTip.Tip="{mat:T 'Mindestens so viele Zeichen', 'At least so many characters'}" />
                   </StackPanel>
                 </mat:MatSettingRow>
                 <mat:MatSettingRow Title="{mat:T Problembericht, 'Problem report'}" Description="{mat:T 'Stürzt MatBiz ab, liegt der Bericht im Log-Ordner.', 'If MatBiz crashes, the report is in the log folder.'}">

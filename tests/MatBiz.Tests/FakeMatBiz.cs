@@ -117,6 +117,12 @@ internal sealed class FakeMatBiz : HttpMessageHandler
     /// <summary>What <c>changes</c> answers instead, given the cursor it was asked with.</summary>
     public Func<string?, ChangesDto>? ChangesInstead { get; set; }
 
+    /// <summary>The invoices of suppliers somebody uploaded.</summary>
+    public FakeImports Imports { get; } = new();
+
+    /// <summary>What <c>notifications</c> answers.</summary>
+    public List<Contracts.Notifications.NotificationDto> Notifications { get; } = [];
+
     /// <summary>The notes of a company; null: the sample one.</summary>
     public FakeNotes Notes(Guid? company = null)
     {
@@ -217,20 +223,21 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         var path = uri.AbsolutePath.StartsWith(Api, StringComparison.Ordinal) ? uri.AbsolutePath[Api.Length..] : uri.AbsolutePath;
         var key = request.Headers.Authorization?.Parameter;
         var company = request.Headers.TryGetValues(ApiHeaders.Company, out var values) ? values.Single() : null;
-        var body = request.Content is null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellationToken))!.AsObject();
+        var upload = await FakeImports.ReadAsync(request.Content, cancellationToken);
+        var body = request.Content is null || upload is not null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellationToken))!.AsObject();
         HttpResponseMessage answer;
         Task held = Task.CompletedTask;
         lock (_gate)
         {
             var name = $"{request.Method} {path}";
             var idempotencyKey = request.Headers.TryGetValues(ApiHeaders.IdempotencyKey, out var keys) ? keys.Single() : null;
-            _calls.Add(new Call(uri.Authority, name, key, company, request.Headers.UserAgent.ToString(), idempotencyKey, body?.ToJsonString(), Uri.UnescapeDataString(uri.Query)));
+            _calls.Add(new Call(uri.Authority, name, key, company, request.Headers.UserAgent.ToString(), idempotencyKey, body?.ToJsonString() ?? upload?.Name, Uri.UnescapeDataString(uri.Query)));
             if (!IsReachable)
             {
                 throw new HttpRequestException(HttpRequestError.ConnectionError, "No connection could be made.");
             }
 
-            answer = Answer(uri, request.Method, path, key, company, body, idempotencyKey);
+            answer = Answer(uri, request.Method, path, key, company, body, idempotencyKey, upload);
             if (idempotencyKey is not null && LostAnswers > 0)
             {
                 LostAnswers--;
@@ -253,7 +260,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         return answer;
     }
 
-    private HttpResponseMessage Answer(Uri uri, HttpMethod method, string path, string? key, string? company, JsonObject? body, string? idempotencyKey)
+    private HttpResponseMessage Answer(Uri uri, HttpMethod method, string path, string? key, string? company, JsonObject? body, string? idempotencyKey, FakeUpload? upload)
     {
         if (RedirectTo is { } target)
         {
@@ -286,7 +293,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         }
 
         var isOfShell = SampleAnswers.Paths.Contains(path.Split('/')[0]) && !Shell.Missing.Contains(path.Split('/')[0]);
-        if (!Paths.Contains(path) && !FakeNotes.Has(path) && !isOfShell)
+        if (!Paths.Contains(path) && path.Split('/')[0] != "notifications" && !FakeNotes.Has(path) && !isOfShell)
         {
             return Error(HttpStatusCode.NotFound, ApiCodes.NotFound);
         }
@@ -316,6 +323,24 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         if (FakeDocuments.TypeOf(path) is { } type && Modules?.Contains(type.Split('.')[0]) == false)
         {
             return Error(HttpStatusCode.NotFound, ApiCodes.ModuleOff);
+        }
+
+        if (path == FakeImports.Path && method == HttpMethod.Post && Modules?.Contains("purchasing") != false)
+        {
+            var isAllowed = (Rights ?? SampleCompany.Me(wanted ?? LastCompany, Modules).Rights).Contains("purchasing.invoices.write");
+            var (status, made, code) = Imports.Answer(wanted ?? LastCompany ?? Guid.Empty, upload, $"{key} {idempotencyKey}", isAllowed);
+            return code is null ? Text(status, made) : Error(status, code, field: code is ApiCodes.Forbidden or ApiCodes.IdempotencyMismatch ? null : "file");
+        }
+
+        if (path == "notifications" && method == HttpMethod.Get)
+        {
+            return Text(HttpStatusCode.OK, JsonSerializer.Serialize(new Contracts.Lists.PageResult<Contracts.Notifications.NotificationDto>([.. Notifications.Where(item => !item.IsRead).OrderByDescending(item => item.CreatedUtc)], Notifications.Count, Notifications.Count, 1, 20), ShellJson.Default.PageResultNotificationDto));
+        }
+
+        if (path.Split('/') is ["notifications", var notification, "read"] && Notifications.FindIndex(item => item.Id.ToString("D") == notification) is var place and >= 0)
+        {
+            Notifications[place] = Notifications[place] with { IsRead = true };
+            return Text(HttpStatusCode.OK, JsonSerializer.Serialize(Notifications[place], ShellJson.Default.NotificationDto));
         }
 
         if (path.Split('/')[0] is "stock" or "purchasing" or "sales" && Modules?.Contains(path.Split('/')[0]) == false)

@@ -22,7 +22,10 @@
 
     <Grid x:Name="Body" Grid.Row="1" ColumnDefinitions="Auto,*">
       <mat:MatNav x:Name="Sidebar" AppName="MatBiz" />
-      <ContentControl Grid.Column="1" x:Name="PageHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+      <DockPanel Grid.Column="1" Background="{DynamicResource Mat.Surface}">
+        <controls:PrintFailureBar x:Name="PrintFailures" DockPanel.Dock="Top" />
+        <ContentControl x:Name="PageHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+      </DockPanel>
     </Grid>
   </Grid>
 </mat:MatWindow>
