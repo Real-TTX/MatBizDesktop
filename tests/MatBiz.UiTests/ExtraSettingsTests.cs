@@ -142,7 +142,7 @@ public sealed class ExtraSettingsTests : RecordWorld
         await TestData.UntilAsync(() => !InboxFolderService.IsOffered);
         window.ShowSettings(SettingsPage.InboxTab);
         await TestData.SettleAsync();
-        Assert.False(inbox.IsEffectivelyVisible);
+        Assert.Null(TopLevel.GetTopLevel(inbox)); // it stands nowhere any more
         Assert.DoesNotContain("Eingangsordner", window.SettingsPage.Tabs.Items.OfType<TabItem>().Where(tab => tab.IsVisible).Select(tab => (string)tab.Header!));
         WindowTests.Close(window);
     }

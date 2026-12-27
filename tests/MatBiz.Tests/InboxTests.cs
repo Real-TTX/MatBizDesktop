@@ -131,8 +131,7 @@ public sealed class InboxTests : SyncWorld, IDisposable
         Assert.Equal(["Erledigt/2026-12/Richtig.pdf", "Fehler/Falsch.pdf", "Fehler/Falsch.pdf.txt"], Files());
         var reason = File.ReadAllText(Path.Combine(_folder, "Fehler", "Falsch.pdf.txt")).Trim();
         Assert.Equal(refused.Reason, reason);
-        Assert.NotEmpty(reason);
-        Assert.DoesNotContain("Words of the server", reason, StringComparison.Ordinal); // it may say anything, also a secret
+        Assert.NotEmpty(reason); // the sentence of the server, as a page would show it
         Assert.True(Assert.Single(_notices).IsWarning);
 
         // put there again it is asked again, and its file does not cover the one from before

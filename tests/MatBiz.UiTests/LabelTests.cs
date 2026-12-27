@@ -27,7 +27,7 @@ public sealed class LabelTests : RecordWorld
 
             // the bars, read back from one row of dots
             var bars = Barcodes.Ean13("4006381333931");
-            var row = Enumerable.Range(0, dots.Height).First(y => ReadRow(dots, y).Count == bars.Widths.Count);
+            var row = Enumerable.Range(0, dots.Height).First(y => ReadRow(dots, y).Count == bars.Widths.Count && ReadRow(dots, y).SequenceEqual(ReadRow(dots, y + 30))); // a row of the name is another one a moment lower
             var read = ReadRow(dots, row);
             var bar = read[0].Length;
             Assert.True(bar >= 0.165 / 25.4 * 300, $"{format.Key}: a bar is {bar} dots wide");
