@@ -32,6 +32,7 @@ internal sealed class FakeCloud : HttpMessageHandler
     private readonly Dictionary<(string User, string Collection, string Key), JsonObject> _items = [];
     private readonly List<Call> _calls = [];
     private TaskCompletionSource _decision = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private (bool IsBefore, TaskCompletionSource Reached, TaskCompletionSource Go)? _held;
     private long _revision;
     private int _made;
 
@@ -102,6 +103,17 @@ internal sealed class FakeCloud : HttpMessageHandler
 
     public void Expire() => Decide("Expired");
 
+    /// <summary>
+    /// The next question whether the person decided takes long: MatCloud works on it only later (<paramref name="isBefore"/>), or has done so and its answer is on the way. Await the first task to
+    /// know that the question is out, set the other for it to go on.
+    /// </summary>
+    public (Task Reached, TaskCompletionSource Go) HoldPoll(bool isBefore)
+    {
+        var held = (isBefore, Reached: new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), Go: new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        _held = held;
+        return (held.Reached.Task, held.Go);
+    }
+
     /// <summary>The person removes every computer on the page of the devices.</summary>
     public void RemoveDevices()
     {
@@ -125,7 +137,7 @@ internal sealed class FakeCloud : HttpMessageHandler
     {
         lock (_gate)
         {
-            var link = new Link($"HAND-{++_made}", $"poll-{_made}", "ANNA-PC", "windows", "Approved");
+            var link = new Link($"HAND-{++_made}", $"poll-{_made}", AppInfo.MachineName, AppInfo.PlatformName.ToLowerInvariant(), "Approved");
             _links.Add(link);
             CloudHandoff.Write(CloudApps.Biz, new DeviceHandoff(server, link.PollToken, Account, DateTimeOffset.Parse(expiresAt, System.Globalization.CultureInfo.InvariantCulture)));
         }
@@ -140,6 +152,26 @@ internal sealed class FakeCloud : HttpMessageHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+        var held = request.RequestUri!.AbsolutePath.EndsWith("/link/poll", StringComparison.Ordinal) ? _held : null;
+        _held = held is null ? _held : null;
+        if (held is { IsBefore: true } before)
+        {
+            before.Reached.SetResult();
+            await before.Go.Task.WaitAsync(cancellationToken);
+        }
+
+        var answer = Handle(request, body);
+        if (held is { IsBefore: false } after)
+        {
+            after.Reached.SetResult();
+            await after.Go.Task.WaitAsync(cancellationToken);
+        }
+
+        return answer;
+    }
+
+    private HttpResponseMessage Handle(HttpRequestMessage request, string? body)
+    {
         lock (_gate)
         {
             var uri = request.RequestUri!;

@@ -11,6 +11,7 @@ public sealed class ConnectionsPage : UserControl
 {
     private readonly MatPage _page = new(T("Verbindungen", "Connections"));
     private readonly MatEmptyState _empty;
+    private readonly DockPanel _body;
     private bool _hasAsked;
 
     public ConnectionsPage()
@@ -34,13 +35,16 @@ public sealed class ConnectionsPage : UserControl
 
         EmptyButton = NewButton("plus", T("Server verbinden", "Connect a server"), "MatButton.Primary", () => Ui.MainOf(this)?.ShowConnection(null));
         _empty = new MatEmptyState("server", T("Noch kein Server verbunden", "No server connected yet"),
-            T("Gib die Adresse deines MatBiz-Servers ein und melde dich im Browser an.", "Enter the address of your MatBiz server and sign in in the browser."), EmptyButton);
+            T("Gib die Adresse deines MatBiz-Servers ein und melde dich im Browser an.", "Enter the address of your MatBiz server and sign in in the browser."), EmptyButton)
+        {
+            Margin = new Avalonia.Thickness(24, 12), // less than usual: the section of MatCloud stands below it
+        };
 
         _page.SetToolbar(List.Toolbar);
         Cloud.Margin = new Avalonia.Thickness(0, 16, 0, 0);
-        var body = new DockPanel { Children = { Ui.Docked(Cloud, Dock.Bottom), new Panel { Children = { List.Table, _empty } } } };
-        body.SizeChanged += (_, e) => Cloud.FitInto(e.NewSize.Height);
-        _page.Body = body;
+        _body = new DockPanel { Children = { Ui.Docked(Cloud, Dock.Bottom), new Panel { Children = { List.Table, _empty } } } };
+        _body.SizeChanged += (_, _) => FitCloud();
+        _page.Body = _body;
         _page.SetFooter(new MatActionBar { Children = { ConnectButton, OpenButton, EditButton, DisconnectButton } }, List.Pager);
         Content = _page;
 
@@ -94,8 +98,11 @@ public sealed class ConnectionsPage : UserControl
         _page.ShowTools(!isEmpty);
         _empty.IsVisible = isEmpty;
         List.Table.IsVisible = !isEmpty;
+        FitCloud();
         RefreshActions();
     }
+
+    private void FitCloud() => Cloud.FitInto(_body.Bounds.Height, hasConnections: !_empty.IsVisible);
 
     private void RefreshActions()
     {

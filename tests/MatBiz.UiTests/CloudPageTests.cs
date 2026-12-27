@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Styling;
@@ -234,6 +235,32 @@ public sealed class CloudPageTests : IDisposable
             await TestData.SettleAsync();
             TestData.Keep(window, $"small-cloud-{theme}");
             window.ShowConnections();
+        }
+
+        Avalonia.Application.Current!.RequestedThemeVariant = ThemeVariant.Default;
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_first_server_can_be_connected_above_the_section_in_a_small_window()
+    {
+        CloudService.ShowSample(SampleCompany.Cloud, [.. SampleCompany.OfferedServers, SampleCompany.OfferedServers[0] with { Id = Guid.NewGuid(), ServerUrl = "https://third.example.com" }]);
+        var window = await TestData.WindowAsync();
+        window.ShowConnections();
+        var page = (ConnectionsPage)window.CurrentPage!;
+        foreach (var (width, height) in new[] { (window.MinWidth, window.MinHeight), (960, 600), (1093, 614), (1320, 860) })
+        {
+            (window.Width, window.Height) = (width, height);
+            foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
+            {
+                Avalonia.Application.Current!.RequestedThemeVariant = theme;
+                await TestData.SettleAsync();
+                TestData.Keep(window, $"first-connections-{width}x{height}-{theme}");
+                var end = page.EmptyButton.TranslatePoint(new Avalonia.Point(0, page.EmptyButton.Bounds.Height), window)!.Value.Y;
+                var start = page.Cloud.TranslatePoint(default, window)!.Value.Y;
+                Assert.True(end + 8 <= start, $"{width} x {height}: the button ends at {end}, the section begins at {start}");
+                Assert.True(page.EmptyButton.IsEffectivelyVisible);
+            }
         }
 
         Avalonia.Application.Current!.RequestedThemeVariant = ThemeVariant.Default;

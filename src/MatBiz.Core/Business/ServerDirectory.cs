@@ -2,6 +2,7 @@ using System.Text.Json;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
 using MatCloud.Contract;
+using Microsoft.Data.Sqlite;
 
 namespace MatBiz.Core.Business;
 
@@ -61,20 +62,37 @@ public static class ServerDirectory
                 await ReadAsync(client, keyId, ct).ConfigureAwait(false);
             }, ct).ConfigureAwait(false);
         }
+        catch (Exception exception) when (IsStorageFault(exception))
+        {
+            Log.Warning($"The list of servers could not be stored: {exception.GetType().Name}");
+            throw new BusinessException(T("Die Server aus MatCloud lassen sich auf diesem Computer nicht speichern.", "The servers from MatCloud can’t be saved on this computer."), CloudService.AddressField);
+        }
         finally
         {
             OneAtATime.Release();
         }
     }
 
-    /// <summary>The connections of this computer changed: MatCloud hears of it in the background when it matters to the list.</summary>
+    /// <summary>
+    /// The connections of this computer changed: MatCloud hears of it in the background when it matters to the list. The list is an extra: when it cannot be written, the connection is stored all
+    /// the same, and the next sync notes the change.
+    /// </summary>
     internal static void Follow()
     {
-        if (CloudService.Account is not null && Note())
+        try
         {
-            SyncSoon();
+            if (CloudService.Account is not null && Note())
+            {
+                SyncSoon();
+            }
+        }
+        catch (Exception exception) when (IsStorageFault(exception))
+        {
+            Log.Warning($"The list of servers could not be stored: {exception.GetType().Name}");
         }
     }
+
+    private static bool IsStorageFault(Exception exception) => exception is SqliteException or IOException or UnauthorizedAccessException;
 
     /// <summary>Syncs in the background. Several changes in a row are one round.</summary>
     internal static void SyncSoon()
@@ -98,12 +116,23 @@ public static class ServerDirectory
         }
     }
 
-    /// <summary>Another sign-in, maybe another account: nothing is known of its list, and it knows nothing of this computer.</summary>
-    internal static void StartAnew()
+    /// <summary>
+    /// Another sign-in. The same account hears once more of everything here, also of a connection that ended while MatCloud could not be told; of the list of another account nothing is known, and it
+    /// knows nothing of this computer.
+    /// </summary>
+    internal static void StartAnew(bool isSameAccount)
     {
         lock (Database.Gate)
         {
-            ServerListStore.Clear();
+            if (isSameAccount)
+            {
+                ServerListStore.SendOwnAgain();
+            }
+            else
+            {
+                ServerListStore.Clear();
+            }
+
             Note();
         }
     }

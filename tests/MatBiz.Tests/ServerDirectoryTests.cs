@@ -177,6 +177,56 @@ public sealed class ServerDirectoryTests : IDisposable
     }
 
     [Fact]
+    public async Task Signing_in_again_with_the_same_account_still_tells_of_a_server_disconnected_meanwhile()
+    {
+        await SignInAtTheCloud();
+        var gone = await Connect(Server);
+        await Connect(OtherServer);
+        await ServerDirectory.SettledAsync();
+        _cloud.RemoveDevices();
+        await CloudService.CheckAsync();
+        Assert.Equal(CloudState.Lost, CloudService.Status);
+        Assert.True(await ConnectionService.DisconnectAsync(gone.Id)); // nobody can be told now
+        await ServerDirectory.SettledAsync();
+
+        await SignInAtTheCloud();
+        await ServerDirectory.SettledAsync();
+        Assert.True(_cloud.Items.Single(item => item["key"]!.GetValue<string>() == gone.Id.ToString())["isDeleted"]!.GetValue<bool>());
+        Assert.Empty(ServerDirectory.ListOffered());
+
+        // another account hears nothing of it
+        var entries = _cloud.Items.Count;
+        _cloud.IsReachable = false;
+        Assert.True(await ConnectionService.DisconnectAsync(ConnectionService.List().Single().Id));
+        await ServerDirectory.SettledAsync();
+        _cloud.IsReachable = true;
+        _cloud.Account = "ben@klangwerk.example";
+        await SignInAtTheCloud();
+        await ServerDirectory.SettledAsync();
+        Assert.Equal(entries, _cloud.Items.Count);
+    }
+
+    [Fact]
+    public async Task A_list_that_cannot_be_written_leaves_the_new_connection_and_its_key_alone()
+    {
+        await SignInAtTheCloud();
+        await ServerDirectory.SettledAsync();
+        AppStore.Execute("DROP TABLE CloudServer");
+        var connection = await Connect(Server);
+        Assert.Equal(connection.Id, Assert.Single(ConnectionService.List()).Id);
+        Assert.DoesNotContain(_biz.Calls, call => call.Name.StartsWith("DELETE", StringComparison.Ordinal)); // the server still knows the key
+        Assert.Equal(ConnectionState.Connected, (await ConnectionService.CheckAsync(connection.Id)).State);
+        await Assert.ThrowsAsync<BusinessException>(() => ServerDirectory.SyncAsync()); // a sentence, and nothing that ends the program
+        await CloudService.StartAsync();
+        Assert.True(CloudService.IsConnected);
+
+        // the store works again: the next sync tells what was missed
+        Restart(_anna);
+        await ServerDirectory.SyncAsync();
+        Assert.Contains(connection.Id.ToString(), Assert.Single(_cloud.Items)["key"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task The_word_of_this_computer_counts_for_its_own_entry_whatever_its_clock_says()
     {
         AppClock.Pin(new DateTimeOffset(2027, 6, 1, 8, 0, 0, TimeSpan.Zero)); // the clock was ahead

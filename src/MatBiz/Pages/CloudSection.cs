@@ -20,8 +20,8 @@ public sealed class CloudSection : UserControl
     /// <summary>Room for three servers, and in a small window for one and the beginning of the next, so it shows that there are more.</summary>
     private const double MostHeight = 150, LeastHeight = 62;
 
-    /// <summary>What the connections above and the rest of this section need.</summary>
-    private const double HeightOfTheRest = 280;
+    /// <summary>What stands above and the rest of this section need: the table of the connections, or the words and the button of a page without any.</summary>
+    private const double RestWithTable = 280, RestWithoutConnection = 366;
 
     private readonly TextBlock _sentence = Ui.Text("", "MatText.Muted");
     private readonly MatIconLabel _action = new();
@@ -66,7 +66,8 @@ public sealed class CloudSection : UserControl
     internal IReadOnlyList<Button> SignInButtons { get; private set; } = [];
 
     /// <summary>The connections come first: the page says how high the room for both is.</summary>
-    internal void FitInto(double height) => _scroll.MaxHeight = Math.Clamp(height - HeightOfTheRest, LeastHeight, MostHeight);
+    internal void FitInto(double height, bool hasConnections) =>
+        _scroll.MaxHeight = Math.Clamp(height - (hasConnections ? RestWithTable : RestWithoutConnection), LeastHeight, MostHeight);
 
     private static DockPanel Row(string icon, Control words, Button action)
     {

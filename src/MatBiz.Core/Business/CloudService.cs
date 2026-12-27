@@ -44,6 +44,9 @@ public static class CloudService
 
     public static bool IsConnected => Status == CloudState.Connected;
 
+    /// <summary>MatCloud took the key the last time it was asked, also when MatBiz is switched off there. A lost sign-in does not hold.</summary>
+    private static bool Holds => Status is CloudState.Connected or CloudState.SwitchedOff;
+
     /// <summary>MatCloud could not be reached a while ago, so what it has to hear or to tell waits: it is time to ask again.</summary>
     internal static bool IsDue => _failedAt is { } failedAt && (AppClock.UtcNow - failedAt).Duration() >= TimeToTryAgain;
 
@@ -93,16 +96,16 @@ public static class CloudService
             }
         }
 
-        return await TakeLoginAsync(server, login, ct).ConfigureAwait(false);
+        return await TakeLoginAsync(server, login, isHandover: false, ct).ConfigureAwait(false);
     }
 
     /// <summary>
     /// The sign-in MatLauncher left when it installed MatBiz: fetched once, without the browser. One that has expired, was used or comes too late goes away; when MatCloud cannot be reached it
-    /// stays for the next try. True when this computer is signed in with it now.
+    /// stays for the next try. A sign-in of the person that still holds counts more, also one made while MatCloud was asked. True when this computer is signed in with it now.
     /// </summary>
     public static async Task<bool> ConnectFromLauncherAsync(CancellationToken ct = default)
     {
-        if (CloudHandoff.Exists(CloudApps.Biz) && Account is not null)
+        if (CloudHandoff.Exists(CloudApps.Biz) && Holds)
         {
             CloudHandoff.Remove(CloudApps.Biz); // the person has signed in themselves meanwhile
             return false;
@@ -142,7 +145,13 @@ public static class CloudService
             return false;
         }
 
-        return await TakeLoginAsync(server, login, ct).ConfigureAwait(false) is not null;
+        if (Holds && login.Account is { } offered && IsAccount(Account, server, offered.UserName))
+        {
+            // the same account signed in meanwhile: MatCloud keeps one key per account and computer, so ask whether the one of the person is still it
+            await ConnectionService.QuietlyAsync(() => AskAsync((client, _) => client.GetAccountAsync(ct), ct)).ConfigureAwait(false);
+        }
+
+        return await TakeLoginAsync(server, login, isHandover: true, ct).ConfigureAwait(false) is not null;
     }
 
     /// <summary>Asks until the person decided on the page of MatCloud, or the code is too old. A network that is away for a moment ends nothing.</summary>
@@ -191,8 +200,8 @@ public static class CloudService
         throw new BusinessException(TooLate, AddressField);
     }
 
-    /// <summary>MatCloud gave this computer a key, once: it is kept, or signed off again. Null when the person cancelled meanwhile.</summary>
-    private static async Task<CloudAccount?> TakeLoginAsync(string server, DeviceLoginResponse login, CancellationToken ct)
+    /// <summary>MatCloud gave this computer a key, once: it is kept, or signed off again. Null when the person cancelled meanwhile, or signed in themselves while the hand-over was fetched.</summary>
+    private static async Task<CloudAccount?> TakeLoginAsync(string server, DeviceLoginResponse login, bool isHandover, CancellationToken ct)
     {
         if (!IsKey(login.Token) || login.Account is not { UserName.Length: > 0 })
         {
@@ -222,8 +231,13 @@ public static class CloudService
                 ct.ThrowIfCancellationRequested();
                 lock (Database.Gate)
                 {
+                    if (isHandover && Holds)
+                    {
+                        throw new OperationCanceledException("The person has signed in meanwhile.");
+                    }
+
+                    ServerDirectory.StartAnew(isSameAccount: IsAccount(before, server, account.UserName)); // first: when it fails, the sign-in of before stays
                     SettingsStore.Update(settings => settings with { Cloud = account });
-                    ServerDirectory.StartAnew();
                 }
             }, CancellationToken.None).ConfigureAwait(false);
         }
@@ -232,7 +246,7 @@ public static class CloudService
             // MatCloud gave the key out once: nobody keeps it, so it ends there too
             await Task.Run(() => CloudKeys.Delete(keyId), CancellationToken.None).ConfigureAwait(false);
             await SignOffAsync(server, login.Token, CancellationToken.None).ConfigureAwait(false);
-            if (ct.IsCancellationRequested)
+            if (exception is OperationCanceledException || ct.IsCancellationRequested)
             {
                 return null;
             }
@@ -431,6 +445,9 @@ public static class CloudService
         && (page.Scheme == Uri.UriSchemeHttps || (page.Scheme == Uri.UriSchemeHttp && server.StartsWith("http://", StringComparison.Ordinal)))
             ? page.AbsoluteUri
             : null;
+
+    private static bool IsAccount(CloudAccount? account, string server, string? userName) =>
+        account is not null && account.ServerUrl == server && string.Equals(account.UserName, userName, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>A key that fits into a header. Another one would stand in the text of the error .NET makes of it.</summary>
     private static bool IsKey(string? key) => key is { Length: > 0 and <= LongestKey } && key.All(c => c is > ' ' and < (char)127);

@@ -215,6 +215,66 @@ public sealed class CloudTests : IDisposable
     }
 
     [Fact]
+    public async Task A_sign_in_left_by_MatLauncher_takes_the_place_of_a_lost_one()
+    {
+        await SignIn();
+        await ServerDirectory.SettledAsync();
+        _cloud.RemoveDevices();
+        await CloudService.CheckAsync();
+        Assert.Equal(CloudState.Lost, CloudService.Status);
+        _cloud.LeaveHandoff(); // MatBiz was installed again, its data was kept
+        await CloudService.StartAsync();
+        Assert.Equal(CloudState.Connected, CloudService.Status);
+        Assert.Equal(CloudState.Connected, (await CloudService.CheckAsync())!.State);
+        Assert.Single(_opened); // the browser of the first sign-in, no other
+
+        // switched off is not lost: the key still holds
+        _cloud.IsSwitchedOff = true;
+        await CloudService.CheckAsync();
+        _cloud.LeaveHandoff();
+        var keyId = CloudService.Account!.KeyId;
+        Assert.False(await CloudService.ConnectFromLauncherAsync());
+        Assert.Equal(keyId, CloudService.Account!.KeyId);
+    }
+
+    [Fact]
+    public async Task A_slow_hand_over_does_not_replace_the_account_the_person_signed_in_with_meanwhile()
+    {
+        _cloud.LeaveHandoff();
+        var (reached, go) = _cloud.HoldPoll(isBefore: false);
+        var handover = CloudService.ConnectFromLauncherAsync();
+        await reached.WaitAsync(TimeSpan.FromSeconds(30));
+        _cloud.Account = "ben@klangwerk.example";
+        var account = await SignIn();
+        await ServerDirectory.SettledAsync();
+        Assert.Equal(2, _cloud.Devices.Count);
+
+        go.SetResult();
+        Assert.False(await handover);
+        Assert.Equal((account!.KeyId, "ben@klangwerk.example"), (CloudService.Account!.KeyId, CloudService.Account.UserName));
+        Assert.Equal("ben@klangwerk.example", Assert.Single(_cloud.Devices).User); // the fetched key is signed off
+        Assert.Equal(CloudState.Connected, (await CloudService.CheckAsync())!.State);
+        Assert.False(CloudHandoff.Exists(CloudApps.Biz));
+    }
+
+    [Theory]
+    [InlineData(true)] // the hand-over is redeemed after the sign-in, whose key ends with it
+    [InlineData(false)] // the sign-in came last, and the key of the hand-over is the dead one
+    public async Task A_slow_hand_over_of_the_same_account_leaves_a_key_that_works(bool isBefore)
+    {
+        _cloud.LeaveHandoff();
+        var (reached, go) = _cloud.HoldPoll(isBefore);
+        var handover = CloudService.ConnectFromLauncherAsync();
+        await reached.WaitAsync(TimeSpan.FromSeconds(30));
+        await SignIn();
+        await ServerDirectory.SettledAsync();
+        go.SetResult();
+        Assert.Equal(isBefore, await handover);
+        Assert.Single(_cloud.Devices);
+        Assert.Equal((CloudState.Connected, "anna@klangwerk.example"), ((await CloudService.CheckAsync())!.State, CloudService.Account!.UserName));
+    }
+
+    [Fact]
     public async Task An_expired_hand_over_is_removed()
     {
         _cloud.LeaveHandoff(expiresAt: "2020-01-01T00:00:00Z");

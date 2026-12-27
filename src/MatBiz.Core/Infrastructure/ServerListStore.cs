@@ -64,6 +64,9 @@ internal static class ServerListStore
         }
     }
 
+    /// <summary>Everything of this computer waits to be sent again, and what is known of the other computers goes.</summary>
+    public static void SendOwnAgain() => AppStore.Execute("DELETE FROM CloudServer WHERE IsOwn = 0; UPDATE CloudServer SET IsPending = 1");
+
     public static void Delete(Guid id) => AppStore.Execute("DELETE FROM CloudServer WHERE Id = $id", ("$id", AppStore.Text(id)));
 
     public static void Clear() => AppStore.Execute("DELETE FROM CloudServer");
