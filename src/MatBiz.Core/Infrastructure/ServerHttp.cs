@@ -5,7 +5,12 @@ namespace MatBiz.Core.Infrastructure;
 /// </summary>
 internal static class ServerHttp
 {
-    private static readonly Lazy<HttpClient> Shared = new(() => Create(NewHandler()));
+    private static readonly Lazy<SocketsHttpHandler> Handler = new(NewHandler);
+    private static readonly Lazy<HttpClient> Shared = new(() => Create(Handler.Value));
+    private static readonly Lazy<HttpClient> Patient = new(() => Create(Handler.Value, UploadTime));
+
+    /// <summary>A big file on a slow line takes longer than any other call.</summary>
+    internal static readonly TimeSpan UploadTime = TimeSpan.FromMinutes(10);
 
     private static readonly AsyncLocal<RetryAfter?> Asked = new();
 
@@ -14,6 +19,9 @@ internal static class ServerHttp
     private static HttpClient? _forTests;
 
     public static HttpClient Client => _forTests ?? Shared.Value;
+
+    /// <summary>The connection for sending files in place of <paramref name="client"/>: the same one, with more patience.</summary>
+    public static HttpClient ForUploads(HttpClient client) => Shared.IsValueCreated && ReferenceEquals(client, Shared.Value) ? Patient.Value : client;
 
     internal static SocketsHttpHandler NewHandler() => new() { AllowAutoRedirect = false, UseCookies = false, PooledConnectionLifetime = TimeSpan.FromMinutes(10) };
 
@@ -38,9 +46,9 @@ internal static class ServerHttp
     /// <summary>From now on the calls of the caller note here how many pages a document has (<c>X-Page-Count</c> of its preview): <see cref="Contracts.Client.MatBizClient"/> does not pass the header on.</summary>
     public static PageCount WatchPageCount() => Counted.Value = new PageCount();
 
-    internal static HttpClient Create(HttpMessageHandler handler)
+    internal static HttpClient Create(HttpMessageHandler handler, TimeSpan? time = null)
     {
-        var client = new HttpClient(new HeaderReader(handler), disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
+        var client = new HttpClient(new HeaderReader(handler), disposeHandler: false) { Timeout = time ?? TimeSpan.FromSeconds(30) };
         client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgent);
         return client;
     }

@@ -22,6 +22,30 @@ public sealed record AppSettings
     /// </summary>
     public bool MinimizeToTray { get; init; }
 
+    /// <summary>"Hinweise anzeigen": what somebody did not cause (a new notification, a print that failed) comes up at the edge of the screen.</summary>
+    public bool ShowNotices { get; init; } = true;
+
+    // ---- Printing ----
+
+    /// <summary>Where each kind of document is printed; a kind that is not here asks before it prints, on the usual printer.</summary>
+    public IReadOnlyList<DocumentPrinting> Printing { get; init; } = [];
+
+    /// <summary>The printer of the labels and the format chosen last.</summary>
+    public LabelPrinting Labels { get; init; } = new();
+
+    // ---- Scanner ----
+
+    /// <summary>A scanner sends its letters faster than this (milliseconds), a person never does.</summary>
+    public int ScanGapMilliseconds { get; init; } = 30;
+
+    /// <summary>The shortest code a scanner sends.</summary>
+    public int ScanShortestCode { get; init; } = 6;
+
+    // ---- Incoming folder ----
+
+    /// <summary>The folders whose files go to the server as invoices of suppliers, one for each connection and company.</summary>
+    public IReadOnlyList<InboxFolder> InboxFolders { get; init; } = [];
+
     // ---- Sync ----
 
     /// <summary>The seconds between two questions for changes (settings.json only, at least <see cref="Business.SettingsService.ShortestSyncInterval"/>).</summary>

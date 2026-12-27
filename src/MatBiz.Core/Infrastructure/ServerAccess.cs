@@ -29,6 +29,9 @@ internal sealed class ServerAccess
 
     public MatBizClient Client { get; }
 
+    /// <summary>The same way for sending files, which may take minutes.</summary>
+    public MatBizClient Uploads => new(ServerHttp.ForUploads(_http), _server, _key, Company);
+
     /// <summary>The same key for a connection that is there already (null: this one).</summary>
     public ServerAccess For(Guid? connectionId) =>
         connectionId is { } id && id != ConnectionId ? new ServerAccess(id, KeyId, _server.AbsoluteUri, _key, Company, _http) : this;

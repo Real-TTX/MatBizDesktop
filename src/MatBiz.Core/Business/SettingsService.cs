@@ -12,6 +12,13 @@ public static class SettingsService
     /// <summary>The server is never asked for changes more often than this (seconds).</summary>
     public const int ShortestSyncInterval = 3;
 
+    /// <summary>The bounds of what counts as a scan: with more time between the letters, or fewer of them, typing would be one.</summary>
+    public const int ShortestScanGap = 10;
+
+    public const int LongestScanGap = 60;
+    public const int ShortestCode = 4;
+    public const int LongestCode = 20;
+
     /// <summary>Raised after every saved change (any thread).</summary>
     public static event EventHandler<AppSettings>? Changed;
 
@@ -25,7 +32,10 @@ public static class SettingsService
     {
         var next = change(current);
         return Enum.IsDefined(next.Theme)
-            ? next with { Cloud = current.Cloud }
+            ? next with
+            {
+                Cloud = current.Cloud, ScanGapMilliseconds = Math.Clamp(next.ScanGapMilliseconds, ShortestScanGap, LongestScanGap), ScanShortestCode = Math.Clamp(next.ScanShortestCode, ShortestCode, LongestCode),
+            }
             : throw new BusinessException(T("Diese Auswahl gibt es nicht.", "This choice doesn’t exist."), nameof(AppSettings.Theme));
     });
 

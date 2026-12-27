@@ -4,6 +4,7 @@ using MatBiz.Contracts.Client;
 using MatBiz.Contracts.Documents;
 using MatBiz.Contracts.Invoicing;
 using MatBiz.Contracts.Lists;
+using MatBiz.Contracts.Purchasing;
 using MatBiz.Contracts.Sales;
 
 namespace MatBiz.Core.Infrastructure;
@@ -30,4 +31,5 @@ namespace MatBiz.Core.Infrastructure;
 [JsonSerializable(typeof(OrderToDeliveryInput))]
 [JsonSerializable(typeof(List<DocumentOpenQuantity>))]
 [JsonSerializable(typeof(List<PaymentTermDto>))]
+[JsonSerializable(typeof(InvoiceImportDto))]
 internal sealed partial class DocumentJson : JsonSerializerContext;

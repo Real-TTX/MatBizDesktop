@@ -10,6 +10,9 @@ namespace MatBiz.Core.Business;
 /// </summary>
 public static class StocktakeService
 {
+    /// <summary>So often a scan is tried when somebody else counts at the same time.</summary>
+    private const int CountRounds = 4;
+
     /// <summary>The kind, as the server calls it.</summary>
     public const string Type = "stock.stocktake";
 
@@ -45,6 +48,38 @@ public static class StocktakeService
         }
 
         return await Records.SaveAsync<StocktakeDto>(id, RecordInput.Of(new StocktakeCountsInput { Counts = counts }, StockJson.Default.StocktakeCountsInput), revision, attempt, ct: ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// One more of an item (a scan). It names the revision, so two people who scan the same item at once count two: whoever comes second adds to the number of the first. An item that is not on the
+    /// list comes onto it.
+    /// </summary>
+    /// <returns>How many are counted now.</returns>
+    public static async Task<decimal> CountOneAsync(Guid id, Guid item, WriteAttempt attempt, CancellationToken ct = default)
+    {
+        var stocktake = Find(id) ?? throw new BusinessException(T("Diese Inventur ist nicht hier.", "This stocktake is not here."));
+        if (ItemService.Find(item) is { } known && !StockService.IsTracked(known))
+        {
+            throw new BusinessException(F("„{0}“ wird nicht im Lager geführt.", "“{0}” is not kept in stock.", known.Name));
+        }
+
+        for (var round = 1; ; round++)
+        {
+            var counted = (stocktake.Items.FirstOrDefault(line => line.ItemId == item)?.Counted ?? 0) + 1;
+            try
+            {
+                await SaveCountsAsync(id, [new StocktakeCountInput(item, counted)], stocktake.Revision, attempt, ct).ConfigureAwait(false);
+                return counted;
+            }
+            catch (ConflictException exception) when (round < CountRounds && exception.Current is StocktakeDto now)
+            {
+                stocktake = now; // the server did nothing: the same piece once more, on top of what is there now
+            }
+            catch (BusinessException exception) when (exception is not ConflictException && attempt.State != AttemptState.Settled)
+            {
+                throw new BusinessException(T("Vielleicht ist er schon gezählt, sieh nach, bevor du noch einmal scannst.", "It may be counted already, check before you scan again."));
+            }
+        }
     }
 
     /// <summary>Books the differences and closes the stocktake. What was not counted stays as it is.</summary>

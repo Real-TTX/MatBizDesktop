@@ -36,6 +36,7 @@ public static class Database
                 Execute(connection, "PRAGMA busy_timeout = 5000");
                 AppStore.Prepare(connection);
                 ServerListStore.Prepare(connection);
+                InboxStore.Prepare(connection);
             }
             catch
             {

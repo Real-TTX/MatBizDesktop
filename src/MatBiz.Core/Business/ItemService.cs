@@ -82,6 +82,39 @@ public static class ItemService
 
     public static ItemDto? Find(Guid id) => Cache.Find<ItemDto>(id);
 
+    /// <summary>The item a scanner means: the one with this GTIN, else the one with this number. An item that is still sold comes before one that is not. Null: there is none.</summary>
+    /// <exception cref="BusinessException">Several have the code, and nobody can say which one it is.</exception>
+    public static ItemDto? FindByCode(string code)
+    {
+        var wanted = Gtin.Clean(code);
+        if (wanted.Length == 0)
+        {
+            return null;
+        }
+
+        var all = Cache.All<ItemDto>();
+        var found = all.Where(item => IsSameGtin(Gtin.Clean(item.Gtin), wanted)).ToList();
+        if (found.Count == 0)
+        {
+            found = [.. all.Where(item => string.Equals(item.Number, code.Trim(), StringComparison.OrdinalIgnoreCase))];
+        }
+
+        var sold = found.Where(item => item.Status == ItemStatus.Active).ToList();
+        found = sold.Count > 0 ? sold : found;
+        return found.Count > 1 ? throw new BusinessException(F("Mehrere Artikel haben den Code {0}.", "Several items have the code {0}.", code)) : found.FirstOrDefault();
+    }
+
+    /// <summary>The word a document has for the unit of an item: the server stores the words, not the key.</summary>
+    public static string? UnitWordOf(ItemDto item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        return Lookups.LabelOf(Lookups.UnitList, item.Unit) is { } label && label != item.Unit ? label : item.UnitLabel;
+    }
+
+    /// <summary>The same number: a scanner may send the twelve digits of a UPC with a zero before them or without.</summary>
+    private static bool IsSameGtin(string gtin, string code) => gtin.Length > 0 && (string.Equals(gtin, code, StringComparison.OrdinalIgnoreCase)
+        || (gtin.Length >= 12 && code.Length >= 12 && gtin.All(char.IsAsciiDigit) && code.All(char.IsAsciiDigit) && gtin.TrimStart('0') == code.TrimStart('0')));
+
     /// <summary>The address of the server's page of an item.</summary>
     public static string? WebUrlOf(Guid id) => ShellService.WebUrlOf(Type, id);
 
