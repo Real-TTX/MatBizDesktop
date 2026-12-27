@@ -50,7 +50,7 @@ internal static class Snapshot
         .. new[]
         {
             "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
-            "main-start", "connection-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "stock", "stock-booking", "stocktake", "stocktake-count", "movements", "item-stock", "purchase-orders", "purchase-order", "receipt", "reorder", "order-stock", "delivery", "connections", "connection", "settings-general", "settings-updates", "settings-advanced", "about",
+            "main-start", "main-start-cloud", "connection-sign-in", "cloud-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "stock", "stock-booking", "stocktake", "stocktake-count", "movements", "item-stock", "purchase-orders", "purchase-order", "receipt", "reorder", "order-stock", "delivery", "connections", "connections-cloud", "connection", "cloud", "settings-general", "settings-updates", "settings-advanced", "about",
         }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
     ];
 
@@ -216,6 +216,13 @@ internal static class Snapshot
         window.ShowConnection(null);
         ((ConnectionForm)window.CurrentPage!).ShowSample(SampleCompany.ServerUrl, new MatDeviceStart("", "WXYZ-1234", SampleCompany.ServerUrl, 5, 600));
         Shot("connection-sign-in");
+        window.ShowCloud();
+        ((CloudForm)window.CurrentPage!).ShowSample(new CloudCode("KTRM-4827", CloudService.DefaultServer));
+        Shot("cloud-sign-in");
+        CloudService.ShowSample(SampleCompany.Cloud, SampleCompany.OfferedServers[0]);
+        window.ShowToday();
+        Shot("main-start-cloud");
+        CloudService.ShowSample(null);
 
         // connected, with a second server that removed this computer
         window.ShowToday();
@@ -324,6 +331,11 @@ internal static class Snapshot
         Session.OpenSample();
         window.ShowConnections();
         Shot("connections");
+        CloudService.ShowSample(SampleCompany.Cloud, SampleCompany.OfferedServers);
+        Shot("connections-cloud");
+        window.ShowCloud();
+        Shot("cloud");
+        CloudService.ShowSample(null);
         window.ShowConnection(SampleCompany.Connection.Id);
         Shot("connection");
 
@@ -379,6 +391,7 @@ internal static class Snapshot
         AppInfo.Pin(Version, Channel, buildNumber: 1, MachineName);
         AutostartService.UseInMemoryEntry(false);
         DeviceKeys.UseStoreForTests(MatDesktop.MatTokenStore.InMemory());
+        CloudKeys.UseStoreForTests(MatDesktop.MatTokenStore.InMemory());
         AccessPolicy.UsePolicyReaderForTests(_ => false);
         CacheKinds.Reset();
         ModulePages.RegisterKinds();
@@ -392,6 +405,7 @@ internal static class Snapshot
             CacheKinds.Reset();
             AccessPolicy.UsePolicyReaderForTests(null);
             DeviceKeys.UseStoreForTests(null);
+            CloudKeys.UseStoreForTests(null);
             AutostartService.UseInMemoryEntry(null);
             AppInfo.Pin(null);
             AppClock.Pin(null);

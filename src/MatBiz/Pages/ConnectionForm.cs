@@ -1,7 +1,4 @@
-using Avalonia;
-using Avalonia.Automation;
 using Avalonia.Controls;
-using Avalonia.Media;
 using MatDesktop;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
@@ -14,54 +11,26 @@ namespace MatBiz.Pages;
 /// connection is made; nobody types a password here or copies a key. A connection that is there can be checked, signed in again (also at another address or with another account) and
 /// disconnected. Leaving the page cancels a sign-in.
 /// </summary>
-public sealed class ConnectionForm : UserControl
+public sealed class ConnectionForm : UserControl, ISignInPage
 {
     private readonly MatPage _page = new("");
     private readonly MatFormFields _fields = new();
     private readonly MatFacts _facts = new();
-    private readonly Border _card;
-    private readonly TextBlock _cardText = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly SignInCard _card;
+    private readonly string _address;
     private Guid? _id;
-    private MatDeviceStart? _start;
     private CancellationTokenSource? _signingIn;
 
-    /// <summary>The form of a connection, or an empty one (null).</summary>
-    public ConnectionForm(Guid? id)
+    /// <summary>The form of a connection, or an empty one (null), which may begin with the address of a server MatCloud knows.</summary>
+    public ConnectionForm(Guid? id, string address = "")
     {
-        _id = id;
+        (_id, _address) = (id, address);
         SignInButton.Click += async (_, _) => await SignInAsync();
         CheckButton.Click += async (_, _) => await CheckAsync();
         BackButton.Click += (_, _) => Ui.MainOf(this)?.ShowConnections();
         DisconnectButton.Click += async (_, _) => await DisconnectAsync();
-        OpenPageButton.Click += (_, _) =>
-        {
-            if (_start is { } start)
-            {
-                Ui.OpenExternal(start.VerificationUrl);
-            }
-        };
-        CancelButton.Click += (_, _) => _signingIn?.Cancel();
         DisconnectButton.Themed("MatButton.Danger");
-        AutomationProperties.SetLiveSetting(CodeText, AutomationLiveSetting.Polite);
-
-        _card = new Border
-        {
-            IsVisible = false,
-            Padding = new Thickness(24, 20),
-            Child = new StackPanel
-            {
-                Spacing = 12,
-                Children =
-                {
-                    new TextBlock { Text = T("Dein Code", "Your code") }.Themed("MatText.SectionTitle"),
-                    CodeText,
-                    _cardText,
-                    new MatActionBar { Margin = new Thickness(0, 6, 0, 0), Children = { OpenPageButton, CancelButton } },
-                },
-            },
-        }.Themed("MatCard");
-        CodeText.Use(TextBlock.ForegroundProperty, "Mat.AccentText");
-
+        _card = new SignInCard(() => _signingIn?.Cancel());
         _page.Body = MatPage.FormBody(new StackPanel
         {
             Spacing = 20,
@@ -88,17 +57,16 @@ public sealed class ConnectionForm : UserControl
 
     internal Button DisconnectButton { get; } = new() { Content = new MatIconLabel("logout", T("Trennen", "Disconnect")) };
 
-    internal Button OpenPageButton { get; } = new() { Content = new MatIconLabel("external", T("Seite noch einmal öffnen", "Open the page again")) };
+    internal Button OpenPageButton => _card.OpenPageButton;
 
-    internal Button CancelButton { get; } = new() { Content = new MatIconLabel("x", T("Abbrechen", "Cancel")) };
+    internal Button CancelButton => _card.CancelButton;
 
-    /// <summary>The code of a sign-in, as the browser shows it too.</summary>
-    internal SelectableTextBlock CodeText { get; } = new() { FontSize = 36, FontWeight = FontWeight.SemiBold, LetterSpacing = 2 };
+    internal SelectableTextBlock CodeText => _card.CodeText;
 
     internal bool IsSigningIn => _card.IsVisible;
 
     /// <summary>Somebody types an address or is in the browser for the sign-in: MatBiz must not end by itself now. Leaving the page asks nothing, both are quickly done again.</summary>
-    internal bool IsInUse => IsSigningIn || (AddressBox.Text ?? "").Trim() != ((_id is { } id ? ConnectionService.Find(id)?.ServerUrl : null) ?? "");
+    public bool IsInUse => IsSigningIn || (AddressBox.Text ?? "").Trim() != ((_id is { } id ? ConnectionService.Find(id)?.ServerUrl : null) ?? _address);
 
     internal MatInfoBar Message => _page.Message;
 
@@ -117,7 +85,7 @@ public sealed class ConnectionForm : UserControl
         ShowSignIn(true);
         try
         {
-            var progress = new Progress<MatDeviceStart>(ShowCode);
+            var progress = new Progress<MatDeviceStart>(start => _card.ShowCode(start.UserCode, start.VerificationUrl));
             await PageActions.RunAsync(_page, async () => connection = _id is { } id
                 ? await ConnectionService.ReconnectAsync(id, AddressBox.Text ?? "", Ui.OpenExternal, progress, signingIn.Token)
                 : await ConnectionService.ConnectAsync(AddressBox.Text ?? "", Ui.OpenExternal, progress, signingIn.Token), fields: _fields);
@@ -141,7 +109,7 @@ public sealed class ConnectionForm : UserControl
     {
         AddressBox.Text = address;
         ShowSignIn(true);
-        ShowCode(start);
+        _card.ShowCode(start.UserCode, start.VerificationUrl);
     }
 
     private void OnChanged(object? sender, EventArgs e) => Ui.Post(() => Load(withAddress: false));
@@ -158,7 +126,7 @@ public sealed class ConnectionForm : UserControl
         _page.Title = connection?.Host ?? T("Server verbinden", "Connect a server");
         if (withAddress)
         {
-            AddressBox.Text = connection?.ServerUrl ?? "";
+            AddressBox.Text = connection?.ServerUrl ?? _address;
         }
 
         _facts.IsVisible = connection is not null;
@@ -192,27 +160,18 @@ public sealed class ConnectionForm : UserControl
 
     private void ShowSignIn(bool isSigningIn)
     {
-        _start = null;
-        CodeText.Text = "–";
-        _cardText.Text = T("MatBiz fragt den Server nach einem Code.", "MatBiz asks the server for a code.");
-        OpenPageButton.IsEnabled = false;
-        _card.IsVisible = isSigningIn;
+        if (isSigningIn)
+        {
+            _card.Begin(T("MatBiz fragt den Server nach einem Code.", "MatBiz asks the server for a code."));
+        }
+        else
+        {
+            _card.End();
+        }
+
         _facts.IsVisible = !isSigningIn && _id is not null;
         AddressBox.IsReadOnly = isSigningIn;
         _page.ShowTools(!isSigningIn);
-    }
-
-    private void ShowCode(MatDeviceStart start)
-    {
-        if (!_card.IsVisible)
-        {
-            return; // cancelled meanwhile
-        }
-
-        _start = start;
-        CodeText.Text = start.UserCode;
-        _cardText.Text = T("Erlaube diesen Computer im Browser, wenn dort derselbe Code steht.", "Allow this computer in the browser if it shows the same code.");
-        OpenPageButton.IsEnabled = true;
     }
 
     private async Task CheckAsync()

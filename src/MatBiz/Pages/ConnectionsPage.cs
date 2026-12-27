@@ -6,7 +6,7 @@ using MatBiz.Core.Models;
 
 namespace MatBiz.Pages;
 
-/// <summary>"Verbindungen": the MatBiz servers this computer is signed in at. One of them is open; a double click shows a connection with everything that can be done with it.</summary>
+/// <summary>"Verbindungen": the MatBiz servers this computer is signed in at. One of them is open; a double click shows a connection with everything that can be done with it. Below them stands <see cref="CloudSection"/>.</summary>
 public sealed class ConnectionsPage : UserControl
 {
     private readonly MatPage _page = new(T("Verbindungen", "Connections"));
@@ -37,7 +37,8 @@ public sealed class ConnectionsPage : UserControl
             T("Gib die Adresse deines MatBiz-Servers ein und melde dich im Browser an.", "Enter the address of your MatBiz server and sign in in the browser."), EmptyButton);
 
         _page.SetToolbar(List.Toolbar);
-        _page.Body = new Panel { Children = { List.Table, _empty } };
+        Cloud.Margin = new Avalonia.Thickness(0, 16, 0, 0);
+        _page.Body = new DockPanel { Children = { Ui.Docked(Cloud, Dock.Bottom), new Panel { Children = { List.Table, _empty } } } };
         _page.SetFooter(new MatActionBar { Children = { ConnectButton, OpenButton, EditButton, DisconnectButton } }, List.Pager);
         Content = _page;
 
@@ -47,6 +48,9 @@ public sealed class ConnectionsPage : UserControl
     }
 
     internal MatEntryList<Connection> List { get; }
+
+    /// <summary>MatCloud and the servers it knows.</summary>
+    internal CloudSection Cloud { get; } = new();
 
     internal Button ConnectButton { get; }
 

@@ -147,7 +147,7 @@ public partial class MainWindow : MatWindow
     internal bool HasUnsavedInput => PlaceWithInput is not null;
 
     /// <summary>Somebody is in the middle of something an update by itself must wait for: input that nobody saved, or the sign-in at a server. Nobody is asked about the latter.</summary>
-    internal bool IsInUse => HasUnsavedInput || _place.Page is ConnectionForm { IsInUse: true };
+    internal bool IsInUse => HasUnsavedInput || _place.Page is ISignInPage { IsInUse: true };
 
     private Place? PlaceWithInput => HasInput(_place) ? _place : _history.FindLast(HasInput);
 
@@ -290,6 +290,20 @@ public partial class MainWindow : MatWindow
 
     /// <summary>The form of a connection; null connects a server.</summary>
     public void ShowConnection(Guid? id) => Go(new Place(NavKeys.Connections, new ConnectionForm(id), null));
+
+    /// <summary>Signs in at a server MatCloud knows: its address stands in the form, and the browser opens at once.</summary>
+    public void SignInAt(string serverUrl)
+    {
+        var form = new ConnectionForm(null, serverUrl);
+        Go(new Place(NavKeys.Connections, form, null));
+        if (CurrentPage == form)
+        {
+            _ = form.SignInAsync();
+        }
+    }
+
+    /// <summary>The page of the sign-in at MatCloud.</summary>
+    public void ShowCloud() => Go(new Place(NavKeys.Connections, new CloudForm(), null));
 
     public void ShowSettings(string? tab = null)
     {
@@ -469,7 +483,7 @@ public partial class MainWindow : MatWindow
     private void GoTo(Place place, bool isRemembered)
     {
         _left = null; // the person chose where to go
-        if (_place.Page != place.Page && isRemembered && _place.Page is not ConnectionForm) // a sign-in that was left is no place to come back to
+        if (_place.Page != place.Page && isRemembered && _place.Page is not ISignInPage) // a sign-in that was left is no place to come back to
         {
             _history.Add(_place);
             if (_history.Count > LongestHistory && _history.FindIndex(old => !HasInput(old)) is >= 0 and var oldest)

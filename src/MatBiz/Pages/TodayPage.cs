@@ -40,6 +40,7 @@ public sealed class TodayPage : UserControl
     private bool _hasAnswer;
     private HomePeriod? _wanted;
     private bool _isShowingPeriod;
+    private IReadOnlyList<OfferedServer> _offered = []; // what the page without a server suggests
     private string? _said; // the sentence about the connection, while the page shows one
     private (DateTimeOffset At, HashSet<Guid> Above)? _moved; // when a point left the list last, and the points that stand where they stood
     private (Guid Todo, NavigationMethod How)? _unfocused; // the point whose "Erledigt" had the keyboard when it was switched off
@@ -111,6 +112,8 @@ public sealed class TodayPage : UserControl
         ConnectionService.Changed += OnChanged;
         Session.Changed += OnChanged;
         SyncService.StatusChanged += OnStatusChanged;
+        CloudService.StatusChanged += OnOffersChanged;
+        ServerDirectory.Changed += OnOffersChanged;
     }
 
     private void Unsubscribe()
@@ -118,11 +121,22 @@ public sealed class TodayPage : UserControl
         ConnectionService.Changed -= OnChanged;
         Session.Changed -= OnChanged;
         SyncService.StatusChanged -= OnStatusChanged;
+        CloudService.StatusChanged -= OnOffersChanged;
+        ServerDirectory.Changed -= OnOffersChanged;
         _unfocused = null;
         _page.Message.Hide();
     }
 
     private void OnChanged(object? sender, EventArgs e) => Ui.Post(Show);
+
+    /// <summary>MatCloud matters here only as long as there is no server.</summary>
+    private void OnOffersChanged(object? sender, EventArgs e) => Ui.Post(() =>
+    {
+        if (ConnectionService.Current is null && !_offered.SequenceEqual(ServerDirectory.ListOffered()))
+        {
+            Show();
+        }
+    });
 
     /// <summary>It comes with every sync: only the buttons change, and the page while it speaks of the connection or waits for a server that turns out to be away.</summary>
     private void OnStatusChanged(object? sender, EventArgs e) => Ui.Post(() =>
@@ -221,13 +235,11 @@ public sealed class TodayPage : UserControl
         {
             case null:
                 Head(T("Heute", "Today"), null);
-                _page.Body = new MatEmptyState("server", T("Noch kein Server verbunden", "No server connected yet"),
-                    T("Gib die Adresse deines MatBiz-Servers ein und melde dich im Browser an.", "Enter the address of your MatBiz server and sign in in the browser."),
-                    Action("plug", T("Server verbinden", "Connect a server"), null));
+                _page.Body = Start(ServerDirectory.ListOffered());
                 break;
             case { State: not ConnectionState.Connected }:
                 Head(T("Heute", "Today"), null);
-                _page.Body = new MatEmptyState("plug", ConnectionViews.Word(connection.State), _said!, Action("globe", T("Neu verbinden", "Reconnect"), connection.Id));
+                _page.Body = new MatEmptyState("plug", ConnectionViews.Word(connection.State), _said!, Action("globe", T("Neu verbinden", "Reconnect"), window => window.ShowConnection(connection.Id)));
                 break;
             case var _ when Session.Me is null:
                 Head(Greeting(), null);
@@ -488,10 +500,33 @@ public sealed class TodayPage : UserControl
 
     private static DockPanel WithNote(Control body) => new() { Children = { Ui.Docked(new OfflineNote(), Dock.Top), body } };
 
-    private Button Action(string icon, string text, Guid? connection)
+    /// <summary>The page without a server: the one MatCloud knows is a click away; several stand on the page of the connections.</summary>
+    private MatEmptyState Start(IReadOnlyList<OfferedServer> offered)
+    {
+        _offered = offered;
+        return offered switch
+        {
+            [var server] => new MatEmptyState("server", server.Title, F("Diesen Server kennt deine MatCloud: {0}", "Your MatCloud knows this server: {0}", server.Host),
+                Action("globe", T("Anmelden im Browser", "Sign in in the browser"), window => window.SignInAt(server.ServerUrl))),
+            [_, ..] => new MatEmptyState("server", T("Noch kein Server verbunden", "No server connected yet"),
+                F("Deine MatCloud kennt {0} Server.", "Your MatCloud knows {0} servers.", offered.Count),
+                Action("plug", T("Server verbinden", "Connect a server"), window => window.ShowConnections())),
+            _ => new MatEmptyState("server", T("Noch kein Server verbunden", "No server connected yet"),
+                T("Gib die Adresse deines MatBiz-Servers ein und melde dich im Browser an.", "Enter the address of your MatBiz server and sign in in the browser."),
+                Action("plug", T("Server verbinden", "Connect a server"), window => window.ShowConnection(null))),
+        };
+    }
+
+    private Button Action(string icon, string text, Action<MainWindow> action)
     {
         ActionButton = new Button { Content = new MatIconLabel(icon, text) }.Themed("MatButton.Primary");
-        ActionButton.Click += (_, _) => Ui.MainOf(this)?.ShowConnection(connection);
+        ActionButton.Click += (_, _) =>
+        {
+            if (Ui.MainOf(this) is { } window)
+            {
+                action(window);
+            }
+        };
         return ActionButton;
     }
 }

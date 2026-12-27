@@ -138,6 +138,29 @@ internal static class SelfTest
             }
         });
 
+        await Check("MatCloud contract (copy, JSON)", async () =>
+        {
+            CloudKeys.UseStoreForTests(MatTokenStore.InMemory());
+            CloudClient.UseHandlerForTests(new SampleCloud(), (_, _) => Task.CompletedTask);
+            try
+            {
+                string? page = null;
+                var account = await CloudService.ConnectInBrowserAsync(CloudService.DefaultServer, url => page = url);
+                Ensure(page == SampleCloud.Page && account is { UserName: "anna@klangwerk.example" }, "not signed in");
+                account = await CloudService.CheckAsync();
+                Ensure(account is { State: CloudState.Connected, DisplayName: "Anna Beispiel" }, "the account was not read");
+                Ensure(ServerDirectory.ListOffered() is [{ ServerUrl: "https://biz.alpenklang.example", CompanyName: SampleCompany.OtherName }], "the servers were not read");
+                Ensure(await CloudService.DisconnectAsync() && CloudService.Account is null && ServerDirectory.ListOffered().Count == 0, "not signed out");
+                return "";
+            }
+            finally
+            {
+                await ServerDirectory.SettledAsync();
+                CloudClient.UseHandlerForTests(null);
+                CloudKeys.UseStoreForTests(null);
+            }
+        });
+
         await Check("cache (SQLite, sync, a change)", async () =>
         {
             var server = new SampleServer();
@@ -224,8 +247,13 @@ internal static class SelfTest
 
             window.ShowAbout();
             await Settle();
+            CloudService.ShowSample(SampleCompany.Cloud, SampleCompany.OfferedServers);
             window.ShowConnections();
             await Settle();
+            Ensure(window.CurrentPage is Pages.ConnectionsPage { Cloud.SignInButtons.Count: 2 }, "the servers from MatCloud are not offered");
+            window.ShowCloud();
+            await Settle();
+            CloudService.ShowSample(null);
             Session.OpenSample();
             await Settle();
             Ensure(window.CompanySwitch.Text == SampleCompany.Name, "the title bar does not name the company");
@@ -314,6 +342,30 @@ internal static class SelfTest
     {
         var json = JsonSerializer.Serialize(sent, type);
         Ensure(json.Length > 100 && JsonSerializer.Serialize(JsonSerializer.Deserialize(json, type)!, type) == json, $"{typeof(T).Name} did not come back as it was sent");
+    }
+
+    /// <summary>MatCloud for one sign-in, in the words of its contract (docs/CONTRACT.md there).</summary>
+    private sealed class SampleCloud : HttpMessageHandler
+    {
+        public const string Page = CloudService.DefaultServer + "/Connect?code=KTRM-4827";
+
+        private const string Account = """{"userName":"anna@klangwerk.example","displayName":"Anna Beispiel","deviceName":"ANNA-PC","app":"biz","serverVersion":"0.1.240","userId":7}""";
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var json = request.RequestUri!.AbsolutePath switch
+            {
+                "/api/v1/devices/link" => $$"""{"code":"KTRM-4827","verificationUrl":"{{Page}}","pollToken":"poll","expiresInSeconds":600,"intervalSeconds":2}""",
+                "/api/v1/devices/link/poll" => $$$"""{"state":"Approved","login":{"token":"self-test","deviceId":1,"account":{{{Account}}}}}""",
+                "/api/v1/account" => Account,
+                "/api/v1/sync/changes" => $$"""{"items":[{"collection":"servers","key":"{{SampleCompany.OtherId}}","data":"{\"serverUrl\":\"https://biz.alpenklang.example\",\"companyName\":\"{{SampleCompany.OtherName}}\"}","updatedAt":"2026-12-14T08:00:00+00:00","isDeleted":false,"source":"NOTEBOOK","revision":1}],"latest":1,"hasMore":false}""",
+                "/api/v1/sync/push" => """{"results":[],"latest":1}""",
+                _ => null,
+            };
+            return Task.FromResult(json is not null
+                ? new HttpResponseMessage { Content = new StringContent(json, Encoding.UTF8, "application/json") }
+                : new HttpResponseMessage(System.Net.HttpStatusCode.NoContent));
+        }
     }
 
     /// <summary>A server in memory that allows this computer at once, for the check of the client API.</summary>
