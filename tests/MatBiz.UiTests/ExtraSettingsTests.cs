@@ -161,6 +161,17 @@ public sealed class ExtraSettingsTests : RecordWorld
         Assert.True(File.Exists(file));
         Assert.Empty(Data.Shown);
 
+        // several, and two that do not go: each is named
+        Biz.Imports.IsWrong = name => name == "Falsch.pdf";
+        var others = new[] { "Zweite.pdf", "Falsch.pdf", "Brief.docx" }.Select(name => Path.Combine(_inbox, name)).ToList();
+        others.ForEach(other => File.WriteAllText(other, $"%PDF {other} %%EOF"));
+        await page.TakeFilesAsync(others);
+        await SettledAsync(window);
+        Assert.StartsWith("„Zweite.pdf“ ist als Entwurf angekommen.\nFalsch.pdf: ", page.Page.Message.Text, StringComparison.Ordinal);
+        Assert.EndsWith("\nBrief.docx: Nur PDF- und XML-Dateien gehen.", page.Page.Message.Text, StringComparison.Ordinal);
+        TestData.Keep(window, "purchases-dropped");
+        others.ForEach(File.Delete); // of the test
+
         // the same from the folder comes up as a notice, and a click on it opens the draft
         NoticeWindows.Start(navigate => navigate(window));
         InboxFolderService.Set(_inbox, isOn: true);
@@ -169,7 +180,7 @@ public sealed class ExtraSettingsTests : RecordWorld
         await TestData.UntilAsync(() => Data.Shown.Count == 1);
         Data.Shown[0].Open();
         await SettledAsync(window);
-        Assert.Contains(Biz.Imports.Drafts[1].Document.ToString("D"), Assert.Single(Data.Opened), StringComparison.Ordinal);
+        Assert.Contains(Biz.Imports.Drafts[2].Document.ToString("D"), Assert.Single(Data.Opened), StringComparison.Ordinal);
         WindowTests.Close(window);
     }
 

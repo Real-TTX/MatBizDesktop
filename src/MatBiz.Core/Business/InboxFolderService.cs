@@ -48,6 +48,25 @@ public sealed record InboxReport(IReadOnlyList<(string Name, Guid Document)> Tak
 
     public bool IsEmpty => Taken.Count + Known.Count + Refused.Count == 0;
 
+    /// <summary>For somebody who sent several files at once: what arrived, and then each one that did not, with its reason.</summary>
+    /// <param name="most">So many are named.</param>
+    public string Told(int most = 5)
+    {
+        List<InboxFile> not = [.. Refused, .. Left];
+        List<string> lines = [.. not.Take(most).Select(file => $"{file.Name}: {file.Reason}")];
+        if ((this with { Refused = [] }).Text is { Length: > 0 } arrived)
+        {
+            lines.Insert(0, arrived);
+        }
+
+        if (not.Count > most)
+        {
+            lines.Add(F("und {0} weitere", "and {0} more", not.Count - most));
+        }
+
+        return string.Join('\n', lines);
+    }
+
     /// <summary>What became of the files in one sentence.</summary>
     public string Text => string.Join(' ', new[]
     {
@@ -81,6 +100,9 @@ public static class InboxFolderService
     /// <summary>After so many files the server failed at, it has a problem of its own.</summary>
     private const int MostFaults = 3;
 
+    /// <summary>The shortest time between two passes: whatever tells of the folder, it is never looked through without a rest.</summary>
+    internal static readonly TimeSpan Rest = TimeSpan.FromSeconds(2);
+
     private const string Import = "purchasing/invoices/import";
 
     private static readonly SemaphoreSlim Turn = new(1, 1);
@@ -91,6 +113,8 @@ public static class InboxFolderService
     private static TaskCompletionSource _wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static FileSystemWatcher? _watcher;
     private static string? _watched;
+    private static DateTimeOffset _deafUntil; // the watcher failed: until then only the clock leads to the folder
+    private static CancellationTokenSource? _pass; // the pass that runs
     private static InboxStatus _status = new(InboxState.None);
     private static (Guid?, Guid?, string?) _place;
     private static (InboxState, (Guid?, Guid?, string?)) _told;
@@ -99,6 +123,9 @@ public static class InboxFolderService
     public static event EventHandler? StatusChanged;
 
     private static StringComparer PathNames => OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
+    /// <summary>How a folder is listened at; the tests put one in its place that fails.</summary>
+    internal static Func<string, FileSystemWatcher> NewWatcher { get; set; } = path => new FileSystemWatcher(path);
 
     /// <summary>Where the files go that are through.</summary>
     public static string DoneFolder => T("Erledigt", "Done");
@@ -173,6 +200,11 @@ public static class InboxFolderService
         }
 
         SettingsService.Update(settings => settings with { InboxFolders = [.. others, new InboxFolder { Connection = connection, Company = company, Path = path, IsOn = isOn }] });
+        lock (Gate)
+        {
+            _ = _pass?.CancelAsync(); // it was begun for another choice: no file goes up for that one any more
+        }
+
         Wake();
     }
 
@@ -234,8 +266,14 @@ public static class InboxFolderService
     public static async Task<InboxReport> RunOnceAsync(CancellationToken ct = default)
     {
         await Turn.WaitAsync(ct).ConfigureAwait(false);
+        using var change = new CancellationTokenSource();
         try
         {
+            lock (Gate)
+            {
+                _pass = change; // before the setting is read, so no change of it is missed
+            }
+
             var state = StateNow();
             if (state != InboxState.Watching || Session.Access is not { Company: { } company } access || Folder is not { } folder)
             {
@@ -243,10 +281,12 @@ public static class InboxFolderService
                 return InboxReport.Nothing;
             }
 
+            bool IsStill() => !change.IsCancellationRequested && Session.IsCurrent(access.Client) && Session.Company?.Id == company && Folder is { IsOn: true } now && PathNames.Equals(now.Path, folder.Path);
+
             InboxReport report;
             try
             {
-                report = await Task.Run(() => PassAsync(access, company, folder.Path, ct), ct).ConfigureAwait(false);
+                report = await Task.Run(() => PassAsync(access, company, folder.Path, IsStill, change.Token, ct), ct).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -255,18 +295,33 @@ public static class InboxFolderService
                 return InboxReport.Nothing;
             }
 
-            InboxStore.SaveRun(access.ConnectionId, company, AppClock.UtcNow);
-            Tell(InboxState.Watching, report.Left);
+            if (IsStill())
+            {
+                InboxStore.SaveRun(access.ConnectionId, company, AppClock.UtcNow);
+                Tell(InboxState.Watching, report.Left);
+            }
+            else
+            {
+                Tell(StateNow(), null); // what is left lies in a folder that is not the one of now
+            }
+
             Announce(report);
             return report;
         }
         finally
         {
+            lock (Gate)
+            {
+                _pass = null;
+            }
+
             Turn.Release();
         }
     }
 
-    /// <summary>Files somebody drops onto a page: they go the same way, and stay where they are.</summary>
+    /// <summary>
+    /// Files somebody drops onto a page: they go the same way, and stay where they are. Nobody tries one of them again later, so the report names each one that was not sent, and why.
+    /// </summary>
     /// <exception cref="BusinessException">Nothing can be sent now.</exception>
     public static async Task<InboxReport> SendAsync(IReadOnlyList<string> paths, CancellationToken ct = default)
     {
@@ -292,10 +347,15 @@ public static class InboxFolderService
                     if (!IsInvoice(path) || !File.Exists(path))
                     {
                         pass.Left.Add(new InboxFile(Path.GetFileName(path), T("Nur PDF- und XML-Dateien gehen.", "Only PDF and XML files work.")));
-                        continue;
                     }
-
-                    await TakeAsync(access, company, new FileInfo(path), null, pass, ct).ConfigureAwait(false);
+                    else if (pass.IsOver || !Session.IsCurrent(access.Client) || Session.Company?.Id != company)
+                    {
+                        pass.Left.Add(new InboxFile(Path.GetFileName(path), pass.IsOver ? pass.WhyOver : T("Inzwischen ist eine andere Firma offen.", "Another company is open by now.")));
+                    }
+                    else
+                    {
+                        await TakeQuietlyAsync(access, company, new FileInfo(path), null, pass, () => true, ct).ConfigureAwait(false);
+                    }
                 }
 
                 return pass.Report;
@@ -315,7 +375,7 @@ public static class InboxFolderService
         {
             Unfinished.Clear();
             Failing.Clear();
-            (_status, _place, _told) = (new InboxStatus(InboxState.None), default, default);
+            (_status, _place, _told, _deafUntil) = (new InboxStatus(InboxState.None), default, default, default);
         }
     }
 
@@ -345,6 +405,7 @@ public static class InboxFolderService
             }
 
             using var pause = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            await Pause.WaitAsync(Rest, stop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             await Task.WhenAny(Pause.WaitAsync(Interval, pause.Token), wake).ConfigureAwait(false);
             await pause.CancelAsync().ConfigureAwait(false);
         }
@@ -360,32 +421,52 @@ public static class InboxFolderService
                 return;
             }
 
-            _watcher?.Dispose();
-            (_watcher, _watched) = (null, null);
-            if (path is null || _stop is null)
+            LetGo();
+            if (path is null || _stop is null || AppClock.UtcNow < _deafUntil)
             {
                 return;
             }
 
             try
             {
-                var watcher = new FileSystemWatcher(path) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size };
+                var watcher = NewWatcher(path);
+                (_watcher, _watched) = (watcher, path); // before it listens: it may fail in that moment already
+                watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size;
                 watcher.Created += (_, _) => Wake();
                 watcher.Changed += (_, _) => Wake();
                 watcher.Renamed += (_, _) => Wake();
-                watcher.Error += (_, _) =>
-                {
-                    Watch(null); // the share is gone, or too much happened at once: the next pass listens anew and sees everything
-                    Wake();
-                };
+                watcher.Error += (_, _) => OnDeaf(watcher);
                 watcher.EnableRaisingEvents = true;
-                (_watcher, _watched) = (watcher, path);
             }
-            catch (Exception exception) when (exception is IOException or ArgumentException or UnauthorizedAccessException or PlatformNotSupportedException)
+            catch (Exception exception) when (exception is IOException or ArgumentException or UnauthorizedAccessException or PlatformNotSupportedException or ObjectDisposedException)
             {
                 Log.Info($"The incoming folder tells nothing by itself: {exception.GetType().Name}"); // every minute somebody looks
+                LetGo();
             }
         }
+    }
+
+    /// <summary>The share is gone, or too much happened at once. The next pass sees everything; whoever listened anew at once could fail for ever, so for a while only the clock leads there.</summary>
+    private static void OnDeaf(FileSystemWatcher watcher)
+    {
+        lock (Gate)
+        {
+            if (_watcher != watcher)
+            {
+                return;
+            }
+
+            _deafUntil = AppClock.UtcNow + Interval;
+            LetGo();
+        }
+
+        Wake();
+    }
+
+    private static void LetGo()
+    {
+        _watcher?.Dispose();
+        (_watcher, _watched) = (null, null);
     }
 
     private static void Wake()
@@ -474,10 +555,22 @@ public static class InboxFolderService
         /// <summary>There is no point in going on: the server is away, or takes nothing from this person.</summary>
         public bool IsOver { get; set; }
 
+        /// <summary>Why: it holds for every file that was not asked about any more.</summary>
+        public string WhyOver { get; set; } = "";
+
+        /// <summary>The content of the file that is under way.</summary>
+        public string? Hash { get; set; }
+
         public InboxReport Report => new(Taken, Known, Refused, Left);
     }
 
-    private static async Task<InboxReport> PassAsync(ServerAccess access, Guid company, string folder, CancellationToken ct)
+    /// <param name="access">The server.</param>
+    /// <param name="company">The company the folder belongs to.</param>
+    /// <param name="folder">The folder.</param>
+    /// <param name="isStill">The folder is still switched on, still this one, and its company still open. Asked before every file: the one that is on its way ends, and no other begins.</param>
+    /// <param name="change">Ends the waiting when the setting changes.</param>
+    /// <param name="ct">Ends everything.</param>
+    private static async Task<InboxReport> PassAsync(ServerAccess access, Guid company, string folder, Func<bool> isStill, CancellationToken change, CancellationToken ct)
     {
         var pass = new Pass();
         var first = Look(folder);
@@ -486,11 +579,21 @@ public static class InboxFolderService
             return pass.Report;
         }
 
-        await Pause.WaitAsync(Settling, ct).ConfigureAwait(false);
+        using (var wait = CancellationTokenSource.CreateLinkedTokenSource(change, ct))
+        {
+            await Pause.WaitAsync(Settling, wait.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        if (!isStill())
+        {
+            return pass.Report;
+        }
+
         foreach (var (path, state) in Look(folder).OrderBy(file => file.Key, PathNames))
         {
             ct.ThrowIfCancellationRequested();
-            if (pass.IsOver || !Session.IsCurrent(access.Client)) // another company is open by now, and its folder is another one
+            if (pass.IsOver || !isStill())
             {
                 break;
             }
@@ -501,13 +604,38 @@ public static class InboxFolderService
                 continue;
             }
 
-            await TakeAsync(access, company, new FileInfo(path), folder, pass, ct).ConfigureAwait(false);
+            await TakeQuietlyAsync(access, company, new FileInfo(path), folder, pass, isStill, ct).ConfigureAwait(false);
         }
 
         return pass.Report;
     }
 
     private static string Writing => T("Die Datei wird noch geschrieben.", "The file is still being written.");
+
+    /// <summary>One file nobody expected anything of must not hold up the others: it stays, with a reason, and is tried less and less often.</summary>
+    private static async Task TakeQuietlyAsync(ServerAccess access, Guid company, FileInfo file, string? folder, Pass pass, Func<bool> isStill, CancellationToken ct)
+    {
+        pass.Hash = null;
+        try
+        {
+            await TakeAsync(access, company, file, folder, pass, isStill, ct).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            Log.Error("A file of the incoming folder was not sent", exception);
+            if (folder is not null && pass.Hash is { } hash)
+            {
+                PutOff(hash);
+            }
+
+            pass.Left.Add(new InboxFile(file.Name, T("Mit dieser Datei stimmt etwas nicht, sie bleibt liegen.", "Something is wrong with this file, it stays.")));
+        }
+    }
+
+    /// <summary>
+    /// The name a file goes out with. A quotation mark or a control character would end the field of the form it stands in; Windows allows no such name, a Mac and a share do. The file keeps its own.
+    /// </summary>
+    internal static string SafeName(string name) => string.Concat(name.Select(letter => char.IsControl(letter) || letter is '"' or '\\' or '/' ? '_' : letter));
 
     /// <summary>The PDF and XML files of a folder, without those of its folders.</summary>
     private static Dictionary<string, FileState> Look(string folder)
@@ -528,8 +656,8 @@ public static class InboxFolderService
     private static bool IsInvoice(string path) =>
         Path.GetFileName(path) is { Length: > 0 } name && name[0] is not ('.' or '~') && Path.GetExtension(name).ToLowerInvariant() is ".pdf" or ".xml";
 
-    /// <summary>Sends a file and puts it away. <paramref name="folder"/> null: it stays where it is.</summary>
-    private static async Task TakeAsync(ServerAccess access, Guid company, FileInfo file, string? folder, Pass pass, CancellationToken ct)
+    /// <summary>Sends a file and puts it away. <paramref name="folder"/> null: somebody dropped it. It stays where it is, and they learn at once what became of it, for nobody tries it again.</summary>
+    private static async Task TakeAsync(ServerAccess access, Guid company, FileInfo file, string? folder, Pass pass, Func<bool> isStill, CancellationToken ct)
     {
         void Leave(string reason) => pass.Left.Add(new InboxFile(file.Name, reason));
 
@@ -552,35 +680,71 @@ public static class InboxFolderService
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            Leave(exception is FileNotFoundException or DirectoryNotFoundException ? T("Die Datei ist weg.", "The file is gone.") : Writing);
+            Leave(exception is FileNotFoundException or DirectoryNotFoundException ? T("Die Datei ist weg.", "The file is gone.")
+                : folder is null ? T("Die Datei ist noch in Benutzung, schließ sie und zieh sie noch einmal her.", "The file is still in use, close it and drop it again.") : Writing);
             return;
         }
 
-        if (!IsFinished(file.FullName, content, state))
+        if (!HasEnd(file.FullName, content))
         {
-            Leave(T("Die Datei ist noch nicht vollständig.", "The file is not complete yet."));
-            return;
+            if (folder is null)
+            {
+                await Pause.WaitAsync(Settling, ct).ConfigureAwait(false); // some programs write files without an end: as it is the same a moment later, it is one
+                file.Refresh();
+                if (!file.Exists || new FileState(file.Length, file.LastWriteTimeUtc) != state)
+                {
+                    Leave(T("Die Datei wird noch geschrieben, zieh sie gleich noch einmal her.", "The file is still being written, drop it again in a moment."));
+                    return;
+                }
+            }
+            else if (!IsOldEnough(file.FullName, state))
+            {
+                Leave(T("Die Datei ist noch nicht vollständig.", "The file is not complete yet."));
+                return;
+            }
+        }
+        else
+        {
+            lock (Gate)
+            {
+                Unfinished.Remove(file.FullName);
+            }
         }
 
-        var hash = Convert.ToHexStringLower(SHA256.HashData(content));
+        var hash = pass.Hash = Convert.ToHexStringLower(SHA256.HashData(content));
         var entry = InboxStore.Find(access.ConnectionId, company, hash) ?? new InboxEntry(hash, InboxStep.None, file.Name, 0);
         if (entry.Step is InboxStep.None or InboxStep.Sent)
         {
-            if (IsWaiting(hash))
+            if (folder is not null && IsWaiting(hash))
             {
                 Leave(T("Der Server hatte ein Problem damit, der nächste Versuch kommt später.", "The server had a problem with it, the next try comes later."));
                 return;
             }
 
-            entry = await SendAsync(access, company, entry, content, file.Name, pass, Leave, ct).ConfigureAwait(false);
+            if (!isStill())
+            {
+                return; // the setting changed while the file was read
+            }
+
+            entry = await SendAsync(access, company, entry, content, file.Name, pass, Leave, folder is not null, ct).ConfigureAwait(false);
             if (entry.Step is not (InboxStep.Taken or InboxStep.Refused))
             {
                 return;
             }
         }
-        else if (entry.Step == InboxStep.Refused)
+        else if (folder is null)
         {
-            pass.Refused.Add(new InboxFile(file.Name, entry.Reason ?? ""));
+            // the same file lies in the folder too, and only has to be put away there: that stays to do, and here stands what the server said
+            if (entry.Step == InboxStep.Taken)
+            {
+                pass.Known.Add(file.Name);
+            }
+            else
+            {
+                pass.Refused.Add(new InboxFile(file.Name, entry.Reason ?? ""));
+            }
+
+            return;
         }
 
         if (folder is null || await PutAwayAsync(file, state, folder, entry, Leave).ConfigureAwait(false))
@@ -592,7 +756,7 @@ public static class InboxFolderService
     /// <summary>
     /// Sends a file under its key. The answer is written down before anything else happens. No answer, or one that says nothing about the file: it stays, and goes up once more under the same key.
     /// </summary>
-    private static async Task<InboxEntry> SendAsync(ServerAccess access, Guid company, InboxEntry entry, byte[] content, string name, Pass pass, Action<string> leave, CancellationToken ct)
+    private static async Task<InboxEntry> SendAsync(ServerAccess access, Guid company, InboxEntry entry, byte[] content, string name, Pass pass, Action<string> leave, bool isTriedAgain, CancellationToken ct)
     {
         InboxEntry Write(InboxEntry next)
         {
@@ -606,7 +770,7 @@ public static class InboxFolderService
             using var body = new MultipartFormDataContent("matbiz-" + entry.Hash[..32]); // the same words each time: the key belongs to them
             var part = new ByteArrayContent(content);
             part.Headers.ContentType = new(Path.GetExtension(entry.Name).Equals(".xml", StringComparison.OrdinalIgnoreCase) ? "application/xml" : "application/pdf");
-            body.Add(part, "file", entry.Name);
+            body.Add(part, "file", SafeName(entry.Name));
             var made = await access.Uploads.PostAsync(Import, body, DocumentJson.Default.InvoiceImportDto, entry.Key, ct).ConfigureAwait(false);
             if (made.Document is not { } document || document.Id == Guid.Empty)
             {
@@ -644,12 +808,12 @@ public static class InboxFolderService
 
             var isAway = exception is HttpRequestException && ApiErrors.OutcomeOf(exception) == ChangeOutcome.NotDone;
             pass.IsOver = isAway || exception is MatBizApiException { Status: 401 or 403 or 404 or 429 } or MatBizApiException { Code: ApiCodes.ModuleOff } || ++pass.Faults >= MostFaults;
-            if (!isAway)
+            if (!isAway && isTriedAgain)
             {
                 PutOff(entry.Hash);
             }
 
-            leave(ApiErrors.ToBusiness(exception, isOpen: false).Message);
+            leave(pass.WhyOver = ApiErrors.ToBusiness(exception, isOpen: false).Message);
             return entry;
         }
     }
@@ -658,19 +822,11 @@ public static class InboxFolderService
     private static bool IsNo(Exception exception) => exception is MatBizApiException { Status: 400 or 413 or 415 or 422 } api
         && ApiErrors.OutcomeOf(api) == ChangeOutcome.Refused && api.Code is not (ApiCodes.IdempotencyMismatch or "no_company" or "no_person");
 
-    /// <summary>A PDF and an XML file have an end. One that was cut off, or that a network still fills, has none.</summary>
-    private static bool IsFinished(string path, byte[] content, FileState state)
+    /// <summary>A file without an end is as it was for so long that nobody writes it any more.</summary>
+    private static bool IsOldEnough(string path, FileState state)
     {
-        var tail = content.AsSpan(Math.Max(0, content.Length - 2048));
-        var hasEnd = Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase) ? tail.IndexOf("%%EOF"u8) >= 0 : EndsWithTag(tail);
         lock (Gate)
         {
-            if (hasEnd)
-            {
-                Unfinished.Remove(path);
-                return true;
-            }
-
             if (!Unfinished.TryGetValue(path, out var known) || known.File != state)
             {
                 Unfinished[path] = (state, AppClock.UtcNow);
@@ -679,6 +835,13 @@ public static class InboxFolderService
 
             return AppClock.UtcNow - known.Since >= Patience;
         }
+    }
+
+    /// <summary>A PDF and an XML file have an end. One that was cut off, or that a network still fills, has none.</summary>
+    private static bool HasEnd(string path, byte[] content)
+    {
+        var tail = content.AsSpan(Math.Max(0, content.Length - 2048));
+        return Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase) ? tail.IndexOf("%%EOF"u8) >= 0 : EndsWithTag(tail);
 
         static bool EndsWithTag(ReadOnlySpan<byte> tail)
         {
@@ -708,8 +871,7 @@ public static class InboxFolderService
             var moved = MoveInto(target, file);
             if (entry.Step == InboxStep.Refused)
             {
-                await using var note = new FileStream(FreeName(target, Path.GetFileName(moved) + ".txt"), FileMode.CreateNew, FileAccess.Write);
-                await note.WriteAsync(System.Text.Encoding.UTF8.GetBytes((entry.Reason ?? "") + Environment.NewLine)).ConfigureAwait(false);
+                await NoteAsync(target, moved, entry.Reason ?? "").ConfigureAwait(false);
             }
 
             return true;
@@ -717,8 +879,29 @@ public static class InboxFolderService
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log.Info($"A file of the incoming folder was not moved: {exception.GetType().Name}");
-            leave(T("Die Datei ließ sich nicht verschieben.", "The file could not be moved."));
-            return !file.Exists;
+            file.Refresh();
+            if (!file.Exists)
+            {
+                return true;
+            }
+
+            leave(entry is { Step: InboxStep.Refused, Reason: { Length: > 0 } reason } ? F("Abgelehnt, und die Datei ließ sich nicht verschieben: {0}", "Refused, and the file could not be moved: {0}", reason)
+                : T("Die Datei ließ sich nicht verschieben.", "The file could not be moved."));
+            return false;
+        }
+    }
+
+    /// <summary>Why the server did not want it, beside the file. That is there already, so a full disk changes nothing about it.</summary>
+    private static async Task NoteAsync(string folder, string moved, string reason)
+    {
+        try
+        {
+            await using var note = new FileStream(FreeName(folder, Path.GetFileName(moved) + ".txt"), FileMode.CreateNew, FileAccess.Write);
+            await note.WriteAsync(System.Text.Encoding.UTF8.GetBytes(reason + Environment.NewLine)).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Log.Info($"The reason was not written beside a refused file: {exception.GetType().Name}");
         }
     }
 

@@ -194,8 +194,7 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         {
             Page.Message.Show(T("Wird hochgeladen …", "Uploading …"), MatInfoSeverity.Info);
             var report = await InboxFolderService.SendAsync(paths);
-            var left = report.Left.Count switch { 0 => "", 1 => $"{report.Left[0].Name}: {report.Left[0].Reason}", var count => F("{0} Dateien gingen nicht: {1}", "{0} files did not work: {1}", count, report.Left[0].Reason) };
-            Page.Message.Show($"{report.Text} {left}".Trim(), report.Refused.Count + report.Left.Count > 0 ? MatInfoSeverity.Warning : MatInfoSeverity.Success);
+            Page.Message.Show(report.Told(), report.Refused.Count + report.Left.Count > 0 ? MatInfoSeverity.Warning : MatInfoSeverity.Success);
         }
         catch (BusinessException exception)
         {
