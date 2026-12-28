@@ -220,7 +220,7 @@ internal sealed class DeliveryForm : RecordForm<DeliveryDto>
             if (isIssue)
             {
                 IssueWatch.Drop(delivery.Id);
-                Printing.AfterIssue(DocumentKinds.Delivery, delivery.Id);
+                Printing.AfterIssue(DocumentKinds.Delivery, delivery.Id, attempt);
             }
 
             ShowAgain();

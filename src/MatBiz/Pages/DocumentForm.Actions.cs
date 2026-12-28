@@ -184,6 +184,7 @@ internal sealed partial class DocumentForm
         }
 
         string? wrong = null;
+        WriteAttempt attempt;
         do
         {
             if (asksReason)
@@ -200,13 +201,14 @@ internal sealed partial class DocumentForm
             }
 
             wrong = null;
+            attempt = AttemptFor(action.Action);
             var isDone = await RunAsync(button, async () =>
             {
                 try
                 {
                     await (action.Effect == DocumentEffect.Counter
-                        ? DocumentService.CancelAsync(document.TypeId, document.Id, reason ?? "", document.Revision, AttemptFor(action.Action))
-                        : DocumentService.RunAsync(document.TypeId, document.Id, action.Action, document.Revision, reason, AttemptFor(action.Action)));
+                        ? DocumentService.CancelAsync(document.TypeId, document.Id, reason ?? "", document.Revision, attempt)
+                        : DocumentService.RunAsync(document.TypeId, document.Id, action.Action, document.Revision, reason, attempt));
                 }
                 catch (BusinessException exception) when (asksReason && exception is not ConflictException && string.Equals(exception.Field, "reason", StringComparison.OrdinalIgnoreCase))
                 {
@@ -217,7 +219,7 @@ internal sealed partial class DocumentForm
             {
                 if (action.Effect == DocumentEffect.Issue)
                 {
-                    var (attempt, why) = (AttemptFor(action.Action), reason);
+                    var why = reason;
                     IssueWatch.Follow(document.TypeId, document.Id, attempt, () => DocumentService.RunAsync(document.TypeId, document.Id, action.Action, document.Revision, why, attempt));
                 }
 
@@ -230,7 +232,7 @@ internal sealed partial class DocumentForm
         if (action.Effect == DocumentEffect.Issue)
         {
             IssueWatch.Drop(document.Id);
-            Printing.AfterIssue(document.TypeId, document.Id); // in the background: nobody waits, and nothing that goes wrong there is about the document
+            Printing.AfterIssue(document.TypeId, document.Id, attempt); // in the background: nobody waits, and nothing that goes wrong there is about the document
         }
 
         var now = Record ?? document;

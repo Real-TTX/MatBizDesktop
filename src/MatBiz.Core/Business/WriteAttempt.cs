@@ -41,6 +41,7 @@ public sealed class WriteAttempt
     private readonly Guid? _company;
     private readonly Lock _gate = new();
     private WriteCall? _sent; // on its way: nobody knows yet how it ends
+    private int _isClaimed;
 
     public WriteAttempt()
     {
@@ -55,6 +56,12 @@ public sealed class WriteAttempt
 
     /// <summary>The call nobody knows the end of; null when the attempt is <see cref="AttemptState.Settled"/>.</summary>
     internal WriteCall? Open { get; private set; }
+
+    /// <summary>The connection and the company it was made for; null: none was open.</summary>
+    internal (Guid Connection, Guid Company)? Home => _connection is { } connection && _company is { } company ? (connection, company) : null;
+
+    /// <summary>What is done once after the yes (a print) belongs to whoever asks first: several may hear of the same yes. True: do it.</summary>
+    internal bool Claim() => Interlocked.Exchange(ref _isClaimed, 1) == 0;
 
     internal bool BelongsTo(SyncRun run) => run.ConnectionId == _connection && run.CompanyId == _company;
 

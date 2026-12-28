@@ -56,21 +56,14 @@ internal static class IssueWatch
     /// <summary>Between two tests.</summary>
     internal static void Reset() => Remove(_ => true);
 
-    private static bool Remove(Predicate<Entry> which)
+    private static void Remove(Predicate<Entry> which)
     {
         lock (Gate)
         {
-            if (Open.RemoveAll(which) == 0)
-            {
-                return false;
-            }
-
-            if (Open.Count == 0)
+            if (Open.RemoveAll(which) > 0 && Open.Count == 0)
             {
                 Cache.Changed -= OnRecords;
             }
-
-            return true;
         }
     }
 
@@ -98,10 +91,8 @@ internal static class IssueWatch
         try
         {
             await entry.Repeat();
-            if (Remove(open => open == entry))
-            {
-                Printing.AfterIssue(entry.Type, entry.Id);
-            }
+            Remove(open => open.Attempt == entry.Attempt);
+            Printing.AfterIssue(entry.Type, entry.Id, entry.Attempt); // once: the page may have heard the same yes
         }
         catch (BusinessException) when (entry.Attempt.State == AttemptState.Settled)
         {

@@ -2,6 +2,7 @@ using Avalonia.Headless.XUnit;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
+using MatBiz.Contracts.Client;
 using MatBiz.Contracts.Invoicing;
 using MatBiz.Dialogs;
 using MatBiz.Domain.Documents;
@@ -308,6 +309,89 @@ public sealed class PrintTests : RecordWorld
         await SettledAsync(window);
         Assert.Equal(calls, Biz.CallsOf(name).Count); // and never again
         WindowTests.Close(window);
+    }
+
+    /// <summary>The server takes long and the person presses again as the page says: the page and the watch hear of the same yes then, in whatever order, and one paper comes out.</summary>
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_page_and_the_watch_print_one_paper_together(bool isWatchFirst)
+    {
+        var window = await OpenAsync();
+        PrintSettings.Set(DocumentKinds.Invoice, known => known with { Printer = "Büro", WhenIssued = true });
+        var draft = await DraftAsync();
+        window.OpenRecord(DocumentKinds.Invoice, draft.Id);
+        await SettledAsync(window);
+        var form = Assert.IsType<DocumentForm>(window.CurrentPage);
+        await TestData.UntilAsync(() => form.ActionButton(InvoiceActions.Issue) is not null);
+        var name = $"POST invoicing/invoices/{draft.Id:D}/actions/issue";
+        (Biz.Trouble, Biz.TroubleOnly, Biz.TroubleCode) = (System.Net.HttpStatusCode.Conflict, name, ApiCodes.IdempotencyInProgress);
+        WindowTests.Click(form.ActionButton(InvoiceActions.Issue)!);
+        await AnswerAsync(true);
+        await TestData.UntilAsync(() => form.Page.Message.HasMessage && form.ActionButton(InvoiceActions.Issue) is { IsEffectivelyEnabled: true });
+        var asked = Biz.CallsOf(name).Count;
+        Biz.Trouble = null;
+
+        var page = Biz.HoldCall(name); // the server does it now, and its answer takes its time
+        WindowTests.Click(form.ActionButton(InvoiceActions.Issue)!);
+        await AnswerAsync(true);
+        await TestData.UntilAsync(() => Biz.CallsOf(name).Count == asked + 1);
+        var watch = Biz.HoldCall(name);
+        await SyncService.SyncNowAsync();
+        await TestData.UntilAsync(() => Biz.CallsOf(name).Count == asked + 2);
+        Assert.Single(Biz.CallsOf(name).Skip(asked).Select(call => call.IdempotencyKey).Distinct());
+        Assert.Empty(Data.Printer.Jobs);
+        (isWatchFirst ? watch : page).SetResult();
+        await TestData.UntilAsync(() => Data.Printer.Jobs.Count == 1);
+        (isWatchFirst ? page : watch).SetResult();
+        await SettledAsync(window);
+        await PrintQueue.SettledAsync();
+        Assert.Single(Data.Printer.Jobs);
+        WindowTests.Close(window);
+    }
+
+    /// <summary>The server takes its time and the person goes to another company: the paper belongs to the one the invoice was issued in.</summary>
+    [AvaloniaFact]
+    public async Task An_invoice_issued_while_the_company_changes_is_printed_from_its_own()
+    {
+        var window = await OpenAsync();
+        PrintSettings.Set(DocumentKinds.Invoice, known => known with { Printer = "Büro", WhenIssued = true });
+        var draft = await DraftAsync();
+        window.OpenRecord(DocumentKinds.Invoice, draft.Id);
+        await SettledAsync(window);
+        var form = Assert.IsType<DocumentForm>(window.CurrentPage);
+        await TestData.UntilAsync(() => form.ActionButton(InvoiceActions.Issue) is not null);
+        var name = $"POST invoicing/invoices/{draft.Id:D}/actions/issue";
+        var held = Biz.HoldCall(name);
+        WindowTests.Click(form.ActionButton(InvoiceActions.Issue)!);
+        await AnswerAsync(true);
+        await TestData.UntilAsync(() => Biz.CallsOf(name).Count == 1);
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        held.SetResult();
+        await TestData.UntilAsync(() => PrintQueue.Failures.Count == 1);
+        Assert.Equal(("Rechnung", "Der Beleg gehört zu einer anderen Firma."), (PrintQueue.Failures[0].Task.Title, PrintQueue.Failures[0].Reason));
+        Assert.Equal((SampleCompany.Id, DocumentKinds.Invoice, draft.Id), (Assert.Single(PrintStore.All()).Company, PrintStore.All()[0].Type, PrintStore.All()[0].Document)); // also after the next start
+        TestData.Keep(window, "print-other-company");
+
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
+        await SyncService.SyncNowAsync();
+        await TestData.UntilAsync(() => DocumentService.RowOf(draft.Id) is { Phase: DocumentPhase.Issued } && window.PrintFailureBar.IsVisible);
+        WindowTests.Click(window.PrintFailureBar.RetryButton);
+        await TestData.UntilAsync(() => Data.Printer.Jobs.Count == 1 && !window.PrintFailureBar.IsVisible);
+        Assert.Empty(PrintStore.All());
+        WindowTests.Close(window);
+    }
+
+    /// <summary>A print service that takes the call and never answers: the job fails in time, else everything behind it would wait without a word.</summary>
+    [Fact]
+    public void A_program_that_hangs_is_ended()
+    {
+        var (program, arguments) = OperatingSystem.IsWindows() ? ("ping", new[] { "-n", "60", "127.0.0.1" }) : ("sleep", ["60"]);
+        var began = System.Diagnostics.Stopwatch.StartNew();
+        var wrong = Assert.Throws<InvalidOperationException>(() => CupsPrinting.Run(program, arguments, TimeSpan.FromMilliseconds(500)));
+        Assert.Contains("did not end", wrong.Message, StringComparison.Ordinal);
+        Assert.InRange(began.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(20));
+        Assert.NotEmpty(CupsPrinting.Run("hostname", [], TimeSpan.FromSeconds(30)));
     }
 
     [Fact]

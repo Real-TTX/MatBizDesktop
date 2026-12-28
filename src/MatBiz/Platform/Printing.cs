@@ -9,6 +9,7 @@ using Avalonia.Media.Imaging;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
+using MatBiz.Domain.Documents;
 
 namespace MatBiz.Platform;
 
@@ -284,7 +285,7 @@ internal static class Printing
 
     private static PrintTask TaskOf(Guid id, string? type, Guid? connection, Guid? company, PrintOptions? options, PrintNote? note)
     {
-        var title = TitleOf(id);
+        var title = DocumentService.RowOf(id) is null && type is not null ? DocumentService.NameOf(type, DocumentKind.Regular) : TitleOf(id); // its number is known only in its company
         return new PrintTask(title, id, PrintAsync) { Note = note, TitleNow = () => DocumentService.RowOf(id) is { } row ? DocumentService.TitleOf(row) : title };
 
         Task PrintAsync(CancellationToken ct) => Session.Company is null ? throw NotHere(AnswerState.NotReached)
@@ -292,12 +293,16 @@ internal static class Printing
             : PrintDocumentAsync(id, options ?? (type is null ? null : PrintOptions.Of(type)), ct);
     }
 
-    /// <summary>"Beim Ausstellen drucken": hands a document that was just issued to the queue, when the settings say so. Nothing that goes wrong there changes the document.</summary>
-    public static void AfterIssue(string type, Guid id)
+    /// <summary>
+    /// "Beim Ausstellen drucken": hands a document that was just issued to the queue, when the settings say so. Nothing that goes wrong there changes the document. The page and <see cref="IssueWatch"/>
+    /// may both hear the yes to the same attempt: only the first one prints. The job belongs to the company the attempt was made for, whatever is open by now.
+    /// </summary>
+    public static void AfterIssue(string type, Guid id, WriteAttempt attempt)
     {
-        if (PrintSettings.Of(type) is { WhenIssued: true, Printer: not null } && CanPrint(type))
+        ArgumentNullException.ThrowIfNull(attempt);
+        if (attempt.Claim() && attempt.Home is var (connection, company) && PrintSettings.Of(type) is { WhenIssued: true, Printer: not null } && CanPrint(type))
         {
-            PrintQueue.Enqueue(TaskOf(id));
+            PrintQueue.Enqueue(TaskOf(id, type, connection, company, null, new PrintNote(connection, company, type, id)));
         }
     }
 
@@ -775,6 +780,12 @@ internal sealed class CupsPrinting : IPrintSystem
 {
     internal const string Program = "/usr/bin/lpr";
 
+    /// <summary>So long a question to the printing system may take: a page waits for it.</summary>
+    private static readonly TimeSpan Asking = TimeSpan.FromSeconds(15);
+
+    /// <summary>So long it may take to hand over a document: a print server far away reads a large file slowly, and one that is given up too early would be printed twice.</summary>
+    private static readonly TimeSpan Sending = TimeSpan.FromMinutes(5);
+
     /// <summary>"system default destination: Brother_HL_L2350DW"; without one it says so in other words.</summary>
     public string? DefaultPrinter
     {
@@ -782,7 +793,7 @@ internal sealed class CupsPrinting : IPrintSystem
         {
             try
             {
-                return Run("/usr/bin/lpstat", ["-d"]).Split(':', 2) is [_, var name] && name.Trim() is { Length: > 0 } printer ? printer : null;
+                return Run("/usr/bin/lpstat", ["-d"], Asking).Split(':', 2) is [_, var name] && name.Trim() is { Length: > 0 } printer ? printer : null;
             }
             catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
             {
@@ -798,7 +809,7 @@ internal sealed class CupsPrinting : IPrintSystem
     {
         try
         {
-            return NamesIn(Run("/usr/bin/lpstat", ["-a"]));
+            return NamesIn(Run("/usr/bin/lpstat", ["-a"], Asking));
         }
         catch (InvalidOperationException exception)
         {
@@ -807,10 +818,10 @@ internal sealed class CupsPrinting : IPrintSystem
         }
     }
 
-    public IReadOnlyList<PaperSource> SourcesOf(string printer) => SourcesIn(Run("/usr/bin/lpoptions", ["-p", printer, "-l"]));
+    public IReadOnlyList<PaperSource> SourcesOf(string printer) => SourcesIn(Run("/usr/bin/lpoptions", ["-p", printer, "-l"], Asking));
 
     /// <summary>The system turns a PDF into dots itself, but a bar that ends between two of them is read badly: so the labels are drawn with the dots the printer has.</summary>
-    public int DpiOf(string printer) => DpiIn(Run("/usr/bin/lpoptions", ["-p", printer, "-l"]));
+    public int DpiOf(string printer) => DpiIn(Run("/usr/bin/lpoptions", ["-p", printer, "-l"], Asking));
 
     public void Print(PrintJob job)
     {
@@ -827,7 +838,7 @@ internal sealed class CupsPrinting : IPrintSystem
                 PicturePdf.Write(job.Pages, job.Dpi, stream);
             }
 
-            Run(Program, [.. ArgumentsOf(job), file]); // it has read the file when it ends
+            Run(Program, [.. ArgumentsOf(job), file], Sending); // it has read the file when it ends
         }
         finally
         {
@@ -872,9 +883,11 @@ internal sealed class CupsPrinting : IPrintSystem
         return arguments;
     }
 
-    private static string Run(string program, IReadOnlyList<string> arguments)
+    /// <summary>Runs a program to its end and returns what it said. One that does not end within <paramref name="limit"/> is ended: everything behind it in the queue waits for it.</summary>
+    /// <exception cref="InvalidOperationException">It did not start, did not end in time or ended with an error.</exception>
+    internal static string Run(string program, IReadOnlyList<string> arguments, TimeSpan limit)
     {
-        var start = new ProcessStartInfo(program) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        var start = new ProcessStartInfo(program) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
         start.Environment["LC_ALL"] = "C"; // its words in the language they are read in here
         foreach (var argument in arguments)
         {
@@ -882,14 +895,13 @@ internal sealed class CupsPrinting : IPrintSystem
         }
 
         using var process = Process.Start(start) ?? throw new InvalidOperationException($"{program} did not start");
-        var error = process.StandardError.ReadToEndAsync();
-        var said = process.StandardOutput.ReadToEnd();
-        if (!process.WaitForExit(TimeSpan.FromSeconds(30)))
+        var (said, error) = (process.StandardOutput.ReadToEndAsync(), process.StandardError.ReadToEndAsync()); // both beside the waiting: one that hangs never closes them
+        if (!process.WaitForExit(limit))
         {
-            process.Kill();
+            process.Kill(entireProcessTree: true);
             throw new InvalidOperationException($"{program} did not end");
         }
 
-        return process.ExitCode == 0 ? said : throw new InvalidOperationException($"{program} ended with {process.ExitCode}: {error.GetAwaiter().GetResult().Trim()}");
+        return process.ExitCode == 0 ? said.GetAwaiter().GetResult() : throw new InvalidOperationException($"{program} ended with {process.ExitCode}: {error.GetAwaiter().GetResult().Trim()}");
     }
 }
