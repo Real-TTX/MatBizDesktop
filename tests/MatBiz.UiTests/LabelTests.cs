@@ -106,6 +106,53 @@ public sealed class LabelTests : RecordWorld
         WindowTests.Close(window);
     }
 
+    /// <summary>The label goes onto the goods: its price is the one of now, however long the page is open.</summary>
+    [AvaloniaFact]
+    public async Task The_labels_have_the_price_of_now_and_no_number_is_guessed()
+    {
+        SettingsService.Update(settings => settings with { Labels = new LabelPrinting { Printer = Data.Printer.DefaultPrinter } });
+        var window = await OpenAsync();
+        var page = new LabelPage(ItemService.Find(Turntable));
+        window.Show(ItemPages.Key, page);
+        await SettledAsync(window);
+        await TestData.UntilAsync(() => page.PrinterChoice.ItemCount == 2);
+
+        // a scan in the field of the number, or too many digits: nothing falls over, and the page goes on
+        foreach (var wrong in new[] { "4006381333931", "99999999999999999999", "", "0", "2,5", "501" })
+        {
+            page.CountBox.Text = wrong;
+            await TestData.SettleAsync(2);
+            WindowTests.Click(page.PrintButton);
+            await SettledAsync(window);
+            Assert.Empty(Data.Printer.Jobs);
+            Assert.Equal(wrong, page.CountBox.Text);
+            page.FormatChoice.SelectedIndex = page.FormatChoice.SelectedIndex == 0 ? 1 : 0; // shows the label anew
+            page.CountBox.Text = "3";
+            await TestData.SettleAsync(2);
+            Assert.Equal(3, page.Orders[0].Count);
+        }
+
+        // another price while it is open, and while another page is
+        Biz.Records().Store(Biz.Records().Items.Single(item => item.Id == Turntable) with { SalesPrice = 500, Name = "Plattenspieler, neu" });
+        Assert.True(await SyncService.SyncNowAsync());
+        await TestData.UntilAsync(() => page.Orders[0].Item.SalesPrice == 500);
+        Assert.Equal("Plattenspieler, neu", page.Orders[0].Item.Name);
+        page.CountBox.Text = "2";
+        window.ShowToday();
+        await SettledAsync(window);
+        Biz.Records().Store(Biz.Records().Items.Single(item => item.Id == Turntable) with { SalesPrice = 400 });
+        Assert.True(await SyncService.SyncNowAsync());
+        window.GoBack();
+        await SettledAsync(window);
+        Assert.Same(page, window.CurrentPage);
+        Assert.Equal((400m, 2), (page.Orders[0].Item.SalesPrice!.Value, page.Orders[0].Count));
+        WindowTests.Click(page.PrintButton);
+        await TestData.UntilAsync(() => Data.Printer.Jobs.Count == 1);
+        await SettledAsync(window);
+        Assert.Equal(await LabelService.RenderAsync(ItemService.Find(Turntable)!, LabelFormats.Of(SettingsService.Get().Labels.Format)), Data.Printer.Jobs[0].Pages[0]);
+        WindowTests.Close(window);
+    }
+
     private static async Task<(int Width, int Height, bool[] Dark)> DotsAsync(ItemDto item, LabelFormat format)
     {
         var (pixels, size) = PrintPages.Decode(await LabelService.RenderAsync(item, format, 300));

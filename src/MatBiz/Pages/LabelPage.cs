@@ -28,6 +28,8 @@ internal sealed class LabelPage : UserControl, ITakesFocus, IScanTarget
     private readonly MatFormFields _fields = new();
     private bool _isFilling;
     private bool _isBusy;
+    private bool _isTyping; // the label changes, and what stands in the box of the number is the person's
+    private volatile bool _isQueued;
 
     /// <param name="item">The item it begins with; null: none yet.</param>
     public LabelPage(ItemDto? item)
@@ -95,7 +97,11 @@ internal sealed class LabelPage : UserControl, ITakesFocus, IScanTarget
         }
 
         Show(item?.Id);
-        Ui.WhileShown(this, () => { }, () => { }, FillPrinters);
+        Ui.WhileShown(this, () => Cache.Changed += OnRecords, () => Cache.Changed -= OnRecords, () =>
+        {
+            Renew();
+            FillPrinters();
+        });
     }
 
     internal MatPage Page { get; }
@@ -143,6 +149,7 @@ internal sealed class LabelPage : UserControl, ITakesFocus, IScanTarget
         {
             if (ItemService.FindByCode(code) is { } item)
             {
+                ItemService.DemandActive(item);
                 Page.Message.Hide();
                 Add(item);
             }
@@ -157,10 +164,43 @@ internal sealed class LabelPage : UserControl, ITakesFocus, IScanTarget
         }
     }
 
+    private void OnRecords(object? sender, CacheChangedEventArgs e)
+    {
+        if (!_isQueued)
+        {
+            _isQueued = true;
+            Ui.Post(() =>
+            {
+                _isQueued = false;
+                Renew();
+            });
+        }
+    }
+
+    /// <summary>The names and prices of now: a label goes onto the goods, and the page may have been open since yesterday.</summary>
+    private void Renew()
+    {
+        var isOther = false;
+        for (var at = 0; at < _orders.Count; at++)
+        {
+            if (ItemService.Find(_orders[at].Item.Id) is { } now && !ReferenceEquals(now, _orders[at].Item))
+            {
+                _orders[at] = _orders[at] with { Item = now };
+                isOther = true;
+            }
+        }
+
+        if (isOther)
+        {
+            Show(Table.SelectedItem?.Item.Id, isTyping: true);
+        }
+    }
+
     /// <summary>One more label of an item.</summary>
     private void Add(ItemDto item)
     {
         TakeCount(); // the box tells of a change a moment later, and by then another row is the chosen one
+        Renew();
         _fields.Clear();
         var at = _orders.FindIndex(order => order.Item.Id == item.Id);
         if (at < 0)
@@ -175,22 +215,30 @@ internal sealed class LabelPage : UserControl, ITakesFocus, IScanTarget
         Show(item.Id);
     }
 
-    private void Show(Guid? chosen)
+    private void Show(Guid? chosen, bool isTyping = false)
     {
+        _isTyping = isTyping; // the table tells of the choice as well
         Table.SetItems([.. _orders], order => order.Item.Id, preferredKey: chosen);
         ShowChosen();
+        _isTyping = false;
     }
 
     private void ShowChosen()
     {
         var order = Table.SelectedItem;
         _isFilling = true;
-        if ((int?)Formats.ReadNumber(_count.Text) != order?.Count)
+        try
         {
-            _count.Text = order is null ? "" : Formats.Number(order.Count);
+            if (!_isTyping && Formats.ReadNumber(_count.Text) != order?.Count)
+            {
+                _count.Text = order is null ? "" : Formats.Number(order.Count);
+            }
+        }
+        finally
+        {
+            _isFilling = false;
         }
 
-        _isFilling = false;
         _count.IsEnabled = RemoveButton.IsEnabled = order is not null;
         PrintButton.IsEnabled = _orders.Count > 0 && !_isBusy;
         _problem.Hide();
@@ -256,9 +304,17 @@ internal sealed class LabelPage : UserControl, ITakesFocus, IScanTarget
         }
 
         _fields.Clear();
-        if (!string.IsNullOrWhiteSpace(_count.Text) && Table.SelectedItem is { } order && Formats.ReadNumber(_count.Text) != order.Count)
+        Page.Message.Hide();
+        TakeCount(); // the box tells of a change a moment later
+        if (Table.SelectedItem is { } order && Formats.ReadNumber(_count.Text) != order.Count)
         {
-            TakeCount(); // what stands in the field is no number of labels
+            return; // what stands in the field is no number of labels, and it says so
+        }
+
+        Renew();
+        if (_orders.FirstOrDefault(known => ItemService.Find(known.Item.Id) is null) is { } gone)
+        {
+            Page.Message.Show(F("„{0}“ gibt es nicht mehr, nimm ihn heraus.", "“{0}” is gone, remove it.", gone.Item.Name), MatInfoSeverity.Error);
             return;
         }
 
