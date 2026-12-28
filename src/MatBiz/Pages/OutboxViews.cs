@@ -21,8 +21,8 @@ internal static class OutboxViews
     /// <summary>Why the entry is still here.</summary>
     public static string ReasonOf(OutboxEntry entry) => entry switch
     {
-        { IsGone: true } => T("Der Beleg wurde am Server gelöscht.", "The document was deleted at the server."),
-        { State: OutboxState.Conflict } => T("Der Beleg wurde am Server inzwischen geändert.", "The document was changed at the server meanwhile."),
+        { IsGone: true } => T("Am Server gelöscht.", "Deleted at the server."),
+        { State: OutboxState.Conflict } => T("Am Server inzwischen geändert.", "Changed at the server meanwhile."),
         { Error: { Length: > 0 } error } => error,
         { State: OutboxState.Sent } when Outbox.IsOnTheWay(entry) => T("Wird gerade gesendet.", "Being sent right now."),
         { State: OutboxState.Sent } => T("Gesendet, die Antwort des Servers fehlt noch.", "Sent, the answer of the server is still missing."),

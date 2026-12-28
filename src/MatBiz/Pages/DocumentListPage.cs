@@ -45,15 +45,15 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         List.Toolbar.SearchBox.Width = 216; // with the details beside it the row has just enough room for all four
         List.Arrange = rows => DocumentService.Arrange(rows, _key, Filter);
         List.Table
-            .AddColumn(T("Nummer", "Number"), "*", NumberCell)
-            .AddColumn(Type.PartnerName, "*", row => MatTable.TextCell(row.ContactName ?? "–", isStrong: true))
-            .AddColumn(T("Datum", "Date"), "86", row => BizCells.Date(row.DocumentDate));
+            .AddColumn(T("Nummer", "Number"), "21*", NumberCell)
+            .AddColumn(Type.PartnerName, "22*", row => MatTable.TextCell(row.ContactName ?? "–", isStrong: true))
+            .AddColumn(T("Datum", "Date"), "84", row => BizCells.Date(row.DocumentDate));
         if (Type.HasPrices)
         {
-            List.Table.AddColumn(T("Brutto", "Gross"), "106", row => MatTable.NumberCell(Formats.Money(row.GrossTotal, row.Currency), isStrong: true), alignRight: true);
+            List.Table.AddColumn(T("Brutto", "Gross"), "100", row => MatTable.NumberCell(Formats.Money(row.GrossTotal, row.Currency), isStrong: true), alignRight: true);
         }
 
-        List.Table.AddColumn(T("Status", "Status"), "150", row => BizCells.InCell(DocumentParts.Pill(DocumentService.LookOf(row))));
+        List.Table.AddColumn(T("Status", "Status"), "166", row => BizCells.InCell(DocumentParts.Pill(DocumentService.LookOf(row))));
         List.Table.ItemActivated += (_, _) => OpenChosen();
         List.Table.SelectionChanged += (_, _) => OnChosen();
 

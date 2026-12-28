@@ -545,11 +545,13 @@ public sealed class OutboxTests : SyncWorld
     public async Task A_form_of_another_company_saves_nothing_here()
     {
         await Open();
-        var attempt = new WriteAttempt();
         await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        var attempt = new WriteAttempt();
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
         await SyncService.SyncNowAsync();
         await GoOfflineAsync();
-        await Assert.ThrowsAsync<BusinessException>(() => NewAsync("Boxen", attempt: attempt));
+        Assert.True(SyncService.CanSaveDraft(DocumentKinds.Quote)); // a form that is opened here could
+        Assert.Equal(Records.OfAnotherCompany.Message, (await Assert.ThrowsAsync<BusinessException>(() => NewAsync("Boxen", attempt: attempt))).Message);
         Assert.Equal(0, Outbox.CountAll());
     }
 
@@ -697,6 +699,33 @@ public sealed class OutboxTests : SyncWorld
         Assert.False(SyncService.CanSaveDraft(DocumentKinds.Quote)); // it could not be stored
         await Assert.ThrowsAsync<BusinessException>(() => NewAsync("Nein"));
         Assert.True(File.Exists(path));
+    }
+
+    [Theory]
+    [InlineData("account")]
+    [InlineData("server")]
+    public async Task A_file_of_another_account_or_server_is_not_sent(string key)
+    {
+        var connection = await Open();
+        await GoOfflineAsync();
+        await NewAsync("Boxen");
+        await SyncService.StopAsync();
+        var path = FileOf(connection.Id);
+        using (var file = new SqliteConnection($"Data Source={path};Pooling=False"))
+        {
+            file.Open();
+            using var command = file.CreateCommand();
+            command.CommandText = $"UPDATE State SET Value = 'another' WHERE Key = '{key}'";
+            command.ExecuteNonQuery();
+        }
+
+        Biz.GoOnline();
+        await Restart();
+        await SyncService.SyncNowAsync();
+        Assert.Empty(Outbox.Entries());
+        Assert.Empty(Documents.All);
+        Assert.NotNull(Outbox.Trouble); // set aside, not thrown away
+        Assert.Single(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.aside-*"));
     }
 
     [Fact]

@@ -89,7 +89,6 @@ public static class Lookups
             return false;
         }
 
-        var before = Now;
         var types = CacheKinds.All.Where(kind => kind.Module != "kernel" && DocumentKinds.All.All(document => document.Type != kind.Type && document.FullType != kind.Type) && Session.HasModule(kind.Module)).Select(kind => kind.Type).ToList();
         var lists = ShellService.AskAsync("lookups", LookupJson.Default.ListLookupListDto, ct);
         var categories = Session.HasModule("items") ? ShellService.AskAsync("items/categories", LookupJson.Default.ListCategoryDto, ct) : Task.FromResult(new ServerAnswer<List<CategoryDto>>(AnswerState.Missing));
@@ -105,6 +104,7 @@ public static class Lookups
             return false;
         }
 
+        var before = Now; // only now: another question may have brought more while this one lost its way
         var data = new LookupData(
             Or(await lists.ConfigureAwait(false), before.Lists),
             Or(await categories.ConfigureAwait(false), before.Categories),
