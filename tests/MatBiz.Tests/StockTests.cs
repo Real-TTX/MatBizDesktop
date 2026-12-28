@@ -1,4 +1,5 @@
 using System.Net;
+using MatBiz.Contracts.Items;
 using MatBiz.Contracts.Purchasing;
 using MatBiz.Contracts.Stock;
 using MatBiz.Core.Business;
@@ -256,6 +257,22 @@ public sealed class StockTests : SyncWorld
         Assert.Equal("LocationId", (await Refused(() => StocktakeService.StartAsync(SampleStock.MainStore, new WriteAttempt()))).Field, ignoreCase: true);
         await StocktakeService.DiscardAsync(second.Id, second.Revision, new WriteAttempt());
         Assert.Null(StocktakeService.Find(second.Id));
+    }
+
+    /// <summary>What stands on the list lies on the shelf, whatever became of it since. What does not stand on it has to be an item one still deals in.</summary>
+    [Fact]
+    public async Task An_inactive_item_is_counted_only_where_it_stands_on_the_list()
+    {
+        await Open();
+        var stocktake = StocktakeService.Find(SampleStock.OpenStocktake)!;
+        var belt = Biz.Records().Items.Single(item => item.Id == SampleStock.Belt) with { Status = ItemStatus.Inactive };
+        var other = Biz.Records().Store(belt with { Id = Guid.NewGuid(), Number = "A-00999", Name = "Riemen Typ C" });
+        Biz.Records().Store(belt);
+        Assert.True(await SyncService.SyncNowAsync());
+        var before = stocktake.Items.Single(line => line.ItemId == SampleStock.Belt).Counted ?? 0;
+        Assert.Equal(before + 1, await StocktakeService.CountOneAsync(stocktake.Id, SampleStock.Belt, new WriteAttempt()));
+        Assert.Equal($"„{other.Name}“ ist nicht aktiv.", (await Refused(() => StocktakeService.CountOneAsync(stocktake.Id, other.Id, new WriteAttempt()))).Message);
+        Assert.Equal(5, StocktakeService.Find(stocktake.Id)!.Items.Count);
     }
 
     [Fact]

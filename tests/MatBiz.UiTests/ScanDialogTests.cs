@@ -162,14 +162,12 @@ public sealed class ScanDialogTests : RecordWorld
         var entry = new ListBoxItem { Content = "Netto", Focusable = true };
         var typed = "";
         entry.AddHandler(InputElement.TextInputEvent, (_, e) => typed += e.Text);
-        var page = new object();
-        var input = new ScanInput(window, () => page, (_, _) => Assert.Fail("nobody scanned")); // before the guard of other windows
         window.Show();
         using var list = PopupWindow.Over(window, entry);
         Assert.True(entry.IsEffectivelyVisible && TopLevel.GetTopLevel(entry) is PopupRoot);
         entry.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Source = entry, Text = "b" });
         Assert.Equal("", typed); // held back: a scan may begin like this
-        input.Leave();
+        entry.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Source = entry, Key = Key.End, PhysicalKey = PhysicalKey.End });
         Assert.Equal("b", typed);
         window.Close();
         TestApp.AssertNoLateErrors();

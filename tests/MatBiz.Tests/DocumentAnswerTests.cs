@@ -297,6 +297,15 @@ public sealed class DocumentAnswerTests : SyncWorld
     }
 
     [Fact]
+    public void A_scan_changes_only_its_line_in_the_ones_somebody_moved_meanwhile()
+    {
+        var (one, two, more) = (new DocumentLineInput { Id = Guid.NewGuid(), Quantity = 1 }, new DocumentLineInput { Id = Guid.NewGuid(), Quantity = 1 }, new DocumentLineInput { Id = Guid.NewGuid(), Quantity = 1 });
+        Assert.Equal([two, one with { Quantity = 2 }], DocumentAnswers.WithScanned([two, one], one with { Quantity = 2 }, isNew: false));
+        Assert.Equal([two, one, more], DocumentAnswers.WithScanned([two, one], more, isNew: true));
+        Assert.Equal([two], DocumentAnswers.WithScanned([two], one with { Quantity = 2 }, isNew: false)); // somebody took it out
+    }
+
+    [Fact]
     public async Task What_was_opened_in_other_programs_goes_with_the_connection()
     {
         Documents.AddSample();
