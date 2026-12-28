@@ -82,6 +82,44 @@ public sealed class ScanDialogTests : RecordWorld
         WindowTests.Close(window);
     }
 
+    /// <summary>A code too short to be told from typing, and one a radio link tore apart: no scan is seen in them, and their Enter still means no button.</summary>
+    [AvaloniaTheory]
+    [InlineData("1001", "")]
+    [InlineData("4006381", "333931")]
+    public async Task A_short_or_stuttering_scan_answers_nothing_either(string first, string rest)
+    {
+        var window = await OpenAsync();
+        var asked = ConfirmDialog.AskAsync(window, "Frage", "Nur eine Frage.", "Ja");
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        Send(ConfirmDialog.Current!);
+        await TestData.SettleAsync();
+        Assert.False(asked.IsCompleted);
+        ConfirmDialog.Current!.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None); // a person
+        Assert.True(await asked);
+
+        var reason = AskTextDialog.AskAsync(window, "Rechnung stornieren?", "Der Beleg bleibt erhalten.", "Grund *", "Stornieren", isRequired: true, isDestructive: true);
+        await TestData.UntilAsync(() => AskTextDialog.Current is not null);
+        Send(AskTextDialog.Current!);
+        await TestData.SettleAsync();
+        Assert.False(reason.IsCompleted);
+        AskTextDialog.Current!.TextField.Text = "";
+        Scanner.Type(AskTextDialog.Current, "77");
+        Assert.Equal("77", await reason);
+        WindowTests.Close(window);
+
+        void Send(TopLevel dialog)
+        {
+            if (rest.Length == 0)
+            {
+                Scanner.Scan(dialog, first);
+            }
+            else
+            {
+                Scanner.Stutter(dialog, first, rest);
+            }
+        }
+    }
+
     [AvaloniaFact]
     public async Task A_scan_is_no_reason_and_typing_is()
     {

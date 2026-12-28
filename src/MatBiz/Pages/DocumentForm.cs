@@ -843,22 +843,29 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
             return;
         }
 
+        if (Scans.IsKnown(code))
+        {
+            Tabs.SelectedItem = _lineTab; // now, and not when it is saved: whoever goes on in the head meanwhile stays there
+        }
+
         _scans.Add(code);
     }
 
     private async Task<bool> AddScannedAsync(ItemDto item, WriteAttempt attempt)
     {
         await IdleAsync();
-        if (!IsAtHome || ((IsNew || HasUnsavedInput) && !await SaveNowAsync()) || Record is not { } document)
-        {
-            return false; // the page says what is missing in the head
-        }
-
+        DocumentDto? document;
         DocumentScan? done = null;
         var hadPriceMode = _priceMode.IsEnabled;
-        _priceMode.IsEnabled = false; // the price of the new line is one of this mode; everything else can be typed meanwhile
         try
         {
+            _priceMode.IsEnabled = false; // the price of the new line is one of this mode; everything else can be typed meanwhile
+            if (!IsAtHome || ((IsNew || HasUnsavedInput) && !await SaveNowAsync()) || (document = Record) is null)
+            {
+                return false; // the page says what is missing in the head
+            }
+
+            _priceMode.IsEnabled = false; // the saved document filled the form anew
             if (!await RunAsync(null, async () => done = await DocumentScans.AddAsync(document, item, attempt)) || done is null)
             {
                 return false;
@@ -870,8 +877,6 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
         }
 
         TakeScanned(document, done);
-
-        Tabs.SelectedItem = _lineTab;
         ShowLines(chosen: done.Line);
         if (done.HasPrice)
         {

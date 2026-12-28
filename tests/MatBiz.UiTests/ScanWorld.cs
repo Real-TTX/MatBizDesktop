@@ -19,6 +19,14 @@ internal static class Scanner
     /// <summary>The first letters of a scan; the rest has not come yet.</summary>
     public static void Begin(TopLevel window, string letters) => Keys(window, letters, TimeSpan.FromMilliseconds(5), enter: false);
 
+    /// <summary>A code and Enter with a pause in the middle, as over Bluetooth: longer than between two keys of a scanner, and shorter than between two of a person.</summary>
+    public static void Stutter(TopLevel window, string first, string rest)
+    {
+        Begin(window, first);
+        _now += TimeSpan.FromMilliseconds(60);
+        End(window, rest);
+    }
+
     /// <summary>The rest of it, as fast as the beginning.</summary>
     public static void End(TopLevel window, string letters) => Keys(window, letters, TimeSpan.FromMilliseconds(5), enter: true, isNew: false);
 

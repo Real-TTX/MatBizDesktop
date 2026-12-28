@@ -94,6 +94,7 @@ internal sealed class TestData : IDisposable
     {
         AppPaths.UseDirectoryForTests(Path.Combine(Path.GetTempPath(), "matbiz-uitests", "between"));
         CloudHandoff.Folder = Path.Combine(Path.GetTempPath(), "matbiz-uitests", "between-handoff");
+        RemoteSession.ForTests = false; // whoever starts them may sit at home
     }
 
     public static async Task<MainWindow> WindowAsync()
@@ -142,7 +143,7 @@ internal sealed class TestData : IDisposable
         NoticeSources.Reset();
         NoticeWindows.Stop();
         NoticeWindows.ForTests = null;
-        (KeyClock.ForTests, ScanInput.SilenceForTests) = (null, null);
+        (KeyClock.ForTests, ScanInput.SilenceForTests, RemoteSession.ForTests) = (null, null, false);
         PrintQueue.Reset();
         IssueWatch.Reset();
         Task.Run(SyncService.StopAsync).GetAwaiter().GetResult(); // nothing of it runs on this thread

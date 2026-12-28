@@ -8,6 +8,19 @@ using MatBiz.Core.Business;
 
 namespace MatBiz.Platform;
 
+/// <summary>What letters are that came as fast as from a scanner.</summary>
+internal enum ScanMeaning
+{
+    /// <summary>A code, for the page.</summary>
+    Code = 0,
+
+    /// <summary>They may be a word: they go into the text field they were typed in.</summary>
+    Word = 1,
+
+    /// <summary>Nobody can tell: the page says that it knows no such code, and the field gets them as well.</summary>
+    Both = 2,
+}
+
 /// <summary>
 /// The keys of a window on their way through the <see cref="ScanDetector"/>, before anything else sees them. What it holds back and gives back goes into the field it was typed in, in the same order,
 /// a few hundredths of a second later. A scan goes to the page that was open at its first letter, and to no other: when the page changes in the middle of it, the rest is nobody's.
@@ -17,7 +30,7 @@ internal sealed class ScanInput
 {
     private readonly TopLevel _window;
     private readonly Func<object?> _page;
-    private readonly Func<string, bool> _isCode;
+    private readonly Func<object, string, ScanMeaning> _meaning;
     private readonly DispatcherTimer _quiet = new(DispatcherPriority.Background); // after the keys that wait already
     private readonly HashSet<PhysicalKey> _down = [];
     private ScanDetector _detector = null!;
@@ -37,13 +50,13 @@ internal sealed class ScanInput
     /// <param name="window">The window.</param>
     /// <param name="page">The page that takes a scan now; null: none does, and every key goes its way.</param>
     /// <param name="scanned">A code was scanned on a page that is still open.</param>
-    /// <param name="isCode">
-    /// Whether these letters can only be a code. Over a remote connection that stalled for a moment everything typed meanwhile arrives at once, as fast as from a scanner: what may be a word goes into
-    /// the text field it was typed in then, without the Enter. Null: everything is a code.
+    /// <param name="meaning">
+    /// What letters mean on a page that came in this speed into a text field. Over a remote connection that stalled for a moment everything typed meanwhile arrives at once, as fast as from a scanner: what
+    /// may be a word goes into its field then, without the Enter. Null: everything is a code.
     /// </param>
-    public ScanInput(TopLevel window, Func<object?> page, Action<object, string> scanned, Func<string, bool>? isCode = null)
+    public ScanInput(TopLevel window, Func<object?> page, Action<object, string> scanned, Func<object, string, ScanMeaning>? meaning = null)
     {
-        (_window, _page, _isCode) = (window, page, isCode ?? (_ => true));
+        (_window, _page, _meaning) = (window, page, meaning ?? ((_, _) => ScanMeaning.Code));
         Scanned = scanned;
         Configure();
         _quiet.Tick += (_, _) =>
@@ -81,7 +94,7 @@ internal sealed class ScanInput
     private static void Guard(Window window)
     {
         var input = new ScanInput(window, () => window, (_, _) => { });
-        window.AddHandler(InputElement.KeyDownEvent, (_, e) => e.Handled |= input.TakesKey(e), RoutingStrategies.Tunnel);
+        window.AddHandler(InputElement.KeyDownEvent, (_, e) => e.Handled |= input.TakesKeyOfWindow(e), RoutingStrategies.Tunnel);
         window.Deactivated += (_, _) => input.Leave();
     }
 
@@ -103,13 +116,15 @@ internal sealed class ScanInput
                 return;
             }
 
-            if (_target is TextBox { IsReadOnly: false } && !_isCode(code))
+            var meaning = _target is TextBox { IsReadOnly: false } ? _meaning(page, code) : ScanMeaning.Code;
+            if (meaning != ScanMeaning.Word)
+            {
+                Scanned(page, code); // before the field has it: a line that is no longer empty takes no scan
+            }
+
+            if (meaning != ScanMeaning.Code)
             {
                 GiveBack(code);
-            }
-            else
-            {
-                Scanned(page, code);
             }
         };
     }
@@ -119,6 +134,16 @@ internal sealed class ScanInput
     {
         _detector.Release();
         _down.Clear();
+    }
+
+    /// <summary>
+    /// The same in a window where no scan does anything. There an Enter as fast behind a letter as only a scanner is presses nothing either when the letters are no whole scan: a short code, or one that
+    /// stuttered. A Space only where it would press a button: in a text somebody types quickly it is a space.
+    /// </summary>
+    private bool TakesKeyOfWindow(KeyEventArgs e)
+    {
+        var isFast = _last is { } last && KeyClock.Now - last.At is var since && since >= TimeSpan.Zero && since <= _gap; // before the key itself changes it
+        return TakesKey(e) || (isFast && !_isRepeat && e.KeyModifiers == KeyModifiers.None && (e.Key == Key.Enter || (e.Key == Key.Space && e.Source is not TextBox)));
     }
 
     /// <summary>A key before the window sees it; true: it belongs to a scan and is nobody's any more.</summary>

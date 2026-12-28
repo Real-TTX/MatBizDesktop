@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using MatBiz.Contracts.Items;
 using MatBiz.Core.Business;
 using MatBiz.Core.Models;
+using MatBiz.Platform;
 using MatDesktop;
 
 namespace MatBiz.Pages;
@@ -18,6 +19,27 @@ internal static class Scans
     public static string NothingHere => T("Hier gibt es nichts zu scannen.", "There is nothing to scan here.");
 
     public static string Unknown(string code) => F("Kein Artikel mit dem Code {0}.", "No item with the code {0}.", code);
+
+    /// <summary>
+    /// Digits alone nobody types that fast, and letters an item has are a code. Any others are a word where a page has no use for scans; where goods are scanned they are a code nobody knows, and the page
+    /// has to say so. Only over a remote connection, where everything typed during a stall arrives at once, they may be either.
+    /// </summary>
+    public static ScanMeaning MeaningOf(object page, string code) => !code.Any(char.IsLetter) || IsKnown(code) ? ScanMeaning.Code
+        : page is not IScanTarget ? ScanMeaning.Word
+        : RemoteSession.IsOne() ? ScanMeaning.Both : ScanMeaning.Code;
+
+    /// <summary>An item has this code, or several do.</summary>
+    public static bool IsKnown(string code)
+    {
+        try
+        {
+            return ItemService.FindByCode(code) is not null;
+        }
+        catch (BusinessException)
+        {
+            return true;
+        }
+    }
 
     /// <summary>The page of the item; what stands on the open page stays, "Zurück" leads to it.</summary>
     public static void Open(MainWindow window, object page, string code)

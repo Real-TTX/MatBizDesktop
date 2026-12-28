@@ -1,3 +1,4 @@
+using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
@@ -7,6 +8,7 @@ using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Domain.Documents;
 using MatBiz.Pages;
+using MatBiz.Platform;
 using MatBiz.Tests;
 
 namespace MatBiz.UiTests;
@@ -255,6 +257,99 @@ public sealed class ScanPageTests : RecordWorld
         Assert.Equal(Turntable, line.ItemPicker.ChosenId);
         Assert.Equal("Speichere zuerst diese Position.", line.Page.Message.Text);
         Assert.Equal(changes, Changes());
+        WindowTests.Close(window);
+    }
+
+    /// <summary>
+    /// A serial number instead of the item, while a field has the keyboard: the page says that nobody has this code, and the field stays as it is. Only over a remote desktop it may be a word that arrived
+    /// at once, so the field gets it too.
+    /// </summary>
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_code_with_letters_nobody_has_is_told_where_goods_are_scanned(bool isRemote)
+    {
+        const string Serial = "SN-A1234567";
+        const string Sentence = "Kein Artikel mit dem Code SN-A1234567.";
+        RemoteSession.ForTests = isRemote;
+        var window = await OpenAsync();
+        var form = await OpenOrderAsync(window);
+        form.ClosingBox.Text = "";
+        form.ClosingBox.Focus();
+        Assert.True(form.ClosingBox.IsFocused);
+        var changes = Changes();
+        Scanner.Scan(window, Serial);
+        await SettledAsync(window);
+        Assert.Equal((Sentence, isRemote ? Serial : "", changes), (form.Page.Message.Text, form.ClosingBox.Text ?? "", Changes()));
+        form.ClosingBox.Text = "";
+        form.ClosingBox.Focus();
+        Scanner.Scan(window, BeltCode); // an item has this one
+        await SettledAsync(window);
+        Assert.Equal("", form.ClosingBox.Text ?? "");
+        Assert.Contains("Riemen", form.Lines.Table.SelectedItem!.Line.Name, StringComparison.Ordinal);
+
+        WindowTests.Click(form.Lines.NewButton);
+        await SettledAsync(window);
+        var line = Assert.IsType<DocumentLineForm>(window.CurrentPage);
+        Assert.True(line.ItemPicker!.IsKeyboardFocusWithin); // since the page opened
+        Assert.IsType<TextBox>(TopLevel.GetTopLevel(line)!.FocusManager!.GetFocusedElement(), exactMatch: false);
+        Scanner.Scan(window, Serial);
+        await SettledAsync(window);
+        Assert.Equal((Sentence, isRemote ? Serial : ""), (line.Page.Message.Text, line.ItemPicker.Text ?? ""));
+        line.ItemPicker.Text = "";
+        Scanner.Scan(window, BeltCode);
+        await SettledAsync(window);
+        Assert.Equal(SampleStock.Belt, line.ItemPicker.ChosenId);
+        WindowTests.Close(window);
+    }
+
+    /// <summary>The head is saved before the line is made: also meanwhile nobody chooses another price mode, since the price of the new line is one of this one.</summary>
+    [AvaloniaFact]
+    public async Task The_price_mode_waits_from_the_first_moment_of_a_scan_to_its_end()
+    {
+        var window = await OpenAsync();
+        var form = await OpenOrderAsync(window);
+        form.SubjectBox.Text = "Kabel";
+        Assert.True(form.PriceModeChoice.IsEnabled);
+        var (head, line) = (Biz.HoldCall($"PUT sales/orders/{Order:D}"), Biz.HoldCall($"PUT sales/orders/{Order:D}"));
+        var (changes, quantity) = (Changes(), QuantityOf(Turntable));
+        Scanner.Scan(window, TurntableCode);
+        await TestData.UntilAsync(() => Changes() == changes + 1);
+        Assert.False(form.PriceModeChoice.IsEnabled);
+        head.SetResult();
+        await TestData.UntilAsync(() => Changes() == changes + 2);
+        Assert.False(form.PriceModeChoice.IsEnabled);
+        line.SetResult();
+        await SettledAsync(window);
+        Assert.True(form.PriceModeChoice.IsEnabled);
+        Assert.Equal(quantity + 1, QuantityOf(Turntable));
+
+        // also when the head is not saved
+        form.SubjectBox.Text = "Kabel und Stecker";
+        (Biz.Trouble, Biz.TroubleOnly, Biz.TroubleCode) = (System.Net.HttpStatusCode.Forbidden, $"PUT sales/orders/{Order:D}", "trouble");
+        Scanner.Scan(window, TurntableCode);
+        await SettledAsync(window);
+        Biz.Trouble = null;
+        Assert.True(form.PriceModeChoice.IsEnabled);
+        Assert.Equal(quantity + 1, QuantityOf(Turntable));
+        WindowTests.Close(window);
+    }
+
+    /// <summary>The lines come up when the code is scanned, not when the server has it: whoever went on in the head by then stays there.</summary>
+    [AvaloniaFact]
+    public async Task A_scan_that_is_saved_takes_nobody_away_from_the_head()
+    {
+        var window = await OpenAsync();
+        var form = await OpenOrderAsync(window);
+        form.Tabs.SelectedIndex = 1;
+        var (changes, quantity, held) = (Changes(), QuantityOf(Turntable), Biz.HoldCall($"PUT sales/orders/{Order:D}"));
+        Scanner.Scan(window, TurntableCode);
+        await TestData.UntilAsync(() => Changes() == changes + 1);
+        Assert.Equal(0, form.Tabs.SelectedIndex);
+        form.Tabs.SelectedIndex = 1;
+        held.SetResult();
+        await SettledAsync(window);
+        Assert.Equal((1, quantity + 1), (form.Tabs.SelectedIndex, QuantityOf(Turntable)));
         WindowTests.Close(window);
     }
 
