@@ -193,7 +193,13 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         try
         {
             Page.Message.Show(T("Wird hochgeladen …", "Uploading …"), MatInfoSeverity.Info);
+            var (client, company) = (Session.Client, Session.Company?.Name);
             var report = await InboxFolderService.SendAsync(paths);
+            if (client is not null && !Session.IsCurrent(client) && report.Refused.Count + report.Left.Count > 0) // this page is gone with its company, so nobody would read it here
+            {
+                Notices.Show(new Notice(F("Nicht alle Dateien gingen an {0}", "Not all files went to {0}", company ?? ""), report.Told(), IsWarning: true));
+            }
+
             Page.Message.Show(report.Told(), report.Refused.Count + report.Left.Count > 0 ? MatInfoSeverity.Warning : MatInfoSeverity.Success);
         }
         catch (BusinessException exception)

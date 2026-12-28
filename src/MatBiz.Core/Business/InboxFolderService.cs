@@ -115,9 +115,13 @@ public static class InboxFolderService
     private static string? _watched;
     private static DateTimeOffset _deafUntil; // the watcher failed: until then only the clock leads to the folder
     private static CancellationTokenSource? _pass; // the pass that runs
+    private static int _drops;
     private static InboxStatus _status = new(InboxState.None);
     private static (Guid?, Guid?, string?) _place;
     private static (InboxState, (Guid?, Guid?, string?)) _told;
+
+    /// <summary>Files somebody dropped onto a page are on their way, or wait for their turn. When the program ends, nobody sends the rest of them.</summary>
+    public static bool IsSending => Volatile.Read(ref _drops) > 0;
 
     /// <summary>The status is another one (any thread).</summary>
     public static event EventHandler? StatusChanged;
@@ -336,35 +340,45 @@ public static class InboxFolderService
             throw new BusinessException(ApiErrors.Offline);
         }
 
-        await Turn.WaitAsync(ct).ConfigureAwait(false);
+        Interlocked.Increment(ref _drops); // before its turn comes: a pass may run
         try
         {
-            return await Task.Run(async () =>
+            await Turn.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                var pass = new Pass();
-                foreach (var path in paths)
-                {
-                    if (!IsInvoice(path) || !File.Exists(path))
-                    {
-                        pass.Left.Add(new InboxFile(Path.GetFileName(path), T("Nur PDF- und XML-Dateien gehen.", "Only PDF and XML files work.")));
-                    }
-                    else if (pass.IsOver || !Session.IsCurrent(access.Client) || Session.Company?.Id != company)
-                    {
-                        pass.Left.Add(new InboxFile(Path.GetFileName(path), pass.IsOver ? pass.WhyOver : T("Inzwischen ist eine andere Firma offen.", "Another company is open by now.")));
-                    }
-                    else
-                    {
-                        await TakeQuietlyAsync(access, company, new FileInfo(path), null, pass, () => true, ct).ConfigureAwait(false);
-                    }
-                }
-
-                return pass.Report;
-            }, ct).ConfigureAwait(false);
+                return await Task.Run(() => DropAsync(access, company, paths, ct), ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                Turn.Release();
+            }
         }
         finally
         {
-            Turn.Release();
+            Interlocked.Decrement(ref _drops);
         }
+    }
+
+    private static async Task<InboxReport> DropAsync(ServerAccess access, Guid company, IReadOnlyList<string> paths, CancellationToken ct)
+    {
+        var pass = new Pass();
+        foreach (var path in paths)
+        {
+            if (!IsInvoice(path) || !File.Exists(path))
+            {
+                pass.Left.Add(new InboxFile(Path.GetFileName(path), T("Nur PDF- und XML-Dateien gehen.", "Only PDF and XML files work.")));
+            }
+            else if (pass.IsOver || !Session.IsCurrent(access.Client) || Session.Company?.Id != company)
+            {
+                pass.Left.Add(new InboxFile(Path.GetFileName(path), pass.IsOver ? pass.WhyOver : T("Inzwischen ist eine andere Firma offen.", "Another company is open by now.")));
+            }
+            else
+            {
+                await TakeQuietlyAsync(access, company, new FileInfo(path), null, pass, () => true, ct).ConfigureAwait(false);
+            }
+        }
+
+        return pass.Report;
     }
 
     /// <summary>Between two tests: nothing is remembered but what stands on the disk.</summary>
@@ -734,16 +748,8 @@ public static class InboxFolderService
         }
         else if (folder is null)
         {
-            // the same file lies in the folder too, and only has to be put away there: that stays to do, and here stands what the server said
-            if (entry.Step == InboxStep.Taken)
-            {
-                pass.Known.Add(file.Name);
-            }
-            else
-            {
-                pass.Refused.Add(new InboxFile(file.Name, entry.Reason ?? ""));
-            }
-
+            // the server answered already and the file could not be put away. Its answer may be another one by now, so it is asked again; a clear one stays, and in the folder the file only has to be put away
+            await SendAsync(access, company, entry with { Step = InboxStep.None, Round = entry.Round + 1, Reason = null }, content, file.Name, pass, Leave, isTriedAgain: false, ct).ConfigureAwait(false);
             return;
         }
 

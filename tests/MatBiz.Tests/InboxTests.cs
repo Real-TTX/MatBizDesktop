@@ -506,6 +506,34 @@ public sealed class InboxTests : SyncWorld, IDisposable
         Assert.Single(_notices);
     }
 
+    /// <summary>What the server said once may be over: the drop asks it again. The folder then only puts its own file away, and says nothing a second time.</summary>
+    [Fact]
+    public async Task A_dropped_file_is_asked_about_again_whatever_was_said_before()
+    {
+        await OpenFolderAsync();
+        Biz.Imports.IsWrong = _ => true;
+        Put("Rechnung.pdf");
+        File.WriteAllText(Path.Combine(_folder, "Fehler"), "a file where the folder should be");
+        Assert.Single((await InboxFolderService.RunOnceAsync()).Refused);
+        Assert.Single(_notices);
+        var elsewhere = Path.Combine(_folder, "Schreibtisch");
+        Directory.CreateDirectory(elsewhere);
+        var file = Path.Combine(elsewhere, "Rechnung.pdf");
+        File.Move(Path.Combine(_folder, "Rechnung.pdf"), file);
+
+        Assert.Single((await InboxFolderService.SendAsync([file])).Refused); // still wrong: asked, and said by the server of today
+        Assert.Equal(2, Biz.CallsOf(Call).Count);
+        Biz.Imports.IsWrong = _ => false;
+        Assert.Single((await InboxFolderService.SendAsync([file])).Taken);
+        Assert.Equal((3, 3), (Biz.CallsOf(Call).Count, Biz.Imports.Keys.Distinct().Count()));
+        Assert.Single(Biz.Imports.Drafts);
+
+        File.Copy(file, Path.Combine(_folder, "Rechnung.pdf"));
+        await InboxFolderService.RunOnceAsync();
+        Assert.Equal(["Erledigt/2026-12/Rechnung.pdf", "Fehler", "Schreibtisch/Rechnung.pdf"], Files());
+        Assert.Equal((3, 1), (Biz.CallsOf(Call).Count, _notices.Count));
+    }
+
     /// <summary>A share that is there and can not be listened at: the folder is looked through every minute, and never one time after the other without a rest.</summary>
     [Fact]
     public async Task A_watcher_that_fails_starts_no_loop()

@@ -125,6 +125,130 @@ public sealed class ExtraSettingsTests : RecordWorld
         WindowTests.Close(window);
     }
 
+    private const string Import = "POST " + FakeImports.Path;
+
+    /// <summary>The wrong folder, and it goes through it already: the switch works, and what did not go up yet stays.</summary>
+    [AvaloniaFact]
+    public async Task Switched_off_while_the_page_looks_through_the_folder_the_rest_stays()
+    {
+        var window = await OpenAsync();
+        InboxFolderService.Set(_inbox, isOn: true);
+        foreach (var name in new[] { "a.pdf", "b.pdf", "c.pdf" })
+        {
+            File.WriteAllText(Path.Combine(_inbox, name), $"%PDF {name} %%EOF");
+        }
+
+        window.ShowSettings(SettingsPage.InboxTab);
+        await TestData.SettleAsync();
+        var inbox = window.SettingsPage.InboxRows;
+        var held = Biz.HoldCall(Import);
+        WindowTests.Click(inbox.LookButton);
+        await TestData.UntilAsync(() => Biz.CallsOf(Import).Count == 1);
+        Assert.Equal((false, true, true), (inbox.LookButton.IsEnabled, inbox.ChooseButton.IsEnabled, inbox.Switch.IsEnabled));
+        TestData.Keep(window, "settings-inbox-busy");
+        inbox.Switch.IsChecked = false;
+        await TestData.UntilAsync(() => InboxFolderService.Folder is { IsOn: false });
+        held.SetResult();
+        await TestData.UntilAsync(() => !InboxFolderService.IsSending && inbox.Message is { Length: > 0 });
+        await TestData.SettleAsync();
+        Assert.Single(Biz.CallsOf(Import));
+        Assert.Equal((false, 2), (inbox.Switch.IsChecked, Directory.GetFiles(_inbox).Length));
+        WindowTests.Close(window);
+    }
+
+    /// <summary>Counting takes long on a share that sleeps. What the person chose since holds, and the other company gets no folder.</summary>
+    [AvaloniaFact]
+    public async Task A_choice_that_took_long_never_overrides_a_newer_one()
+    {
+        var window = await OpenAsync();
+        InboxFolderService.Set(_inbox, isOn: false);
+        window.ShowSettings(SettingsPage.InboxTab);
+        await TestData.SettleAsync();
+        var inbox = window.SettingsPage.InboxRows;
+        var (counting, count) = (0, new TaskCompletionSource<int>());
+        inbox.Count = _ =>
+        {
+            Interlocked.Increment(ref counting);
+            return count.Task.GetAwaiter().GetResult();
+        };
+        inbox.Switch.IsChecked = true;
+        await TestData.UntilAsync(() => counting == 1);
+        PrintSettings.Set(DocumentKinds.Invoice, known => known with { Copies = 2 }); // something else changes, and the page is filled anew
+        await TestData.SettleAsync();
+        Assert.True(inbox.Switch.IsChecked);
+        inbox.Switch.IsChecked = false;
+        await TestData.SettleAsync();
+        count.SetResult(0);
+        await TestData.SettleAsync();
+        Assert.Equal((false, false), (InboxFolderService.Folder!.IsOn, inbox.Switch.IsChecked));
+
+        count = new TaskCompletionSource<int>();
+        inbox.Switch.IsChecked = true;
+        await TestData.UntilAsync(() => counting == 2);
+        Biz.Modules = null;
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        await TestData.SettleAsync();
+        count.SetResult(0);
+        await TestData.SettleAsync();
+        Assert.Null(InboxFolderService.Folder);
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
+        Assert.False(InboxFolderService.Folder!.IsOn);
+        WindowTests.Close(window);
+    }
+
+    /// <summary>The page is gone with its company, so a notice says which files did not go, and where they belonged.</summary>
+    [AvaloniaFact]
+    public async Task Files_that_stay_behind_when_the_company_changes_are_named()
+    {
+        NoticeWindows.Start(navigate => { });
+        var window = await OpenAsync();
+        var page = await ShowAsync<DocumentListPage>(window, DocumentKinds.PurchasesKey);
+        var files = new[] { "Erste.pdf", "Zweite.pdf" }.Select(name => Path.Combine(_inbox, name)).ToList();
+        files.ForEach(file => File.WriteAllText(file, $"%PDF {file} %%EOF"));
+        var held = Biz.HoldCall(Import);
+        var taking = page.TakeFilesAsync(files);
+        await TestData.UntilAsync(() => Biz.CallsOf(Import).Count == 1);
+        Biz.Modules = null;
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        held.SetResult();
+        await taking;
+        await TestData.UntilAsync(() => Data.Shown.Count == 1);
+        var notice = Data.Shown[0].Notice;
+        Assert.Equal(("Nicht alle Dateien gingen an " + SampleCompany.Name, true), (notice.Title, notice.IsWarning));
+        Assert.Contains("Zweite.pdf: Inzwischen ist eine andere Firma offen.", notice.Text, StringComparison.Ordinal);
+        Assert.Single(Biz.CallsOf(Import));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Ending_while_files_go_up_asks_first()
+    {
+        var window = await OpenAsync();
+        var exits = 0;
+        window.ExitRequested += (_, _) => exits++;
+        var page = await ShowAsync<DocumentListPage>(window, DocumentKinds.PurchasesKey);
+        var file = Path.Combine(_inbox, "Rechnung.pdf");
+        File.WriteAllText(file, "%PDF %%EOF");
+        var held = Biz.HoldCall(Import);
+        var taking = page.TakeFilesAsync([file]);
+        await TestData.UntilAsync(() => Biz.CallsOf(Import).Count == 1);
+        window.Quit();
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        Assert.Equal("Es werden noch Dateien hochgeladen", ConfirmDialog.Current!.Title);
+        TestData.Keep(ConfirmDialog.Current, "still-uploading");
+        await AnswerAsync(false);
+        Assert.Equal(0, exits);
+        window.Quit();
+        await AnswerAsync(true);
+        Assert.Equal(1, exits);
+        held.SetResult();
+        await taking;
+        await SettledAsync(window);
+        window.Quit(); // nothing on its way: nobody is asked
+        await TestData.UntilAsync(() => exits == 2);
+        WindowTests.Close(window);
+    }
+
     [AvaloniaFact]
     public async Task Without_the_module_there_is_no_folder_and_without_the_right_it_is_locked()
     {

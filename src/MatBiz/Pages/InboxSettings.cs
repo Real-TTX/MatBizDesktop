@@ -27,6 +27,8 @@ internal sealed class InboxSettings : UserControl
     private readonly StackPanel _left = new() { Spacing = 6, Margin = new Thickness(0, 12, 0, 0) };
     private bool _isFilling;
     private bool _isBusy;
+    private int _wish; // the newest choice of the person
+    private (bool IsOn, (Guid? Connection, Guid? Company) Place)? _wished; // the switch stays where they put it while the files are counted
 
     /// <param name="openAutostart">Leads to "Bei der Anmeldung starten".</param>
     public InboxSettings(Action openAutostart)
@@ -35,16 +37,17 @@ internal sealed class InboxSettings : UserControl
         ChooseFolder = AskForFolderAsync;
         ChooseButton.Click += async (_, _) =>
         {
+            var place = Place; // the window for choosing one can stay open for long
             if (await ChooseFolder() is { } path)
             {
-                await SetAsync(path, InboxFolderService.Folder?.IsOn ?? true);
+                await SetAsync(path, InboxFolderService.Folder?.IsOn ?? true, place);
             }
         };
         Switch.IsCheckedChanged += async (_, _) =>
         {
             if (!_isFilling)
             {
-                await SetAsync(InboxFolderService.Folder?.Path ?? "", Switch.IsChecked == true);
+                await SetAsync(InboxFolderService.Folder?.Path ?? "", Switch.IsChecked == true, Place);
             }
         };
         LookButton.Click += async (_, _) => await LookAsync();
@@ -69,6 +72,9 @@ internal sealed class InboxSettings : UserControl
     internal Func<Task<string?>> ChooseFolder { get; set; }
 
     internal Button ChooseButton { get; } = Ui.Button("folder-open", T("Ordner wählen", "Choose folder"));
+
+    /// <summary>Counts what a folder holds, which takes a while on a share that sleeps; the tests put their own in its place.</summary>
+    internal Func<string, int> Count { get; set; } = InboxFolderService.CountIn;
 
     internal ToggleSwitch Switch { get; } = new();
 
@@ -122,9 +128,9 @@ internal sealed class InboxSettings : UserControl
             }
 
             _folderRow.Description = folder is { Path.Length: > 0 } ? folder.Path : F("Noch keiner für {0}.", "None yet for {0}.", Session.Company?.Name ?? "");
-            Switch.IsChecked = folder?.IsOn == true;
-            ChooseButton.IsEnabled = isAllowed && !_isBusy;
-            Switch.IsEnabled = isAllowed && !_isBusy && folder is { Path.Length: > 0 };
+            Switch.IsChecked = _wished is { } wished && wished.Place == Place ? wished.IsOn : folder?.IsOn == true;
+            ChooseButton.IsEnabled = isAllowed; // also while a pass runs: another choice ends it
+            Switch.IsEnabled = isAllowed && folder is { Path.Length: > 0 };
             LookButton.IsEnabled = !_isBusy && status.State is InboxState.Watching or InboxState.FolderMissing;
             _runRow.Description = status.State switch
             {
@@ -149,23 +155,39 @@ internal sealed class InboxSettings : UserControl
         }
     }
 
+    private static (Guid? Connection, Guid? Company) Place => (Session.ConnectionId, Session.Company?.Id);
+
     private async Task<string?> AskForFolderAsync() => TopLevel.GetTopLevel(this) is { } window
         && await window.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = T("Eingangsordner wählen", "Choose the incoming folder") }) is [var chosen, ..] ? chosen.TryGetLocalPath() : null;
 
-    /// <summary>A folder that has files already asks first: they would all go up at once.</summary>
-    private async Task SetAsync(string path, bool isOn)
+    /// <summary>
+    /// A folder that has files already asks first: they would all go up at once. Counting and asking take their time: what the person chose meanwhile holds, and nothing is written for a company
+    /// that was opened since.
+    /// </summary>
+    private async Task SetAsync(string path, bool isOn, (Guid? Connection, Guid? Company) place)
     {
         _message.Hide();
+        var wish = ++_wish;
+        _wished = (isOn, place);
+        bool IsWanted() => wish == _wish && place == Place;
         try
         {
-            var count = isOn ? await Task.Run(() => InboxFolderService.CountIn(path)) : 0;
+            var count = isOn ? await Task.Run(() => Count(path)) : 0;
+            if (!IsWanted())
+            {
+                return;
+            }
+
             if (count > 0 && !await ConfirmDialog.AskAsync(Ui.WindowOf(this), count == 1 ? T("1 Datei hochladen?", "Upload 1 file?") : F("{0} Dateien hochladen?", "Upload {0} files?", count),
                     F("Sie liegen schon in diesem Ordner und gehen an {0}.", "They are in this folder already and go to {0}.", Session.Company?.Name ?? ""), T("Hochladen", "Upload"), icon: "upload"))
             {
                 return;
             }
 
-            InboxFolderService.Set(path, isOn);
+            if (IsWanted())
+            {
+                InboxFolderService.Set(path, isOn);
+            }
         }
         catch (BusinessException exception)
         {
@@ -173,6 +195,7 @@ internal sealed class InboxSettings : UserControl
         }
         finally
         {
+            _wished = wish == _wish ? null : _wished;
             Fill();
         }
     }

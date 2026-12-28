@@ -501,8 +501,8 @@ public partial class MainWindow : MatWindow
     }
 
     /// <summary>
-    /// The questions before MatBiz ends: the input nobody saved (<see cref="LetInputGoAsync"/>), then what is still on its way to a printer. The second one waits for the printer and answers itself when
-    /// the paper is out; when something was not printed, MatBiz stays and says so.
+    /// The questions before MatBiz ends: the input nobody saved (<see cref="LetInputGoAsync"/>), then what is still on its way to a printer, then the files somebody dropped onto a page. The second
+    /// one waits for the printer and answers itself when the paper is out; when something was not printed, MatBiz stays and says so.
     /// </summary>
     internal async Task<bool> MayEndAsync()
     {
@@ -511,26 +511,27 @@ public partial class MainWindow : MatWindow
             return false;
         }
 
-        var count = PrintQueue.Jobs.Count;
-        if (count == 0)
-        {
-            return true;
-        }
-
         if (_isAsked)
         {
-            return false;
+            return PrintQueue.Jobs.Count == 0 && !InboxFolderService.IsSending;
         }
 
         _isAsked = true;
         try
         {
-            return await Dialogs.ConfirmDialog.AskAsync(this, count == 1 ? T("Noch 1 Beleg wird gedruckt", "1 document is still printing") : F("Noch {0} Belege werden gedruckt", "{0} documents are still printing", count),
-                T("MatBiz wartet darauf und endet dann von selbst.", "MatBiz waits for it and then ends by itself."), T("Jetzt beenden", "End now"), isDestructive: true, icon: "x-circle", answer: PrintedAsync());
+            return await MayEndPrintingAsync() && (!InboxFolderService.IsSending || await Dialogs.ConfirmDialog.AskAsync(this, T("Es werden noch Dateien hochgeladen", "Files are still uploading"),
+                T("Was noch nicht oben ist, musst du später noch einmal herziehen.", "Drop again later what is not up yet."), T("Jetzt beenden", "End now"), isDestructive: true, icon: "x-circle"));
         }
         finally
         {
             _isAsked = false;
+        }
+
+        async Task<bool> MayEndPrintingAsync()
+        {
+            var count = PrintQueue.Jobs.Count;
+            return count == 0 || await Dialogs.ConfirmDialog.AskAsync(this, count == 1 ? T("Noch 1 Beleg wird gedruckt", "1 document is still printing") : F("Noch {0} Belege werden gedruckt", "{0} documents are still printing", count),
+                T("MatBiz wartet darauf und endet dann von selbst.", "MatBiz waits for it and then ends by itself."), T("Jetzt beenden", "End now"), isDestructive: true, icon: "x-circle", answer: PrintedAsync());
         }
 
         static async Task<bool> PrintedAsync()

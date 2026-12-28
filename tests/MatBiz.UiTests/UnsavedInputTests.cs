@@ -96,6 +96,26 @@ public sealed class UnsavedInputTests : RecordWorld
         WindowTests.Close(window);
     }
 
+    /// <summary>Files dropped onto a page: nobody sends the rest of them after an update.</summary>
+    [AvaloniaFact]
+    public async Task An_update_waits_for_files_that_go_up()
+    {
+        Biz.Records().AddStock();
+        var window = await OpenAsync();
+        var file = Path.Combine(Data.Folder, "Rechnung.pdf");
+        File.WriteAllText(file, "%PDF %%EOF");
+        var held = Biz.HoldCall("POST " + FakeImports.Path);
+        var sending = InboxFolderService.SendAsync([file]);
+        await UpdateCoordinator.CheckInBackgroundAsync();
+        Assert.Equal((0, true), (_started.Count, UpdateCoordinator.IsWaitingForInput));
+        Assert.Equal("MatBiz 0.1.7 wartet, bis alle Dateien hochgeladen sind.", UpdateCoordinator.Announcement(UpdateService.LastResult!));
+        held.SetResult();
+        Assert.Single((await sending).Taken);
+        await UpdateCoordinator.GoOnAfterInputAsync();
+        Assert.Equal((1, 1), (_started.Count, _exits));
+        WindowTests.Close(window);
+    }
+
     [AvaloniaFact]
     public async Task What_is_typed_while_an_update_is_downloaded_holds_it_back()
     {

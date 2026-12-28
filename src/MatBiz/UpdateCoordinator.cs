@@ -26,7 +26,7 @@ internal static class UpdateCoordinator
     /// <summary>An update waits for input that nobody saved yet (tests).</summary>
     internal static bool IsWaitingForInput => InputTimer.IsEnabled;
 
-    private static bool IsInUse => _window?.IsInUse == true || IsPrinting;
+    private static bool IsInUse => _window?.IsInUse == true || IsPrinting || InboxFolderService.IsSending;
 
     /// <summary>An installation would end what is on its way to a printer.</summary>
     private static bool IsPrinting => PrintQueue.Jobs.Count > 0;
@@ -115,8 +115,9 @@ internal static class UpdateCoordinator
     internal static string? Announcement(UpdateCheckResult result) => result is not { IsUpdateAvailable: true, Manifest: { } manifest } ? null
         : InstallsWithoutAsking(manifest) ? !IsInUse ? null
             : _window?.HasUnsavedInput == true ? F("{0} {1} wartet, bis deine Eingaben gespeichert sind.", "{0} {1} waits until your input is saved.", AppInfo.DisplayName, manifest.Version)
-            : _window?.IsSigningIn != true ? F("{0} {1} wartet, bis alles gedruckt ist.", "{0} {1} waits until everything is printed.", AppInfo.DisplayName, manifest.Version)
-            : F("{0} {1} wartet, bis du angemeldet bist.", "{0} {1} waits until you are signed in.", AppInfo.DisplayName, manifest.Version)
+            : _window?.IsSigningIn == true ? F("{0} {1} wartet, bis du angemeldet bist.", "{0} {1} waits until you are signed in.", AppInfo.DisplayName, manifest.Version)
+            : IsPrinting ? F("{0} {1} wartet, bis alles gedruckt ist.", "{0} {1} waits until everything is printed.", AppInfo.DisplayName, manifest.Version)
+            : F("{0} {1} wartet, bis alle Dateien hochgeladen sind.", "{0} {1} waits until all files are uploaded.", AppInfo.DisplayName, manifest.Version)
         : result.CanInstall
             ? F("{0} {1} kann installiert werden (Einstellungen › Updates).", "{0} {1} can be installed (Settings › Updates).", AppInfo.DisplayName, manifest.Version)
             : result.Message;
