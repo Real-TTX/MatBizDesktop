@@ -371,7 +371,19 @@ public sealed class WindowTests : IDisposable
         (typeof(DocumentListPage), () => window.Show(DocumentKinds.DeliveriesKey)),
         (typeof(DeliveryForm), () => window.OpenRecord(DocumentKinds.Delivery, SampleStock.DraftDelivery)),
         (typeof(DocumentPartsForm), () => window.Show(DocumentKinds.OrdersKey, new DocumentPartsForm(DocumentOf(DocumentKinds.Order, SampleCompany.ConfirmedOrder), DocumentKinds.Delivery))),
+        (typeof(OutboxPage), () => Waiting(window).ShowOutbox()),
+        (typeof(DocumentComparePage), () => Waiting(window).ShowOutbox(SampleCompany.ConflictEntry)),
+        (typeof(DocumentListPage), () => Waiting(window).Show(DocumentKinds.QuotesKey)),
+        (typeof(DocumentForm), () => Waiting(window).OpenRecord(DocumentKinds.Quote, SampleCompany.IdOf(SampleCompany.WaitingQuote))),
+        (typeof(DocumentForm), () => Waiting(window).OpenRecord(DocumentKinds.Order, SampleCompany.IdOf(SampleCompany.ConflictOrder))),
     ];
+
+    /// <summary>With drafts that wait for the server, one in every state.</summary>
+    private static MainWindow Waiting(MainWindow window)
+    {
+        Outbox.ShowSample(SampleCompany.WaitingDrafts());
+        return window;
+    }
 
     private static DocumentDto DocumentOf(string type, int number) => DocumentService.Find(SampleCompany.IdOf(number), type)!;
 

@@ -50,7 +50,7 @@ internal static class Snapshot
         .. new[]
         {
             "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
-            "main-start", "main-start-cloud", "connection-sign-in", "cloud-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "stock", "stock-booking", "stocktake", "stocktake-count", "movements", "item-stock", "purchase-orders", "purchase-order", "receipt", "reorder", "order-stock", "delivery", "connections", "connections-cloud", "connection", "cloud", "labels", "label-57x32", "label-62x29", "label-100x50", "notice", "print-failed", "settings-general", "settings-printing", "settings-inbox", "settings-updates", "settings-advanced", "about",
+            "main-start", "main-start-cloud", "connection-sign-in", "cloud-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "quotes-waiting", "quote-waiting", "outbox", "outbox-compare", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "stock", "stock-booking", "stocktake", "stocktake-count", "movements", "item-stock", "purchase-orders", "purchase-order", "receipt", "reorder", "order-stock", "delivery", "connections", "connections-cloud", "connection", "cloud", "labels", "label-57x32", "label-62x29", "label-100x50", "notice", "print-failed", "settings-general", "settings-printing", "settings-inbox", "settings-updates", "settings-advanced", "about",
         }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
     ];
 
@@ -244,6 +244,20 @@ internal static class Snapshot
         window.Menu.IsFolded = false;
         SyncService.ShowSample(online with { State = SyncState.Offline, LastSync = Moment.AddMinutes(-6), CanWrite = false });
         Shot("main-offline");
+
+        // drafts that wait for the server: in the list, in the form, on their own page and beside what the server has
+        Outbox.ShowSample(SampleCompany.WaitingDrafts());
+        window.Show(DocumentKinds.QuotesKey);
+        ((DocumentListPage)window.CurrentPage!).List.Table.SelectedItem = DocumentService.RowOf(SampleCompany.IdOf(SampleCompany.WaitingQuote));
+        Shot("quotes-waiting");
+        window.OpenRecord(DocumentKinds.Quote, SampleCompany.IdOf(SampleCompany.WaitingQuote));
+        Shot("quote-waiting");
+        window.ShowOutbox();
+        ((OutboxPage)window.CurrentPage!).Table.SelectedItem = Outbox.Find(SampleCompany.ConflictEntry);
+        Shot("outbox");
+        window.ShowOutbox(SampleCompany.ConflictEntry);
+        Shot("outbox-compare");
+        Outbox.ShowSample([]);
         SyncService.ShowSample(online);
 
         // the search: with records of several kinds, and with words nothing has

@@ -482,6 +482,7 @@ public sealed class DocumentAnswerPageTests : RecordWorld
     [AvaloniaFact]
     public async Task A_new_line_whose_answer_was_lost_is_there_after_loading_again()
     {
+        SettingsService.Update(settings => settings with { AllowOfflineDrafts = false }); // else it waits (OutboxPageTests)
         var window = await OpenAsync();
         var draft = Documents.Find(SampleCompany.IdOf(193));
         var line = await LineAsync(window, draft, null);
