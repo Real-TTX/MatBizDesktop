@@ -37,6 +37,7 @@ public static class Database
                 AppStore.Prepare(connection);
                 ServerListStore.Prepare(connection);
                 InboxStore.Prepare(connection);
+                PrintStore.Prepare(connection);
             }
             catch
             {

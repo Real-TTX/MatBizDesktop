@@ -219,11 +219,16 @@ internal sealed class DeliveryForm : RecordForm<DeliveryDto>
             _attempts.Remove(action);
             if (isIssue)
             {
+                IssueWatch.Drop(delivery.Id);
                 Printing.AfterIssue(DocumentKinds.Delivery, delivery.Id);
             }
 
             ShowAgain();
             Page.Message.Show(isIssue ? F("Ausgestellt als {0}.", "Issued as {0}.", Record?.Number ?? "") : T("Storniert.", "Cancelled."), MatInfoSeverity.Success);
+        }
+        else if (isIssue)
+        {
+            IssueWatch.Follow(DocumentKinds.Delivery, delivery.Id, attempt, () => DeliveryService.RunAsync(delivery.Id, action, reason, delivery.Revision, attempt));
         }
     }
 

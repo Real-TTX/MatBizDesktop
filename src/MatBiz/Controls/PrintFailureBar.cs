@@ -12,6 +12,7 @@ namespace MatBiz.Controls;
 internal sealed class PrintFailureBar : UserControl
 {
     private readonly MatInfoBar _message = new();
+    private volatile bool _isQueued;
 
     public PrintFailureBar()
     {
@@ -44,11 +45,34 @@ internal sealed class PrintFailureBar : UserControl
     internal string? Text => IsVisible ? _message.Text : null;
 
     /// <summary>Follows the queue from now on; the bar lies hidden and is never "shown" by itself, so its window says when.</summary>
-    public void Follow() => PrintQueue.Changed += OnChanged;
+    public void Follow()
+    {
+        PrintQueue.Changed += OnChanged;
+        Cache.Changed += OnRecords;
+        Refresh();
+    }
 
-    public void Unfollow() => PrintQueue.Changed -= OnChanged;
+    public void Unfollow()
+    {
+        PrintQueue.Changed -= OnChanged;
+        Cache.Changed -= OnRecords;
+    }
 
     private void OnChanged(object? sender, EventArgs e) => Ui.Post(Refresh);
+
+    /// <summary>One from the last start has its number only when its company is open.</summary>
+    private void OnRecords(object? sender, CacheChangedEventArgs e)
+    {
+        if (!_isQueued && PrintQueue.Failures.Count > 0)
+        {
+            _isQueued = true;
+            Ui.Post(() =>
+            {
+                _isQueued = false;
+                Refresh();
+            });
+        }
+    }
 
     private void Refresh()
     {
@@ -56,7 +80,7 @@ internal sealed class PrintFailureBar : UserControl
         IsVisible = failures.Count > 0;
         if (failures.Count > 0)
         {
-            _message.Show(failures.Count == 1 ? F("{0} ist nicht gedruckt: {1}", "{0} is not printed: {1}", failures[0].Task.Title, failures[0].Reason)
+            _message.Show(failures.Count == 1 ? F("{0} ist nicht gedruckt: {1}", "{0} is not printed: {1}", failures[0].Task.Name, failures[0].Reason)
                 : F("{0} Belege sind nicht gedruckt: {1}", "{0} documents are not printed: {1}", failures.Count, failures[^1].Reason), MatInfoSeverity.Warning);
         }
     }

@@ -81,10 +81,27 @@ public sealed class ConfirmDialog : MatWindow
 
     /// <summary>
     /// Asks the question; true when the user confirmed. <paramref name="icon"/> is the one of the confirming button (a check or the bin without it), <paramref name="link"/> a button that
-    /// opens a page about the question.
+    /// opens a page about the question. <paramref name="answer"/> answers it when nobody did before.
     /// </summary>
-    public static Task<bool> AskAsync(Window? owner, string title, string message, string confirmText, bool isDestructive = false, string? icon = null, (string Text, string Address)? link = null) =>
-        ShowAsync(new ConfirmDialog(title, message, confirmText, isDestructive, hasCancel: true, icon, link), owner);
+    public static Task<bool> AskAsync(Window? owner, string title, string message, string confirmText, bool isDestructive = false, string? icon = null, (string Text, string Address)? link = null,
+        Task<bool>? answer = null)
+    {
+        var dialog = new ConfirmDialog(title, message, confirmText, isDestructive, hasCancel: true, icon, link);
+        if (answer is not null)
+        {
+            dialog.Opened += async (_, _) =>
+            {
+                var closed = new TaskCompletionSource();
+                dialog.Closed += (_, _) => closed.TrySetResult();
+                if (await Task.WhenAny(answer, closed.Task) == answer)
+                {
+                    dialog.Answer(await answer);
+                }
+            };
+        }
+
+        return ShowAsync(dialog, owner);
+    }
 
     /// <summary>A message with only an "OK" button.</summary>
     public static Task ShowMessageAsync(Window? owner, string title, string message) =>

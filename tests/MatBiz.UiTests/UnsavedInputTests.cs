@@ -76,6 +76,27 @@ public sealed class UnsavedInputTests : RecordWorld
     }
 
     [AvaloniaFact]
+    public async Task An_update_waits_for_the_printer()
+    {
+        var window = await OpenAsync();
+        var hold = new TaskCompletionSource();
+        PrintQueue.Enqueue(new PrintTask("Rechnung", null, _ => hold.Task));
+        await UpdateCoordinator.CheckInBackgroundAsync();
+        Assert.Equal((0, true), (_started.Count, UpdateCoordinator.IsWaitingForInput));
+        Assert.Equal("MatBiz 0.1.7 wartet, bis alles gedruckt ist.", UpdateCoordinator.Announcement(UpdateService.LastResult!));
+        Assert.Null(ConfirmDialog.Current);
+
+        // one a person starts asks, and goes on when the paper is out
+        var installing = UpdateCoordinator.InstallAsync(UpdateService.LastResult!.Manifest!);
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        Assert.Empty(_started);
+        hold.SetResult();
+        Assert.True(await installing);
+        Assert.Equal((1, 1), (_started.Count, _exits));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
     public async Task What_is_typed_while_an_update_is_downloaded_holds_it_back()
     {
         var window = await OpenAsync();

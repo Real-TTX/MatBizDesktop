@@ -156,6 +156,7 @@ public partial class App : Application
         UpdateCoordinator.Start();
         NoticeWindows.Start(navigate => ShowMainWindow(navigate));
         SessionCoordinator.Start();
+        Platform.Printing.Restore();
     }
 
     /// <summary>Opens the main window (tray, second start, Dock) and optionally navigates.</summary>

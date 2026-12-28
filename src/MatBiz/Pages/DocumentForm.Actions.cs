@@ -215,6 +215,12 @@ internal sealed partial class DocumentForm
             });
             if (!isDone)
             {
+                if (action.Effect == DocumentEffect.Issue)
+                {
+                    var (attempt, why) = (AttemptFor(action.Action), reason);
+                    IssueWatch.Follow(document.TypeId, document.Id, attempt, () => DocumentService.RunAsync(document.TypeId, document.Id, action.Action, document.Revision, why, attempt));
+                }
+
                 return;
             }
         }
@@ -223,6 +229,7 @@ internal sealed partial class DocumentForm
         _attempts.Remove(action.Action);
         if (action.Effect == DocumentEffect.Issue)
         {
+            IssueWatch.Drop(document.Id);
             Printing.AfterIssue(document.TypeId, document.Id); // in the background: nobody waits, and nothing that goes wrong there is about the document
         }
 

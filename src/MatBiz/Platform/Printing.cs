@@ -243,16 +243,19 @@ internal static class Printing
     /// <summary>The labels are drawn finer than this on no printer.</summary>
     private const int FinestDpi = 600;
 
+    /// <summary>The printers of labels with the fewest dots. Whatever is drawn for them other printers can print as well, only not the other way round.</summary>
+    internal const int CoarsestDpi = 203;
+
     /// <summary>The names of the printers, in the order of the alphabet; none when the system does not tell.</summary>
     public static IReadOnlyList<string> Names() => Quietly(() => Printers.Printers(), "The printers") is { } names ? [.. names.Distinct().Order(StringComparer.CurrentCultureIgnoreCase)] : [];
 
     /// <summary>The trays of a printer; none when it does not tell.</summary>
     public static IReadOnlyList<PaperSource> SourcesOf(string printer) => Quietly(() => Printers.SourcesOf(printer), "The paper sources") ?? [];
 
-    /// <summary>The dots for an inch the pictures for a printer are drawn with: its own, so that every bar ends where one of its dots does.</summary>
+    /// <summary>The dots for an inch the pictures for a printer are drawn with: its own, so that every bar ends where one of its dots does. One that does not tell is taken for the coarsest there is.</summary>
     public static int DpiOf(string printer)
     {
-        var own = Quietly(() => (int?)Printers.DpiOf(printer), "The dots of a printer") is { } dpi and >= 100 ? dpi : DocumentService.PrintDpi;
+        var own = Quietly(() => (int?)Printers.DpiOf(printer), "The dots of a printer") is { } dpi and >= 100 ? dpi : CoarsestDpi;
         var share = 1;
         while (own / share > FinestDpi)
         {
@@ -265,12 +268,28 @@ internal static class Printing
     /// <summary>This computer can print this type: Windows gets the pictures of the pages, and the server draws none of a delivery note.</summary>
     public static bool CanPrint(string type) => Printers.TakesPdf || DocumentKinds.Find(type) is { HasPrices: true };
 
-    /// <summary>A document as a job for the <see cref="PrintQueue"/>. It belongs to the company that is open now: once another one is, it is not printed.</summary>
+    /// <summary>
+    /// A document as a job for the <see cref="PrintQueue"/>. It belongs to the company that is open now: once another one is, it is not printed.
+    /// </summary>
+    /// <param name="id">The document.</param>
+    /// <param name="options">Where somebody just sent it; null: where the settings say when it is its turn, so one that is printed again goes to the printer that was chosen meanwhile.</param>
     public static PrintTask TaskOf(Guid id, PrintOptions? options = null)
     {
-        var (title, place) = (TitleOf(id), (Session.ConnectionId, Session.Company?.Id));
-        return new PrintTask(title, id, ct => (Session.ConnectionId, Session.Company?.Id) == place ? PrintDocumentAsync(id, options, ct)
-            : throw new BusinessException(T("Der Beleg gehört zu einer anderen Firma.", "The document belongs to another company.")));
+        var (type, connection, company) = (DocumentService.RowOf(id)?.TypeId, Session.ConnectionId, Session.Company?.Id);
+        return TaskOf(id, type, connection, company, options, type is not null && connection is { } known && company is { } open ? new PrintNote(known, open, type, id) : null);
+    }
+
+    /// <summary>What was not printed when the program ended the last time stands above the pages again. A connection that is gone takes its documents with it.</summary>
+    public static void Restore() => PrintQueue.Restore(note => ConnectionService.Find(note.Connection) is null ? null : TaskOf(note.Document, note.Type, note.Connection, note.Company, null, note));
+
+    private static PrintTask TaskOf(Guid id, string? type, Guid? connection, Guid? company, PrintOptions? options, PrintNote? note)
+    {
+        var title = TitleOf(id);
+        return new PrintTask(title, id, PrintAsync) { Note = note, TitleNow = () => DocumentService.RowOf(id) is { } row ? DocumentService.TitleOf(row) : title };
+
+        Task PrintAsync(CancellationToken ct) => Session.Company is null ? throw NotHere(AnswerState.NotReached)
+            : (Session.ConnectionId, Session.Company?.Id) != (connection, company) ? throw new BusinessException(T("Der Beleg gehört zu einer anderen Firma.", "The document belongs to another company."))
+            : PrintDocumentAsync(id, options ?? (type is null ? null : PrintOptions.Of(type)), ct);
     }
 
     /// <summary>"Beim Ausstellen drucken": hands a document that was just issued to the queue, when the settings say so. Nothing that goes wrong there changes the document.</summary>
@@ -278,7 +297,7 @@ internal static class Printing
     {
         if (PrintSettings.Of(type) is { WhenIssued: true, Printer: not null } && CanPrint(type))
         {
-            PrintQueue.Enqueue(TaskOf(id, PrintOptions.Of(type)));
+            PrintQueue.Enqueue(TaskOf(id));
         }
     }
 
@@ -674,25 +693,38 @@ internal sealed partial class WindowsPrinting : IPrintSystem
 /// <summary>Pictures as a PDF, one to a page of its size: what the printing system of macOS reads. Grey, for a printer of labels has one colour.</summary>
 internal static class PicturePdf
 {
-    public static byte[] Of(IReadOnlyList<(byte[] Pixels, PixelSize Size)> pictures, int dpi)
+    /// <summary>Writes the pictures into a file. One after the other is unpacked, and one that comes several times (so many labels of an item) stands in it once.</summary>
+    /// <param name="pictures">The pictures (PNG), one for each page; the same picture is the same array.</param>
+    /// <param name="dpi">Their dots for each inch.</param>
+    /// <param name="file">Where they go.</param>
+    public static void Write(IReadOnlyList<byte[]> pictures, int dpi, Stream file)
     {
         ArgumentNullException.ThrowIfNull(pictures);
-        using var file = new MemoryStream();
+        ArgumentNullException.ThrowIfNull(file);
         var places = new List<long>();
+        var start = file.Position;
+        var drawn = new Dictionary<byte[], (int Place, int Content, string Width, string Height)>(ReferenceEqualityComparer.Instance);
+        var kinds = pictures.Distinct(ReferenceEqualityComparer.Instance).Cast<byte[]>().ToList();
+        var firstPage = 3 + (kinds.Count * 2);
         Write("%PDF-1.4\n");
         Begin("<< /Type /Catalog /Pages 2 0 R >>");
-        Begin($"<< /Type /Pages /Count {pictures.Count} /Kids [{string.Join(' ', pictures.Select((_, page) => $"{3 + (page * 3)} 0 R"))}] >>");
-        for (var page = 0; page < pictures.Count; page++)
+        Begin($"<< /Type /Pages /Count {pictures.Count} /Kids [{string.Join(' ', pictures.Select((_, page) => $"{firstPage + page} 0 R"))}] >>");
+        foreach (var picture in kinds)
         {
-            var (pixels, size) = pictures[page];
+            var (pixels, size) = PrintPages.Decode(picture);
             var (width, height) = (Points(size.Width), Points(size.Height));
-            var first = 3 + (page * 3);
-            Begin($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents {first + 1} 0 R /Resources << /XObject << /P {first + 2} 0 R >> >> >>");
-            Stream("", Encoding.ASCII.GetBytes($"{width} 0 0 {height} 0 0 cm /P Do"));
             Stream($"/Type /XObject /Subtype /Image /Width {size.Width} /Height {size.Height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode ", Packed(pixels));
+            Stream("", Encoding.ASCII.GetBytes($"{width} 0 0 {height} 0 0 cm /P Do"));
+            drawn[picture] = (places.Count - 1, places.Count, width, height);
         }
 
-        var table = file.Position;
+        foreach (var picture in pictures)
+        {
+            var (place, content, width, height) = drawn[picture];
+            Begin($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents {content} 0 R /Resources << /XObject << /P {place} 0 R >> >> >>");
+        }
+
+        var table = file.Position - start;
         Write($"xref\n0 {places.Count + 1}\n0000000000 65535 f \n");
         foreach (var place in places)
         {
@@ -700,7 +732,6 @@ internal static class PicturePdf
         }
 
         Write($"trailer\n<< /Size {places.Count + 1} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n");
-        return file.ToArray();
 
         string Points(int dots) => (dots * 72d / dpi).ToString("0.###", CultureInfo.InvariantCulture);
 
@@ -708,13 +739,13 @@ internal static class PicturePdf
 
         void Begin(string content)
         {
-            places.Add(file.Position);
+            places.Add(file.Position - start);
             Write($"{places.Count} 0 obj\n{content}\nendobj\n");
         }
 
         void Stream(string head, byte[] content)
         {
-            places.Add(file.Position);
+            places.Add(file.Position - start);
             Write($"{places.Count} 0 obj\n<< {head}/Length {content.Length} >>\nstream\n");
             file.Write(content);
             Write("\nendstream\nendobj\n");
@@ -778,15 +809,24 @@ internal sealed class CupsPrinting : IPrintSystem
 
     public IReadOnlyList<PaperSource> SourcesOf(string printer) => SourcesIn(Run("/usr/bin/lpoptions", ["-p", printer, "-l"]));
 
-    /// <summary>The system turns a PDF into dots itself.</summary>
-    public int DpiOf(string printer) => 0;
+    /// <summary>The system turns a PDF into dots itself, but a bar that ends between two of them is read badly: so the labels are drawn with the dots the printer has.</summary>
+    public int DpiOf(string printer) => DpiIn(Run("/usr/bin/lpoptions", ["-p", printer, "-l"]));
 
     public void Print(PrintJob job)
     {
         var file = Path.Combine(Path.GetTempPath(), $"matbiz-{Guid.NewGuid():N}.pdf");
         try
         {
-            File.WriteAllBytes(file, job.Pdf ?? PicturePdf.Of([.. job.Pages.Select(PrintPages.Decode)], job.Dpi));
+            if (job.Pdf is { } pdf)
+            {
+                File.WriteAllBytes(file, pdf);
+            }
+            else
+            {
+                using var stream = File.Create(file);
+                PicturePdf.Write(job.Pages, job.Dpi, stream);
+            }
+
             Run(Program, [.. ArgumentsOf(job), file]); // it has read the file when it ends
         }
         finally
@@ -801,6 +841,15 @@ internal sealed class CupsPrinting : IPrintSystem
     /// <summary>"InputSlot/Media Source: *Auto Tray1 Manual": the star stands before the usual one.</summary>
     internal static IReadOnlyList<PaperSource> SourcesIn(string said) => said.Split('\n').FirstOrDefault(line => line.StartsWith("InputSlot", StringComparison.Ordinal)) is { } line && line.Split(':', 2) is [_, var slots]
         ? [.. slots.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(slot => slot.Trim().TrimStart('*')).Where(slot => slot.Length > 0).Select(slot => new PaperSource(slot, slot))] : [];
+
+    /// <summary>"Resolution/Output Resolution: 150dpi *203dpi 300x600dpi": the star stands before the one it prints with, and the first number is the one across. 0: it does not say.</summary>
+    internal static int DpiIn(string said)
+    {
+        var line = said.Split('\n').FirstOrDefault(line => line.Split('/', ':')[0].Trim() is "Resolution" or "PrintResolution" or "HPResolution");
+        var chosen = line?.Split(':', 2).ElementAtOrDefault(1)?.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(word => word.Trim()).FirstOrDefault(word => word.StartsWith('*'));
+        var digits = chosen is null ? "" : string.Concat(chosen.Skip(1).TakeWhile(char.IsAsciiDigit));
+        return chosen?.EndsWith("dpi", StringComparison.OrdinalIgnoreCase) == true && int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var dpi) ? dpi : 0;
+    }
 
     internal static IReadOnlyList<string> ArgumentsOf(PrintJob job)
     {

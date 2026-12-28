@@ -157,7 +157,10 @@ public partial class MainWindow : MatWindow
     internal bool HasUnsavedInput => PlaceWithInput is not null;
 
     /// <summary>Somebody is in the middle of something an update by itself must wait for: input that nobody saved, or the sign-in at a server. Nobody is asked about the latter.</summary>
-    internal bool IsInUse => HasUnsavedInput || _place.Page is ISignInPage { IsInUse: true };
+    internal bool IsInUse => HasUnsavedInput || IsSigningIn;
+
+    /// <summary>Somebody signs in at a server.</summary>
+    internal bool IsSigningIn => _place.Page is ISignInPage { IsInUse: true };
 
     /// <summary>
     /// The page that takes a scan; null: the letters of a scanner are letters like any others there. The window's own pages have fields for addresses and names and nothing to scan, "Heute" and the
@@ -497,6 +500,47 @@ public partial class MainWindow : MatWindow
         return true;
     }
 
+    /// <summary>
+    /// The questions before MatBiz ends: the input nobody saved (<see cref="LetInputGoAsync"/>), then what is still on its way to a printer. The second one waits for the printer and answers itself when
+    /// the paper is out; when something was not printed, MatBiz stays and says so.
+    /// </summary>
+    internal async Task<bool> MayEndAsync()
+    {
+        if (!await LetInputGoAsync())
+        {
+            return false;
+        }
+
+        var count = PrintQueue.Jobs.Count;
+        if (count == 0)
+        {
+            return true;
+        }
+
+        if (_isAsked)
+        {
+            return false;
+        }
+
+        _isAsked = true;
+        try
+        {
+            return await Dialogs.ConfirmDialog.AskAsync(this, count == 1 ? T("Noch 1 Beleg wird gedruckt", "1 document is still printing") : F("Noch {0} Belege werden gedruckt", "{0} documents are still printing", count),
+                T("MatBiz wartet darauf und endet dann von selbst.", "MatBiz waits for it and then ends by itself."), T("Jetzt beenden", "End now"), isDestructive: true, icon: "x-circle", answer: PrintedAsync());
+        }
+        finally
+        {
+            _isAsked = false;
+        }
+
+        static async Task<bool> PrintedAsync()
+        {
+            var faults = PrintQueue.Faults;
+            await PrintQueue.SettledAsync();
+            return PrintQueue.Faults == faults;
+        }
+    }
+
     private static bool HasInput(Place place) => place.Page is IKeepsInput { HasUnsavedInput: true };
 
     private void GoTo(Place place, bool isRemembered)
@@ -700,10 +744,10 @@ public partial class MainWindow : MatWindow
         TrayBehavior.ApplyDock(windowShown: false);
     }
 
-    /// <summary>"Beenden" of the tray and of the menu of macOS (⌘Q), also from a window that is hidden: MatBiz ends, once every input that nobody saved may go.</summary>
+    /// <summary>"Beenden" of the tray and of the menu of macOS (⌘Q), also from a window that is hidden: MatBiz ends, once every input that nobody saved may go and nothing is being printed.</summary>
     public async void Quit()
     {
-        if (await LetInputGoAsync())
+        if (await MayEndAsync())
         {
             ExitRequested?.Invoke(this, EventArgs.Empty);
         }
@@ -712,7 +756,7 @@ public partial class MainWindow : MatWindow
     /// <summary>"Jetzt neu starten" of the settings, with the same question.</summary>
     public async void Restart()
     {
-        if (await LetInputGoAsync())
+        if (await MayEndAsync())
         {
             RestartRequested?.Invoke(this, EventArgs.Empty);
         }

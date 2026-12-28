@@ -1,6 +1,7 @@
 using Avalonia.Headless.XUnit;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
+using MatBiz.Core.Models;
 using MatBiz.Contracts.Invoicing;
 using MatBiz.Dialogs;
 using MatBiz.Domain.Documents;
@@ -156,24 +157,214 @@ public sealed class PrintTests : RecordWorld
         Assert.Equal(["-P", "Büro", "-T", "Rechnung"], CupsPrinting.ArgumentsOf(new PrintJob("Büro", "Rechnung", [], null)));
     }
 
+    [AvaloniaFact]
+    public async Task Printed_again_goes_to_the_printer_that_is_chosen_now()
+    {
+        var printer = new MemoryPrinter("Büro") { Others = ["Keller"], TakesPdf = true, Fault = new InvalidOperationException("out of paper") };
+        Printing.UseForTests(printer);
+        var window = await OpenAsync();
+        PrintSettings.Set(DocumentKinds.Invoice, known => known with { Printer = "Büro", Copies = 2, WhenIssued = true });
+        await IssueAsync(window);
+        await TestData.UntilAsync(() => window.PrintFailureBar.IsVisible);
+        printer.Fault = null;
+        PrintSettings.Set(DocumentKinds.Invoice, known => known with { Printer = "Keller", Source = "3", Copies = 1 });
+        WindowTests.Click(window.PrintFailureBar.RetryButton);
+        await TestData.UntilAsync(() => printer.Jobs.Count == 1);
+        Assert.Equal(("Keller", "3", 1), (printer.Jobs[0].Printer, printer.Jobs[0].Source, printer.Jobs[0].Copies));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Ending_with_something_at_the_printer_waits_or_ends_at_once()
+    {
+        var window = await OpenAsync();
+        var exits = 0;
+        window.ExitRequested += (_, _) => exits++;
+        var hold = new TaskCompletionSource();
+        PrintQueue.Enqueue(new PrintTask("Eins", null, _ => hold.Task));
+        PrintQueue.Enqueue(new PrintTask("Zwei", null, _ => Task.CompletedTask));
+        window.Quit();
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        Assert.Equal("Noch 2 Belege werden gedruckt", ConfirmDialog.Current!.Title);
+        TestData.Keep(ConfirmDialog.Current, "still-printing");
+        window.Quit(); // asked once
+        await AnswerAsync(false);
+        Assert.Equal((0, true), (exits, ConfirmDialog.Current is null));
+
+        // the printer is through: it ends by itself
+        window.Quit();
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        hold.SetResult();
+        await TestData.UntilAsync(() => exits == 1);
+        Assert.Null(ConfirmDialog.Current);
+
+        // something is not printed: it stays and says so
+        hold = new TaskCompletionSource();
+        PrintQueue.Enqueue(new PrintTask("Drei", null, _ => hold.Task));
+        window.Quit();
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        hold.SetException(new BusinessException("kein Papier"));
+        await TestData.UntilAsync(() => ConfirmDialog.Current is null && window.PrintFailureBar.IsVisible);
+        Assert.Equal(1, exits);
+
+        // or the person ends it at once
+        hold = new TaskCompletionSource();
+        PrintQueue.Enqueue(new PrintTask("Vier", null, _ => hold.Task));
+        window.Quit();
+        await AnswerAsync(true);
+        Assert.Equal(2, exits);
+        hold.SetResult();
+        await PrintQueue.SettledAsync();
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task What_was_not_printed_stands_there_after_the_next_start()
+    {
+        Data.Printer.Fault = new InvalidOperationException("out of paper");
+        var window = await OpenAsync();
+        PrintSettings.Set(DocumentKinds.Invoice, known => known with { Printer = "Büro", WhenIssued = true });
+        var invoice = await IssueAsync(window);
+        await TestData.UntilAsync(() => window.PrintFailureBar.IsVisible);
+        var hold = new TaskCompletionSource();
+        PrintQueue.Enqueue(Printing.TaskOf(SampleCompany.IdOf(SampleCompany.LatestInvoice)) with { Work = _ => hold.Task }); // the program ends in the middle of this one
+        Assert.Equal([invoice.Id, SampleCompany.IdOf(SampleCompany.LatestInvoice)], PrintStore.All().Select(note => note.Document));
+
+        PrintQueue.Reset(); // the next start
+        Assert.Empty(PrintQueue.Failures);
+        Printing.Restore();
+        Printing.Restore(); // each one once
+        await TestData.UntilAsync(() => window.PrintFailureBar.Text?.StartsWith("2 Belege", StringComparison.Ordinal) == true);
+        TestData.Keep(window, "print-restored");
+        PrintQueue.Drop(PrintQueue.Failures[1]);
+        await TestData.UntilAsync(() => window.PrintFailureBar.Text?.Contains(invoice.Number!, StringComparison.Ordinal) == true);
+        Data.Printer.Fault = null;
+        WindowTests.Click(window.PrintFailureBar.RetryButton);
+        await TestData.UntilAsync(() => Data.Printer.Jobs.Count == 1 && !window.PrintFailureBar.IsVisible);
+        Assert.Equal("Büro", Data.Printer.Jobs[0].Printer);
+        Assert.Empty(PrintStore.All());
+
+        // the connection is gone, and its documents with it
+        PrintStore.Save(new PrintNote(Guid.NewGuid(), SampleCompany.Id, DocumentKinds.Invoice, invoice.Id));
+        Printing.Restore();
+        Assert.Empty(PrintStore.All());
+        Assert.Empty(PrintQueue.Failures);
+        WindowTests.Close(window);
+    }
+
+    /// <summary>The server issued the invoice and its answer got lost, twice: nobody knows, until the stream brings it.</summary>
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_issue_without_an_answer_is_printed_once_when_it_was_this_one(bool isMine)
+    {
+        var window = await OpenAsync();
+        PrintSettings.Set(DocumentKinds.Invoice, known => known with { Printer = "Büro", WhenIssued = true });
+        var draft = await DraftAsync();
+        window.OpenRecord(DocumentKinds.Invoice, draft.Id);
+        await SettledAsync(window);
+        var form = Assert.IsType<DocumentForm>(window.CurrentPage);
+        await TestData.UntilAsync(() => form.ActionButton(InvoiceActions.Issue) is not null);
+        var name = $"POST invoicing/invoices/{draft.Id:D}/actions/issue";
+        if (isMine)
+        {
+            Biz.LostAnswers = 2;
+        }
+        else
+        {
+            (Biz.Trouble, Biz.TroubleOnly, Biz.TroubleCode) = (System.Net.HttpStatusCode.BadGateway, name, null); // a proxy, and MatBiz never heard of it
+        }
+
+        WindowTests.Click(form.ActionButton(InvoiceActions.Issue)!);
+        await AnswerAsync(true);
+        await TestData.UntilAsync(() => Biz.CallsOf(name).Count >= 1 && form.Page.Message.HasMessage);
+        var asked = Biz.CallsOf(name).Count;
+        if (!isMine)
+        {
+            Assert.Equal(DocumentPhase.Draft, Biz.Records().Documents.Find(draft.Id).Phase);
+            Biz.Trouble = null;
+            Biz.Records().Documents.Change(draft.Id, known => known with { Phase = DocumentPhase.Issued, State = InvoiceStates.Issued, Number = "RE-9999" }); // somebody else
+        }
+
+        window.ShowToday(); // the form need not be there any more
+        await SyncService.SyncNowAsync();
+        await TestData.UntilAsync(() => DocumentService.RowOf(draft.Id) is { Phase: DocumentPhase.Issued });
+        if (isMine)
+        {
+            await TestData.UntilAsync(() => Data.Printer.Jobs.Count == 1);
+        }
+        else
+        {
+            await TestData.UntilAsync(() => Biz.CallsOf(name).Count > asked); // it was asked
+        }
+
+        await SyncService.SyncNowAsync();
+        await SettledAsync(window);
+        await PrintQueue.SettledAsync();
+        Assert.Equal(isMine ? 1 : 0, Data.Printer.Jobs.Count);
+        var calls = Biz.CallsOf(name).Count;
+        Biz.Records().Documents.Change(draft.Id, known => known with { Subject = "news" });
+        await SyncService.SyncNowAsync();
+        await SettledAsync(window);
+        Assert.Equal(calls, Biz.CallsOf(name).Count); // and never again
+        WindowTests.Close(window);
+    }
+
+    [Fact]
+    public void The_dots_of_a_printer_are_read_from_what_CUPS_says()
+    {
+        Assert.Equal(203, CupsPrinting.DpiIn("PageSize/Media Size: *w288h432\nResolution/Output Resolution: 150dpi *203dpi 300dpi\n"));
+        Assert.Equal(300, CupsPrinting.DpiIn("Resolution/Resolution: *300x600dpi 600dpi\n"));
+        Assert.Equal(0, CupsPrinting.DpiIn("Resolution/Resolution: 203dpi 300dpi\n"));
+        Assert.Equal(0, CupsPrinting.DpiIn("PageSize/Media Size: *A4\nResolution/Quality: *Best\n"));
+        Assert.Equal(0, CupsPrinting.DpiIn(""));
+        Printing.UseForTests(new MemoryPrinter("Zebra") { Dpi = 0 });
+        Assert.Equal(203, Printing.DpiOf("Zebra")); // it does not tell, so nothing finer is drawn than the coarsest one prints
+    }
+
     /// <summary>On a Mac the labels go as a PDF with a page of the size of the label.</summary>
     [AvaloniaFact]
     public async Task Pictures_become_a_PDF_of_their_size()
     {
         Session.OpenSample();
-        var label = PrintPages.Decode(await LabelService.RenderAsync(SampleCompany.Items()[0], LabelFormats.All[0], 300));
-        var pdf = PicturePdf.Of([label, label], 300);
-        var words = System.Text.Encoding.Latin1.GetString(pdf);
+        var label = await LabelService.RenderAsync(SampleCompany.Items()[0], LabelFormats.All[0], 300);
+        var other = await LabelService.RenderAsync(SampleCompany.Items()[0] with { Name = "Etwas anderes" }, LabelFormats.All[0], 300);
+        var (one, many) = (PdfOf([label, label]), PdfOf([.. Enumerable.Repeat(label, 500), other]));
+        Assert.True(many.Length < (one.Length * 2) + (501 * 200), $"{one.Length} and {many.Length} bytes"); // 501 pages, two pictures
+        var all = System.Text.Encoding.Latin1.GetString(many);
+        Assert.Equal((501, 2), (all.Split("/Type /Page /").Length - 1, all.Split("/Subtype /Image").Length - 1));
+        var words = System.Text.Encoding.Latin1.GetString(one);
+
+        // each object stands where the table says
+        var table = words[(words.LastIndexOf("\nxref\n", StringComparison.Ordinal) + 1)..].Split('\n');
+        for (var entry = 1; table[entry + 2].EndsWith(" n ", StringComparison.Ordinal); entry++)
+        {
+            Assert.StartsWith($"{entry} 0 obj", words[int.Parse(table[entry + 2][..10], System.Globalization.CultureInfo.InvariantCulture)..], StringComparison.Ordinal);
+        }
+
         Assert.StartsWith("%PDF-", words, StringComparison.Ordinal);
         Assert.EndsWith("%%EOF", words.TrimEnd(), StringComparison.Ordinal);
         Assert.Equal(2, words.Split("/Type /Page ").Length - 1 + (words.Split("/Type /Page/").Length - 1));
         Assert.Contains("/MediaBox [0 0 161", words, StringComparison.Ordinal); // 57 mm are 161.6 points
+
+        static byte[] PdfOf(IReadOnlyList<byte[]> pictures)
+        {
+            using var file = new MemoryStream();
+            PicturePdf.Write(pictures, 300, file);
+            return file.ToArray();
+        }
+    }
+
+    private async Task<Contracts.Documents.DocumentDto> DraftAsync()
+    {
+        var draft = Biz.Records().Documents.Add(DocumentKinds.Invoice, DocumentService.InputOf(Biz.Records().Documents.Find(SampleCompany.IdOf(SampleCompany.LatestInvoice))) with { DocumentDate = null });
+        Assert.True(await SyncService.SyncNowAsync());
+        return draft;
     }
 
     private async Task<Contracts.Documents.DocumentDto> IssueAsync(MainWindow window)
     {
-        var draft = Biz.Records().Documents.Add(DocumentKinds.Invoice, DocumentService.InputOf(Biz.Records().Documents.Find(SampleCompany.IdOf(SampleCompany.LatestInvoice))) with { DocumentDate = null });
-        Assert.True(await SyncService.SyncNowAsync());
+        var draft = await DraftAsync();
         window.OpenRecord(DocumentKinds.Invoice, draft.Id);
         await SettledAsync(window);
         var form = Assert.IsType<DocumentForm>(window.CurrentPage);

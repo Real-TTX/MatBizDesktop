@@ -7,7 +7,7 @@ namespace MatBiz;
 /// <summary>
 /// When to look for updates and what to do with one: check shortly after start and every 6 hours (when enabled),
 /// install on its own with "full auto update", otherwise only point to it (tray, settings) – also when MatBiz cannot replace itself or this build failed before.
-/// An installation ends MatBiz: while the window holds input that nobody saved, one in the background waits (also for a sign-in), and one a person starts asks first. Once it starts, the window takes
+/// An installation ends MatBiz: while the window holds input that nobody saved, one in the background waits (also for a sign-in and for the printer), and one a person starts asks first. Once it starts, the window takes
 /// no input any more.
 /// </summary>
 internal static class UpdateCoordinator
@@ -26,7 +26,10 @@ internal static class UpdateCoordinator
     /// <summary>An update waits for input that nobody saved yet (tests).</summary>
     internal static bool IsWaitingForInput => InputTimer.IsEnabled;
 
-    private static bool IsInUse => _window?.IsInUse == true;
+    private static bool IsInUse => _window?.IsInUse == true || IsPrinting;
+
+    /// <summary>An installation would end what is on its way to a printer.</summary>
+    private static bool IsPrinting => PrintQueue.Jobs.Count > 0;
 
     public static void Start()
     {
@@ -68,9 +71,7 @@ internal static class UpdateCoordinator
     /// False: the person keeps their input, nothing was started.
     /// </summary>
     public static async Task<bool> InstallAsync(UpdateManifest manifest, IProgress<double>? progress = null) =>
-        await LetInputGoAsync() && await InstallAsync(manifest, progress, LetInputGoAsync);
-
-    private static Task<bool> LetInputGoAsync() => _window?.LetInputGoAsync() ?? Task.FromResult(true);
+        await (_window?.LetInputGoAsync() ?? Task.FromResult(true)) && await InstallAsync(manifest, progress, () => _window?.MayEndAsync() ?? Task.FromResult(true)); // what is printed now is through by then
 
     private static async Task<bool> InstallAsync(UpdateManifest manifest, IProgress<double>? progress, Func<Task<bool>> mayStart)
     {
@@ -113,7 +114,8 @@ internal static class UpdateCoordinator
     /// </summary>
     internal static string? Announcement(UpdateCheckResult result) => result is not { IsUpdateAvailable: true, Manifest: { } manifest } ? null
         : InstallsWithoutAsking(manifest) ? !IsInUse ? null
-            : _window!.HasUnsavedInput ? F("{0} {1} wartet, bis deine Eingaben gespeichert sind.", "{0} {1} waits until your input is saved.", AppInfo.DisplayName, manifest.Version)
+            : _window?.HasUnsavedInput == true ? F("{0} {1} wartet, bis deine Eingaben gespeichert sind.", "{0} {1} waits until your input is saved.", AppInfo.DisplayName, manifest.Version)
+            : _window?.IsSigningIn != true ? F("{0} {1} wartet, bis alles gedruckt ist.", "{0} {1} waits until everything is printed.", AppInfo.DisplayName, manifest.Version)
             : F("{0} {1} wartet, bis du angemeldet bist.", "{0} {1} waits until you are signed in.", AppInfo.DisplayName, manifest.Version)
         : result.CanInstall
             ? F("{0} {1} kann installiert werden (Einstellungen › Updates).", "{0} {1} can be installed (Settings › Updates).", AppInfo.DisplayName, manifest.Version)
