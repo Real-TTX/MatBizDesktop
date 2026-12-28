@@ -137,7 +137,12 @@ public static partial class Outbox
             }
             catch (BusinessException exception) when (!isLocked && exception is not ConflictException && (attempt.Open is not null || exception.IsNotReached) && CanKeep(known, run))
             {
-                return Keep(place, run, known, id, input, revision, attempt) ?? throw exception;
+                if (Keep(place, run, known, id, input, revision, attempt) is { } kept)
+                {
+                    return kept;
+                }
+
+                throw;
             }
         }
 
@@ -413,7 +418,7 @@ public static partial class Outbox
     private static List<OutboxEntry> Swap(IReadOnlyList<OutboxEntry> entries, OutboxEntry before, OutboxEntry now) => [.. entries.Select(entry => entry.Id == before.Id ? now : entry)];
 
     /// <summary>A change a person makes: when the file does not take it, they read it.</summary>
-    private static T Change<T>(CacheOwner place, Func<IReadOnlyList<OutboxEntry>, (IReadOnlyList<OutboxEntry> Now, T Result)> change)
+    private static TResult Change<TResult>(CacheOwner place, Func<IReadOnlyList<OutboxEntry>, (IReadOnlyList<OutboxEntry> Now, TResult Result)> change)
     {
         try
         {

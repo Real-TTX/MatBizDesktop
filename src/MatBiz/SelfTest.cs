@@ -198,6 +198,20 @@ internal static class SelfTest
             }
         });
 
+        await Check("drafts that wait (SQLite, JSON)", () =>
+        {
+            var owner = new CacheOwner(Guid.NewGuid(), SampleCompany.Id, Guid.NewGuid(), SampleCompany.ServerUrl);
+            var drafts = SampleCompany.WaitingDrafts();
+            OutboxStore.Change(owner, _ => (drafts, true));
+            Outbox.Reset(); // out of the file, not out of the memory
+            var read = OutboxStore.Read(owner).Entries;
+            Ensure(read.SequenceEqual(drafts), "the drafts did not survive");
+            Ensure(read.All(entry => Outbox.DocumentOf(entry) is { Lines.Count: > 0, Totals.Gross: > 0 }) && Outbox.ServerDocumentOf(read[0]) is not null, "a draft cannot be read");
+            OutboxStore.DeleteAll(owner.ConnectionId);
+            Ensure(!Directory.Exists(OutboxStore.FolderOf(owner.ConnectionId)), "the drafts were not deleted");
+            return Task.FromResult($"{read.Count} drafts");
+        });
+
         await Check("cache (SQLite, sync, a change)", async () =>
         {
             var server = new SampleServer();

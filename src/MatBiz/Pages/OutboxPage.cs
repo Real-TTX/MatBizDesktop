@@ -37,7 +37,7 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
         {
             if (await Outbox.CreateAsNewAsync(entry.Id) is not null)
             {
-                Page.Message.Show(OutboxViews.MadeNew, MatInfoSeverity.Success);
+                Page!.Message.Show(OutboxViews.MadeNew, MatInfoSeverity.Success);
             }
         });
         DiscardButton.Click += async (_, _) => await RunAsync(DiscardButton, async entry => _ = await OutboxViews.DiscardAsync(Ui.WindowOf(this), entry));

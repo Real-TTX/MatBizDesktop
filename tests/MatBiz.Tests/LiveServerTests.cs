@@ -223,7 +223,7 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         try
         {
             return id is { } known
-                ? await ConnectionService.ReconnectAsync(known, LiveServer.Address, Open, progress, end.Token)
+                ? await ConnectionService.ReconnectAsync(known, LiveServer.Address, Open, progress, ct: end.Token)
                 : await ConnectionService.ConnectAsync(LiveServer.Address, Open, progress, end.Token);
         }
         finally

@@ -22,6 +22,7 @@ public sealed class OutboxTests : SyncWorld
         ContactService.RegisterKinds();
         ItemService.RegisterKinds();
         DocumentService.RegisterKinds();
+        PurchasingService.RegisterKinds();
     }
 
     private FakeDocuments Documents => Biz.Records().Documents;
@@ -125,9 +126,11 @@ public sealed class OutboxTests : SyncWorld
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)] // and the server does not know the key any more: a day has passed
-    public async Task A_restart_between_sending_and_the_answer_makes_one_document(bool isKeyForgotten)
+    [InlineData(OutboxOperation.Create, false)]
+    [InlineData(OutboxOperation.Update, false)]
+    [InlineData(OutboxOperation.Create, true)] // and the server does not know the key any more: a day has passed
+    [InlineData(OutboxOperation.Update, true)]
+    public async Task A_restart_between_sending_and_the_answer_makes_one_document(OutboxOperation operation, bool isKeyForgotten)
     {
         await Open();
         Documents.AddSample();
@@ -135,30 +138,35 @@ public sealed class OutboxTests : SyncWorld
         var count = Documents.All.Count;
         var before = (await DocumentService.FreshAsync(SampleCompany.IdOf(SampleCompany.DraftInvoice), DocumentKinds.Invoice)).Value!;
         await GoOfflineAsync();
-        await NewAsync("Boxen");
-        await ChangeAsync(before, input => input with { Subject = "Geändert", Lines = [.. input.Lines, Line("Kabel", 1.0000m, 10.50m)] });
-        Biz.GoOnline();
-        foreach (var name in new[] { Quotes, $"PUT invoicing/invoices/{before.Id:D}" })
+        var isNew = operation == OutboxOperation.Create;
+        if (isNew)
         {
-            Biz.FailNextAfterProcessing();
-            Assert.False(await SyncService.SyncNowAsync());
-            Biz.GoOffline();
-            await Restart();
-            Biz.GoOnline();
-            if (isKeyForgotten)
-            {
-                Notes.ForgetKeys();
-            }
-
-            Assert.Contains(Biz.Calls, call => call.Name == name);
+            await NewAsync("Boxen");
+        }
+        else
+        {
+            await ChangeAsync(before, input => input with { Subject = "Geändert", Lines = [.. input.Lines, Line("Kabel", 1.0000m, 10.50m)] });
         }
 
-        await SyncService.SyncNowAsync();
+        Biz.GoOnline();
+        Biz.FailNextAfterProcessing();
+        Assert.False(await SyncService.SyncNowAsync());
+        var sent = Single(OutboxState.Sent);
+        Biz.GoOffline();
+        await Restart();
+        Assert.Equal(sent, Single(OutboxState.Sent));
+        if (isKeyForgotten)
+        {
+            Notes.ForgetKeys();
+        }
+
+        await GoOnlineAsync();
         Assert.Empty(Outbox.Entries());
-        Assert.Equal(count + 1, Documents.All.Count);
-        var after = Documents.Find(before.Id);
-        Assert.Equal(("Geändert", before.Revision + 1), (after.Subject, after.Revision)); // changed once
-        Assert.Equal(after.Revision, DocumentService.Find(before.Id, DocumentKinds.Invoice)!.Revision);
+        Assert.Equal(count + (isNew ? 1 : 0), Documents.All.Count);
+        var after = Documents.Find(sent.RecordId);
+        Assert.Equal(isNew ? ("Boxen", 1) : ("Geändert", before.Revision + 1), (after.Subject, after.Revision)); // done once
+        Assert.Equal(after.Revision, DocumentService.Find(after.Id, after.TypeId)!.Revision);
+        Assert.Equal(2, Biz.Calls.Count(call => call.IdempotencyKey == sent.Id.ToString("D")));
     }
 
     [Fact]
@@ -411,20 +419,23 @@ public sealed class OutboxTests : SyncWorld
     [Theory]
     [InlineData(HttpStatusCode.InternalServerError, "trouble")]
     [InlineData(HttpStatusCode.ServiceUnavailable, null)] // a proxy before a server that is just starting
-    [InlineData(HttpStatusCode.TooManyRequests, "rate_limited")]
+    [InlineData(HttpStatusCode.RequestEntityTooLarge, null)]
     public async Task An_error_of_the_server_is_no_answer_about_the_draft(HttpStatusCode status, string? code)
     {
         await Open();
         await GoOfflineAsync();
         await NewAsync("Boxen");
+        await NewAsync("Danach", DocumentKinds.Order);
         Biz.GoOnline();
         (Biz.Trouble, Biz.TroubleOnly, Biz.TroubleCode) = (status, Quotes, code);
         await SyncService.SyncNowAsync();
-        Assert.True(Assert.Single(Outbox.Entries()).IsWaiting);
+        var entry = Assert.Single(Outbox.Entries()); // the other one went
+        Assert.True(entry is { IsWaiting: true, Error.Length: > 0 });
+        Assert.True(SyncService.CanWrite); // one call that fails does not take the server away
         Biz.Trouble = null;
         await GoOnlineAsync();
         Assert.Empty(Outbox.Entries());
-        Assert.Single(Documents.All);
+        Assert.Equal(2, Documents.All.Count);
     }
 
     [Fact]
@@ -456,11 +467,13 @@ public sealed class OutboxTests : SyncWorld
         await Restart();
         Assert.Equal(entry, Single(OutboxState.Pending));
         Assert.Equal("Boxen", DocumentService.RowOf(draft.Id)!.Subject);
+        (Biz.Trouble, Biz.TroubleOnly, Biz.TroubleCode) = (HttpStatusCode.TooManyRequests, Quotes, "rate_limited"); // it does not get there yet
+        await GoOnlineAsync();
         await SyncService.RebuildAsync();
-        Assert.Equal(entry, Single(OutboxState.Pending));
+        Assert.Equal((entry.Id, entry.Json, OutboxState.Pending), (Single(OutboxState.Pending).Id, Outbox.Entries()[0].Json, Outbox.Entries()[0].State));
+        Assert.Equal("Boxen", DocumentService.RowOf(draft.Id)!.Subject);
         Assert.True(File.Exists(FileOf(connection.Id)));
-        Biz.GoOnline();
-        await SyncService.RebuildAsync();
+        Biz.Trouble = null;
         await SyncService.SyncNowAsync();
         Assert.Empty(Outbox.Entries());
         Assert.Single(Documents.All);
@@ -532,9 +545,10 @@ public sealed class OutboxTests : SyncWorld
     public async Task A_form_of_another_company_saves_nothing_here()
     {
         await Open();
-        await GoOfflineAsync();
         var attempt = new WriteAttempt();
         await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        await SyncService.SyncNowAsync();
+        await GoOfflineAsync();
         await Assert.ThrowsAsync<BusinessException>(() => NewAsync("Boxen", attempt: attempt));
         Assert.Equal(0, Outbox.CountAll());
     }
@@ -706,8 +720,6 @@ public sealed class OutboxTests : SyncWorld
     {
         Documents.AddSample();
         Biz.Records().AddSample();
-        StockService.RegisterKinds();
-        PurchasingService.RegisterKinds();
         await Open();
         var (invoice, order, quote) = (SampleCompany.IdOf(SampleCompany.DraftInvoice), SampleCompany.IdOf(SampleCompany.OpenOrder), SampleCompany.IdOf(SampleCompany.SentQuote));
         await GoOfflineAsync();
@@ -785,7 +797,7 @@ public sealed class OutboxTests : SyncWorld
 
         var contact = Biz.Records().Contacts.First(known => known.IsCustomer && known.PaymentTermDays is not null);
         var its = await DocumentService.NewAsync(DocumentKinds.Invoice, contact.Id);
-        Assert.Equal((contact.Id, contact.Name, contact.PaymentTermDays), (its.ContactId, its.Contact?.Name, its.PaymentTermDays));
+        Assert.Equal(((Guid?)contact.Id, contact.Name, contact.PaymentTermDays), (its.ContactId, its.Contact?.Name, (int?)its.PaymentTermDays));
         Assert.Equal((contact.Street, contact.City), (its.BillingAddress?.Street, its.BillingAddress?.City));
         Assert.NotEmpty((await DocumentService.PaymentTermsAsync()).Value!);
         await Assert.ThrowsAsync<BusinessException>(() => DocumentService.NewAsync(DocumentKinds.Quote, copyOf: Guid.NewGuid())); // a copy needs the server

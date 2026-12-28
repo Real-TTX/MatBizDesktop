@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using MatBiz.Contracts.Client;
 using MatBiz.Contracts.Documents;
 using MatBiz.Core.Infrastructure;
@@ -155,7 +156,7 @@ public static partial class Outbox
             case ChangeOutcome.NotDone when isNo && !wasOpen:
                 var told = ApiErrors.ToBusiness(exception, isOpen: false);
                 Records.Follow(run, entry.Kind, exception);
-                End(run, entry, before => before with { State = OutboxState.Refused, Error = told.Message, Field = told.Field });
+                End(run, entry, before => before with { State = OutboxState.Refused, Error = WithoutKey(told.Message), Field = told.Field });
                 return true;
             case ChangeOutcome.NotDone when exception is MatBizApiException:
                 if (isNo)
@@ -170,10 +171,19 @@ public static partial class Outbox
             case ChangeOutcome.NotDone:
                 End(run, entry, NotDone);
                 throw exception;
+            case ChangeOutcome.Unknown when exception is MatBizApiException: // something in front of the server answered (too large, restarting): it is about this call and says nothing about the others
+                End(run, entry, before => before with { Error = ApiErrors.ToBusiness(exception, isOpen: false).Message });
+                return true;
             default:
                 throw exception; // sent, and no word of what became of it
         }
     }
+
+    /// <summary>The sentence is the server's, and the file never holds a key, whatever a server says.</summary>
+    private static string WithoutKey(string sentence) => DeviceKey().Replace(sentence, "…");
+
+    [GeneratedRegex(@"\bmbz_\w+")]
+    private static partial Regex DeviceKey();
 
     /// <summary>The server does not have the document any more: a change finds none, and the id of a new one was used by one that was deleted.</summary>
     private static bool IsGone(MatBizApiException exception, OutboxEntry entry) => entry.Operation == OutboxOperation.Update ? ApiErrors.IsNotFound(exception)

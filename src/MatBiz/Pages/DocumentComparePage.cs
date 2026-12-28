@@ -6,6 +6,7 @@ using MatBiz.Contracts.Documents;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
 using MatBiz.Core.Models;
+using MatBiz.Domain;
 using MatBiz.Domain.Documents;
 using MatDesktop;
 
@@ -155,7 +156,7 @@ internal sealed class DocumentComparePage : UserControl
         Add(T("Bestellnummer", "Order number"), document => document.Reference);
         Add(T("Rechnungsanschrift", "Billing address"), document => AddressOf(document.BillingAddress));
         Add(T("Lieferanschrift", "Delivery address"), document => AddressOf(document.ShippingAddress));
-        Add(T("Steuerfall", "Tax case"), document => DocumentService.TaxCases(document.TaxCase, isPurchase: type.IsPurchase).FirstOrDefault(known => known.Key == document.TaxCase)?.Name ?? document.TaxCase);
+        Add(T("Steuerfall", "Tax case"), document => DocumentService.TaxCases(document.TaxCase, isPurchase: type.IsPurchase).Where(known => known.Key == document.TaxCase).Select(known => known.Name).FirstOrDefault() ?? document.TaxCase);
         Add(T("Zahlungsziel", "Payment term"), document => document.PaymentTermDays == 1 ? T("1 Tag", "1 day") : F("{0} Tage", "{0} days", document.PaymentTermDays));
         Add(T("Skonto", "Cash discount"), document => document.CashDiscountPercent == 0 ? null : F("{0} % in {1} Tagen", "{0}% within {1} days", Formats.Quantity(document.CashDiscountPercent), document.CashDiscountDays));
         Add(T("Rabatt", "Discount"), document => document.DiscountPercent is { } percent and not 0 ? $"{Formats.Quantity(percent)} %" : document.DiscountAmount is { } amount and not 0 ? Formats.Money(amount, document.Currency) : null);
