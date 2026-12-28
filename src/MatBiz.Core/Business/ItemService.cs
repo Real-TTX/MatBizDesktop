@@ -104,6 +104,17 @@ public static class ItemService
         return found.Count > 1 ? throw new BusinessException(F("Mehrere Artikel haben den Code {0}.", "Several items have the code {0}.", code)) : found.FirstOrDefault();
     }
 
+    /// <summary>An item nobody deals in any more: no list offers it, so a scan does not bring it either.</summary>
+    /// <exception cref="BusinessException">It is not active.</exception>
+    public static void DemandActive(ItemDto item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (item.Status == ItemStatus.Inactive)
+        {
+            throw new BusinessException(F("„{0}“ ist nicht aktiv.", "“{0}” is not active.", item.Name));
+        }
+    }
+
     /// <summary>The word a document has for the unit of an item: the server stores the words, not the key.</summary>
     public static string? UnitWordOf(ItemDto item)
     {

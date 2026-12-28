@@ -42,10 +42,7 @@ public static class DocumentScans
             throw new BusinessException(T("In diesen Beleg kommt nichts Neues.", "Nothing new goes into this document."));
         }
 
-        if (item.Status == ItemStatus.Inactive)
-        {
-            throw new BusinessException(F("„{0}“ ist nicht aktiv.", "“{0}” is not active.", item.Name));
-        }
+        ItemService.DemandActive(item);
 
         var input = DocumentService.InputOf(document);
         var before = input.Lines.FirstOrDefault(line => line.Kind == DocumentLineKind.Item && line.ItemId == item.Id && line.Quantity > 0);

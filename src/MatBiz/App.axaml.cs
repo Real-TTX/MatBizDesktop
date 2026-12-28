@@ -43,6 +43,7 @@ public partial class App : Application
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
+        Platform.ScanInput.GuardOtherWindows();
 
         // German or English (the system, or the setting Language): MatDesktop's texts, the windows and the core library follow this one choice.
         ApplyLanguage(LanguageForTests ?? SettingsService.Get().Language);

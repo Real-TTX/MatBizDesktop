@@ -94,7 +94,7 @@ internal sealed class ScanQueue(Func<ItemDto, WriteAttempt, Task<bool>> take, Ma
 
         IsRunning = true;
         List<string> unknown = [];
-        var left = 0;
+        var (left, hasFailed) = (0, false);
         try
         {
             while (_waiting.TryDequeue(out var scan))
@@ -116,7 +116,7 @@ internal sealed class ScanQueue(Func<ItemDto, WriteAttempt, Task<bool>> take, Ma
                 }
                 else if (!await take(item, scan.Attempt))
                 {
-                    left = _waiting.Count;
+                    (left, hasFailed) = (_waiting.Count, true);
                     _waiting.Clear();
                 }
             }
@@ -126,14 +126,19 @@ internal sealed class ScanQueue(Func<ItemDto, WriteAttempt, Task<bool>> take, Ma
             IsRunning = false;
         }
 
+        if (left == 0 && unknown.Count == 0)
+        {
+            return; // the page has said all of it
+        }
+
+        // last, so the ones that worked don't cover it; why one of them failed stands on the page already and stays the first
+        List<string> all = hasFailed && page.Message is { HasMessage: true, Text: { } why } ? [why] : [];
+        all.AddRange(unknown.Distinct());
         if (left > 0)
         {
-            var more = left == 1 ? T("1 weiterer Scan ist nicht drin.", "1 more scan is not in.") : F("{0} weitere Scans sind nicht drin.", "{0} more scans are not in.", left);
-            page.Message.Show(page.Message.HasMessage ? $"{page.Message.Text} {more}" : more, MatInfoSeverity.Error);
+            all.Add(left == 1 ? T("1 weiterer Scan ist nicht drin.", "1 more scan is not in.") : F("{0} weitere Scans sind nicht drin.", "{0} more scans are not in.", left));
         }
-        else if (unknown.Count > 0)
-        {
-            page.Message.Show(string.Join(' ', unknown.Distinct()), MatInfoSeverity.Warning); // last, so the ones that worked don't cover it
-        }
+
+        page.Message.Show(string.Join(' ', all), hasFailed ? MatInfoSeverity.Error : MatInfoSeverity.Warning);
     }
 }

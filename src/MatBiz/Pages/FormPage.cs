@@ -38,7 +38,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     private readonly OfflineNote _note;
     private readonly MatActionBar _footer;
     private List<Button> _further = [];
-    private string _clean = "";
+    private string[] _clean = [];
     private bool _isQueued;
     private TaskCompletionSource? _busy; // ends when what is on its way is through
 
@@ -71,7 +71,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
         Ui.WhileShown(this, Subscribe, Unsubscribe, Refresh);
     }
 
-    public bool HasUnsavedInput => Signature() != _clean;
+    public bool HasUnsavedInput => !Signature().SequenceEqual(_clean);
 
     /// <summary>Something of the page is still on its way (the pictures and the tests wait for it).</summary>
     internal virtual bool IsLoading => _isBusy;
@@ -218,6 +218,18 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     /// <summary>What stands in the inputs now is what is stored.</summary>
     protected void MarkClean() => _clean = Signature();
 
+    /// <summary>The same for one input alone: what stands in the others is still unsaved.</summary>
+    protected void MarkClean(Control input)
+    {
+        if (_inputs.FindIndex(known => known.Control == input) is >= 0 and var at && at < _clean.Length)
+        {
+            _clean[at] = _inputs[at].Shown() ?? "";
+        }
+    }
+
+    /// <summary>What stands in an input is another one than what is stored.</summary>
+    protected bool IsUnsaved(Control input) => _inputs.FindIndex(known => known.Control == input) is >= 0 and var at && (at >= _clean.Length || _clean[at] != (_inputs[at].Shown() ?? ""));
+
     /// <summary>The number in a text box; null for an empty one.</summary>
     /// <exception cref="BusinessException">It is none.</exception>
     protected static decimal? NumberIn(TextBox box, string field) => string.IsNullOrWhiteSpace(box.Text) ? null
@@ -239,7 +251,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
         _note.Refresh();
     }
 
-    private string Signature() => string.Join('\u001f', _inputs.Select(input => input.Shown() ?? ""));
+    private string[] Signature() => [.. _inputs.Select(input => input.Shown() ?? "")];
 
     /// <summary>Saves as "Speichern" does; true when the server has it. A form does this too before it leaves for a page that needs what was typed (a line of a document).</summary>
     protected async Task<bool> SaveNowAsync()
@@ -250,7 +262,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
         }
 
         _isBusy = true;
-        var (sent, isSaved) = ("", false);
+        var (sent, isSaved) = (Array.Empty<string>(), false);
         try
         {
             if (await SettleInputAsync())
@@ -266,7 +278,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
 
         if (isSaved)
         {
-            var isUntouched = Signature() == sent;
+            var isUntouched = Signature().SequenceEqual(sent);
             _clean = sent;
             OnSaved(isUntouched);
         }

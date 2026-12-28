@@ -93,7 +93,7 @@ public partial class MainWindow : MatWindow
             _sizeTimer.Start();
         };
 
-        _scanner = new Platform.ScanInput(this, () => ScanPage, OnScanned);
+        _scanner = new Platform.ScanInput(this, () => ScanPage, OnScanned, IsCode);
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, (_, e) => _isEnterHeld &= e.Key != Key.Enter, RoutingStrategies.Tunnel, handledEventsToo: true);
         Deactivated += (_, _) =>
@@ -732,6 +732,19 @@ public partial class MainWindow : MatWindow
     }
 
     private void OnSettingsChanged(object? sender, AppSettings settings) => Ui.Post(_scanner.Configure);
+
+    /// <summary>Digits alone nobody types that fast; letters are a code when an item has it.</summary>
+    private static bool IsCode(string code)
+    {
+        try
+        {
+            return !code.Any(char.IsLetter) || ItemService.FindByCode(code) is not null;
+        }
+        catch (Core.Models.BusinessException)
+        {
+            return true; // several items have it
+        }
+    }
 
     private void OnScanned(object page, string code)
     {

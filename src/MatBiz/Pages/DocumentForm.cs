@@ -790,7 +790,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
 
     private void ShowTerms()
     {
-        var known = _terms?.FirstOrDefault(term => (term.NetDays, term.CashDiscountPercent, term.CashDiscountDays) == ((int)(Formats.ReadNumber(_termDays.Text) ?? 0), Formats.ReadNumber(_cashPercent.Text) ?? 0, (int)(Formats.ReadNumber(_cashDays.Text) ?? 0)));
+        var known = _terms?.FirstOrDefault(term => ((decimal)term.NetDays, term.CashDiscountPercent, (decimal)term.CashDiscountDays) == (Formats.ReadNumber(_termDays.Text) ?? 0, Formats.ReadNumber(_cashPercent.Text) ?? 0, Formats.ReadNumber(_cashDays.Text) ?? 0)); // a number of days may have any length while somebody types it
         ChoiceBox.Set(_term, [.. (_terms ?? []).Select(term => new ChoiceEntry(term.Id.ToString("D"), term.Name)), new ChoiceEntry(CustomTerm, T("Eigene Bedingung", "Own term"))], known?.Id.ToString("D") ?? CustomTerm);
         _ownTerm.IsVisible = known is null;
     }
@@ -855,10 +855,21 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
         }
 
         DocumentScan? done = null;
-        if (!await RunAsync(null, async () => done = await DocumentScans.AddAsync(document, item, attempt)) || done is null)
+        var hadPriceMode = _priceMode.IsEnabled;
+        _priceMode.IsEnabled = false; // the price of the new line is one of this mode; everything else can be typed meanwhile
+        try
         {
-            return false;
+            if (!await RunAsync(null, async () => done = await DocumentScans.AddAsync(document, item, attempt)) || done is null)
+            {
+                return false;
+            }
         }
+        finally
+        {
+            _priceMode.IsEnabled = hadPriceMode;
+        }
+
+        TakeScanned(document, done);
 
         Tabs.SelectedItem = _lineTab;
         ShowLines(chosen: done.Line);
@@ -872,6 +883,26 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
         }
 
         return true;
+    }
+
+    /// <summary>The scan is saved. What somebody typed in the head since, or moved and took out in the lines, stays and is saved onto the document as it is now.</summary>
+    private void TakeScanned(DocumentDto before, DocumentScan done)
+    {
+        if (!HasUnsavedInput || !IsAtHome || Record?.Id != before.Id || Record.Revision >= done.Document.Revision)
+        {
+            return; // the form shows it already
+        }
+
+        var (isMoved, line) = (IsUnsaved(Lines), DocumentService.InputOf(done.Document).Lines.First(known => known.Id == done.Line));
+        var lines = isMoved ? DocumentAnswers.WithScanned(_base.Lines, line, isNew: before.Lines.All(known => known.Id != done.Line)) : DocumentService.InputOf(done.Document).Lines;
+        _base = _base with { Lines = lines };
+        if (!isMoved)
+        {
+            MarkClean(Lines);
+        }
+
+        Renew(done.Document);
+        ShowPaper();
     }
 
     /// <summary>A line goes up or down; the document is saved with the rest of what is typed.</summary>

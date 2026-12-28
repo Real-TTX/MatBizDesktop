@@ -81,6 +81,13 @@ public static class DocumentAnswers
         };
     }
 
+    /// <summary>The lines somebody moved or took out while a scan was saved, with what the scan did: its line as it is now, or a new one at the end. One that was taken out meanwhile stays out.</summary>
+    public static IReadOnlyList<DocumentLineInput> WithScanned(IReadOnlyList<DocumentLineInput> now, DocumentLineInput scanned, bool isNew)
+    {
+        ArgumentNullException.ThrowIfNull(now);
+        return isNew ? [.. now, scanned] : [.. now.Select(line => line.Id == scanned.Id ? scanned : line)];
+    }
+
     /// <summary>
     /// The price of the line was agreed in the document before it (an order, a quote): it stays whatever the quantity, the day or the customer, as long as the line has the item it was agreed for.
     /// The server keeps to the same rule: it always knows the line before, this computer only when somebody opened that document here.

@@ -63,6 +63,11 @@ public static class StocktakeService
             throw new BusinessException(F("„{0}“ wird nicht im Lager geführt.", "“{0}” is not kept in stock.", known.Name));
         }
 
+        if (stocktake.Items.All(line => line.ItemId != item) && ItemService.Find(item) is { } added)
+        {
+            ItemService.DemandActive(added); // one that is on the list lies on the shelf and is counted, whatever became of it since
+        }
+
         for (var round = 1; ; round++)
         {
             var counted = (stocktake.Items.FirstOrDefault(line => line.ItemId == item)?.Counted ?? 0) + 1;

@@ -116,6 +116,16 @@ internal abstract class RecordForm<T> : FormPage
         }
     }
 
+    /// <summary>
+    /// The record is another one by something this form did itself, while somebody typed in it: what is typed stays and is saved onto the new state, not refused for the old one. The form writes what it
+    /// shows of the change itself.
+    /// </summary>
+    protected void Renew(T record)
+    {
+        Record = record;
+        Refresh();
+    }
+
     /// <summary>Shows the record of the cache once more, or an empty form anew: what the form said while it waited for the server is another thing now.</summary>
     protected void ShowAgain() => Take(_id is { } id ? Find(id) : null);
 

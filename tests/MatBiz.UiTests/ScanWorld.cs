@@ -1,3 +1,4 @@
+using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
 using MatBiz.Platform;
@@ -10,18 +11,18 @@ internal static class Scanner
     private static TimeSpan _now = TimeSpan.FromHours(1);
 
     /// <summary>A code and Enter, five thousandths of a second between two keys, after a silence.</summary>
-    public static void Scan(MainWindow window, string code) => Keys(window, code, TimeSpan.FromMilliseconds(5), enter: true);
+    public static void Scan(TopLevel window, string code) => Keys(window, code, TimeSpan.FromMilliseconds(5), enter: true);
 
     /// <summary>The same keys as a person types them.</summary>
-    public static void Type(MainWindow window, string text, bool enter = true) => Keys(window, text, TimeSpan.FromMilliseconds(150), enter);
+    public static void Type(TopLevel window, string text, bool enter = true) => Keys(window, text, TimeSpan.FromMilliseconds(150), enter);
 
     /// <summary>The first letters of a scan; the rest has not come yet.</summary>
-    public static void Begin(MainWindow window, string letters) => Keys(window, letters, TimeSpan.FromMilliseconds(5), enter: false);
+    public static void Begin(TopLevel window, string letters) => Keys(window, letters, TimeSpan.FromMilliseconds(5), enter: false);
 
     /// <summary>The rest of it, as fast as the beginning.</summary>
-    public static void End(MainWindow window, string letters) => Keys(window, letters, TimeSpan.FromMilliseconds(5), enter: true, isNew: false);
+    public static void End(TopLevel window, string letters) => Keys(window, letters, TimeSpan.FromMilliseconds(5), enter: true, isNew: false);
 
-    private static void Keys(MainWindow window, string text, TimeSpan gap, bool enter, bool isNew = true)
+    private static void Keys(TopLevel window, string text, TimeSpan gap, bool enter, bool isNew = true)
     {
         if (isNew)
         {
@@ -45,7 +46,10 @@ internal static class Scanner
             if (enter)
             {
                 window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
-                window.KeyReleaseQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+                if (window.PlatformImpl is not null) // the Enter may have closed it
+                {
+                    window.KeyReleaseQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+                }
             }
         }
         finally

@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
@@ -10,11 +11,13 @@ namespace MatBiz.Platform;
 /// <summary>
 /// The keys of a window on their way through the <see cref="ScanDetector"/>, before anything else sees them. What it holds back and gives back goes into the field it was typed in, in the same order,
 /// a few hundredths of a second later. A scan goes to the page that was open at its first letter, and to no other: when the page changes in the middle of it, the rest is nobody's.
+/// <para>In every window but the main one a scan does nothing at all (<see cref="GuardOtherWindows"/>): its Enter would press the button of a question nobody has read.</para>
 /// </summary>
 internal sealed class ScanInput
 {
     private readonly TopLevel _window;
     private readonly Func<object?> _page;
+    private readonly Func<string, bool> _isCode;
     private readonly DispatcherTimer _quiet = new(DispatcherPriority.Background); // after the keys that wait already
     private readonly HashSet<PhysicalKey> _down = [];
     private ScanDetector _detector = null!;
@@ -24,8 +27,9 @@ internal sealed class ScanInput
     private bool _isRepeat;
     private TimeSpan _silence;
     private TimeSpan _gap;
-    private (object Page, TimeSpan At)? _last; // the letter before, and the page it was meant for
-    private bool _isCutOff; // the page changed in the middle of a scan
+    private static (object Page, TimeSpan At)? _last; // the letter before, and the page it was meant for, in whatever window: a question may open in the middle of a scan
+    private static bool _isCutOff; // the page changed in the middle of a scan
+    private static bool _isGuarding;
 
     /// <summary>Tests: so long no key has to follow before the letters go into their field, however slow the test is.</summary>
     internal static TimeSpan? SilenceForTests { get; set; }
@@ -33,9 +37,13 @@ internal sealed class ScanInput
     /// <param name="window">The window.</param>
     /// <param name="page">The page that takes a scan now; null: none does, and every key goes its way.</param>
     /// <param name="scanned">A code was scanned on a page that is still open.</param>
-    public ScanInput(TopLevel window, Func<object?> page, Action<object, string> scanned)
+    /// <param name="isCode">
+    /// Whether these letters can only be a code. Over a remote connection that stalled for a moment everything typed meanwhile arrives at once, as fast as from a scanner: what may be a word goes into
+    /// the text field it was typed in then, without the Enter. Null: everything is a code.
+    /// </param>
+    public ScanInput(TopLevel window, Func<object?> page, Action<object, string> scanned, Func<string, bool>? isCode = null)
     {
-        (_window, _page) = (window, page);
+        (_window, _page, _isCode) = (window, page, isCode ?? (_ => true));
         Scanned = scanned;
         Configure();
         _quiet.Tick += (_, _) =>
@@ -50,6 +58,33 @@ internal sealed class ScanInput
 
     private Action<object, string> Scanned { get; }
 
+    /// <summary>
+    /// From now on every window of the program that opens takes the scans away from its fields and buttons: the questions, the setup, and those MatDesktop brings. The main window has its own way.
+    /// </summary>
+    public static void GuardOtherWindows()
+    {
+        if (_isGuarding)
+        {
+            return;
+        }
+
+        _isGuarding = true;
+        Window.WindowOpenedEvent.AddClassHandler<Window>((window, _) =>
+        {
+            if (window is not MainWindow)
+            {
+                Guard(window);
+            }
+        });
+    }
+
+    private static void Guard(Window window)
+    {
+        var input = new ScanInput(window, () => window, (_, _) => { });
+        window.AddHandler(InputElement.KeyDownEvent, (_, e) => e.Handled |= input.TakesKey(e), RoutingStrategies.Tunnel);
+        window.Deactivated += (_, _) => input.Leave();
+    }
+
     /// <summary>Takes the bounds from the settings.</summary>
     public void Configure()
     {
@@ -63,7 +98,16 @@ internal sealed class ScanInput
         _detector.Scanned += code =>
         {
             _quiet.Stop();
-            if (_scannedOn is { } page && ReferenceEquals(page, _page()))
+            if (_scannedOn is not { } page || !ReferenceEquals(page, _page()))
+            {
+                return;
+            }
+
+            if (_target is TextBox { IsReadOnly: false } && !_isCode(code))
+            {
+                GiveBack(code);
+            }
+            else
             {
                 Scanned(page, code);
             }
@@ -192,10 +236,21 @@ internal sealed class ScanInput
         return became;
     }
 
+    /// <summary>An open list is a window of its own to the system and belongs to the one it opened from: a letter finds an entry in it.</summary>
+    private bool IsOfWindow(TopLevel? top)
+    {
+        while (top is PopupRoot popup)
+        {
+            top = popup.ParentTopLevel;
+        }
+
+        return top == _window;
+    }
+
     private void GiveBack(string text)
     {
         _quiet.Stop();
-        if (_target is not Visual { IsEffectivelyVisible: true } visual || TopLevel.GetTopLevel(visual) != _window)
+        if (_target is not Visual { IsEffectivelyVisible: true } visual || !IsOfWindow(TopLevel.GetTopLevel(visual)))
         {
             return; // the field is gone
         }

@@ -296,6 +296,7 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
             }
             else
             {
+                ItemService.DemandActive(item);
                 Page.Message.Hide();
                 _item.Pick(new PickEntry(item.Id, item.Name, item.Number));
             }
