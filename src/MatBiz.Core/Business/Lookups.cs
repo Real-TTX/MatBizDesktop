@@ -76,7 +76,7 @@ public static class Lookups
     public static ContactDefaultsDto? NewContact => Now.NewContact;
 
     /// <summary>What a new document of this type started with when the server was asked last, for a draft that begins without it (<see cref="OfflineDrafts"/>); null: it never said.</summary>
-    internal static DocumentInput? NewDocument(string type) => Now.NewDocuments.GetValueOrDefault(type);
+    internal static DocumentInput? NewDocument(string type) => Now.NewDocuments?.GetValueOrDefault(type);
 
     /// <summary>The terms of payment the company offers, as they were known last; null: they never were.</summary>
     internal static IReadOnlyList<PaymentTermDto>? PaymentTerms => Now.PaymentTerms;
@@ -112,7 +112,7 @@ public static class Lookups
         {
             NewItem = OrOne(await newItem.ConfigureAwait(false), before.NewItem),
             NewContact = OrOne(await newContact.ConfigureAwait(false), before.NewContact),
-            NewDocuments = newDocuments.Select(document => (document.Key, Blank: document.Value.Result ?? before.NewDocuments.GetValueOrDefault(document.Key))).Where(document => document.Blank is not null)
+            NewDocuments = newDocuments.Select(document => (document.Key, Blank: document.Value.Result ?? before.NewDocuments?.GetValueOrDefault(document.Key))).Where(document => document.Blank is not null)
                 .ToDictionary(document => document.Key, document => document.Blank!),
             PaymentTerms = (await terms.ConfigureAwait(false)).Value ?? before.PaymentTerms,
         };

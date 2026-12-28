@@ -28,6 +28,7 @@ internal sealed class TestData : IDisposable
         NoticeSources.Reset();
         PrintQueue.Reset();
         CacheKinds.Reset();
+        Outbox.Reset();
         Pause.ForTests = (time, ct) => time < TimeSpan.FromSeconds(3) ? Task.CompletedTask : Task.Delay(Timeout.Infinite, ct); // the sync goes on when a test says so (SyncNowAsync)
         AccessPolicy.UsePolicyReaderForTests(_ => false);
         CloudKeys.UseStoreForTests(MatDesktop.MatTokenStore.InMemory());
@@ -58,6 +59,7 @@ internal sealed class TestData : IDisposable
         Task.Run(SyncService.StopAsync).GetAwaiter().GetResult(); // nothing of it runs on this thread
         Task.Run(ServerDirectory.SettledAsync).GetAwaiter().GetResult();
         CacheKinds.Reset();
+        Outbox.Reset();
         Pause.ForTests = null;
         Database.Close();
         FileSystemActions.ForTests = null;

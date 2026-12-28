@@ -53,6 +53,7 @@ internal sealed class TestData : IDisposable
         ServerHttp.UseHandlerForTests(new MatBiz.Tests.NoNetwork()); // a test that needs a server makes a FakeMatBiz
         Session.Reset();
         CacheKinds.Reset();
+        Outbox.Reset();
         PageRegistry.Reset();
         ShellService.Reset();
         Pause.ForTests = (time, ct) => time < TimeSpan.FromSeconds(3) ? Task.CompletedTask : Task.Delay(Timeout.Infinite, ct); // the sync goes on when a test says so (SyncNowAsync)
@@ -149,6 +150,7 @@ internal sealed class TestData : IDisposable
         Task.Run(SyncService.StopAsync).GetAwaiter().GetResult(); // nothing of it runs on this thread
         Task.Run(ServerDirectory.SettledAsync).GetAwaiter().GetResult();
         CacheKinds.Reset();
+        Outbox.Reset();
         Pause.ForTests = null;
         Ui.OpenExternalForTests = null;
         Database.Close();

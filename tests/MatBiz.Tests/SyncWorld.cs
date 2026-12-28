@@ -78,6 +78,7 @@ public abstract class SyncWorld : IDisposable
         await SyncService.StopAsync();
         Session.Reset();
         Database.Close();
+        Outbox.Reset();
         SyncService.Start();
         await ConnectionService.OpenLastAsync();
     }

@@ -22,8 +22,8 @@ internal sealed record LookupData(IReadOnlyList<LookupListDto> Lists, IReadOnlyL
     /// <summary>What a new contact starts with; null: the server does not say.</summary>
     public ContactDefaultsDto? NewContact { get; init; }
 
-    /// <summary>What a new document starts with, by its type: for the drafts that begin without the server.</summary>
-    public IReadOnlyDictionary<string, DocumentInput> NewDocuments { get; init; } = new Dictionary<string, DocumentInput>();
+    /// <summary>What a new document starts with, by its type: for the drafts that begin without the server. Null: the cache of an earlier version did not keep it.</summary>
+    public IReadOnlyDictionary<string, DocumentInput>? NewDocuments { get; init; }
 
     /// <summary>The terms of payment; null: not known.</summary>
     public IReadOnlyList<PaymentTermDto>? PaymentTerms { get; init; }

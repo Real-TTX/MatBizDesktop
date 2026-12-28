@@ -89,6 +89,9 @@ internal sealed class FakeMatBiz : HttpMessageHandler
     /// <summary>So many of the next changes are done, but their answers never arrive: the program waits until it gives up.</summary>
     public int LostAnswers { get; set; }
 
+    /// <summary>The next change is done, but its answer never arrives.</summary>
+    public void FailNextAfterProcessing() => LostAnswers++;
+
     /// <summary>The menu, "Heute", its points and the search: what the server says about the sample company. <c>Shell.Missing</c> are the endpoints this server does not have (<c>home</c>).</summary>
     public SampleAnswers Shell { get; } = new();
 

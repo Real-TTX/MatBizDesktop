@@ -132,6 +132,15 @@ internal sealed class FakeNotes(Lock gate, Guid company)
         }
     }
 
+    /// <summary>A day has passed: the server does not know the keys of the calls any more.</summary>
+    public void ForgetKeys()
+    {
+        lock (gate)
+        {
+            _done.Clear();
+        }
+    }
+
     /// <summary>The server is done with its slow calls.</summary>
     public void FinishSlow()
     {
