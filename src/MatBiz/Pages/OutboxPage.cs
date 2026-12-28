@@ -24,10 +24,10 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
     {
         Table = new MatTable<OutboxEntry>(OutboxViews.Title) { EmptyText = T("Alles ist übertragen.", "Everything is transferred.") };
         Table.AddColumn(T("Beleg", "Document"), "3*", entry => MatTable.TwoLineCell(DocumentKinds.Find(entry.Kind)?.Name() ?? entry.Kind, OutboxViews.NameOf(entry)))
-            .AddColumn(T("Kunde", "Customer"), "3*", entry => MatTable.TextCell(Outbox.DocumentOf(entry)?.Contact?.Name ?? "–", isStrong: true))
-            .AddColumn(T("Gespeichert", "Saved"), "120", entry => MatTable.TextCell(Formats.When(entry.ChangedAt)))
-            .AddColumn(T("Zustand", "State"), "170", entry => BizCells.InCell(DocumentParts.Pill(DocumentService.LookOf(entry))))
-            .AddColumn(T("Grund", "Reason"), "4*", entry => OutboxViews.ReasonCell(entry));
+            .AddColumn(T("Kunde", "Customer"), "3*", entry => OutboxViews.WrappedCell(Outbox.DocumentOf(entry)?.Contact?.Name ?? "–", 2, isStrong: true))
+            .AddColumn(T("Gespeichert", "Saved"), "108", entry => MatTable.TextCell(Formats.When(entry.ChangedAt)))
+            .AddColumn(T("Zustand", "State"), "166", entry => BizCells.InCell(DocumentParts.Pill(DocumentService.LookOf(entry))))
+            .AddColumn(T("Grund", "Reason"), "4*", entry => OutboxViews.WrappedCell(OutboxViews.ReasonOf(entry), 4));
         Table.SelectionChanged += (_, _) => UpdateActions();
         Table.ItemActivated += (_, entry) => OpenOrCompare(entry);
         RetryButton.Click += async (_, _) => await RunAsync(RetryButton, entry => Outbox.RetryAsync(entry.Id));

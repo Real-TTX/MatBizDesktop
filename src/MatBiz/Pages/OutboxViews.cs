@@ -30,11 +30,11 @@ internal static class OutboxViews
         _ => T("Geht von selbst, sobald der Server da ist.", "Goes by itself once the server is there."),
     };
 
-    /// <summary>The reason in two lines at most; the whole of it is its tooltip.</summary>
-    public static TextBlock ReasonCell(OutboxEntry entry)
+    /// <summary>Words that go on in the next line in a narrow window; the whole of them is the tooltip.</summary>
+    public static TextBlock WrappedCell(string words, int lines, bool isStrong = false)
     {
-        var cell = MatTable.TextCell(ReasonOf(entry));
-        (cell.TextWrapping, cell.MaxLines, cell.TextTrimming) = (TextWrapping.Wrap, 2, TextTrimming.CharacterEllipsis);
+        var cell = MatTable.TextCell(words, isStrong: isStrong);
+        (cell.TextWrapping, cell.MaxLines, cell.TextTrimming) = (TextWrapping.Wrap, lines, TextTrimming.CharacterEllipsis);
         ToolTip.SetTip(cell, cell.Text);
         return cell;
     }

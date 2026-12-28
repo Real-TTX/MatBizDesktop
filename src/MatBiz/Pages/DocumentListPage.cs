@@ -45,15 +45,15 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         List.Toolbar.SearchBox.Width = 216; // with the details beside it the row has just enough room for all four
         List.Arrange = rows => DocumentService.Arrange(rows, _key, Filter);
         List.Table
-            .AddColumn(T("Nummer", "Number"), "7*", row => MatTable.TwoLineCell(DocumentService.NumberOf(row), Below(row)))
-            .AddColumn(Type.PartnerName, "6*", row => MatTable.TextCell(row.ContactName ?? "–", isStrong: true))
+            .AddColumn(T("Nummer", "Number"), "*", NumberCell)
+            .AddColumn(Type.PartnerName, "*", row => MatTable.TextCell(row.ContactName ?? "–", isStrong: true))
             .AddColumn(T("Datum", "Date"), "86", row => BizCells.Date(row.DocumentDate));
         if (Type.HasPrices)
         {
             List.Table.AddColumn(T("Brutto", "Gross"), "106", row => MatTable.NumberCell(Formats.Money(row.GrossTotal, row.Currency), isStrong: true), alignRight: true);
         }
 
-        List.Table.AddColumn(T("Status", "Status"), "160", row => BizCells.InCell(DocumentParts.Pill(DocumentService.LookOf(row))));
+        List.Table.AddColumn(T("Status", "Status"), "150", row => BizCells.InCell(DocumentParts.Pill(DocumentService.LookOf(row))));
         List.Table.ItemActivated += (_, _) => OpenChosen();
         List.Table.SelectionChanged += (_, _) => OnChosen();
 
@@ -165,6 +165,10 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
 
     /// <summary>The row that is chosen when the list is seen again: the document a form saved.</summary>
     internal void Choose(Guid id) => List.ChosenKey = id;
+
+    /// <summary>The name of a draft that waits is a moment: its time stands before the subject, for the column is narrow.</summary>
+    private Control NumberCell(InvoiceListItem row) => DocumentService.NumberOf(row).Split(", ", 2) is [var day, var time] && row.Number is null
+        ? MatTable.TwoLineCell(day, Below(row) is { Length: > 0 } below ? $"{time} · {below}" : time) : MatTable.TwoLineCell(DocumentService.NumberOf(row), Below(row));
 
     /// <summary>The subject; a document that is none of the list's own type says what it is.</summary>
     private string Below(InvoiceListItem row) =>
