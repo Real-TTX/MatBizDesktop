@@ -275,7 +275,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
     protected override string MissingReason => !_isAnswered ? "" : SyncService.Status.CanWrite ? T("Er ist gelöscht.", "It is deleted.")
         : T("Zum ersten Öffnen braucht dieser Computer den Server.", "This computer needs the server to open it for the first time.");
 
-    protected override string? WebUrl => Record is { } document ? DocumentService.WebUrlOf(document.TypeId, document.Id) : null;
+    protected override string? WebUrl => Record is { } document && Waiting is not { Operation: OutboxOperation.Create } ? DocumentService.WebUrlOf(document.TypeId, document.Id) : null;
 
     /// <summary>The draft waits here for the server, or the server did not take it; null: it is a document like any other.</summary>
     private OutboxEntry? Waiting => IsAtHome && Record is { } record ? Outbox.ShownOf(record.Id) : null;

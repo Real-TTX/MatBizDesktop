@@ -208,8 +208,8 @@ internal sealed class DocumentComparePage : UserControl
         void Next() => grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
 
         Next();
-        Place(Heading(T("Auf diesem Computer", "On this computer"), F("gespeichert {0}", "saved {0}", Formats.When(entry.ChangedAt))), 1);
-        Place(Heading(T("Am Server", "At the server"), isThere ? T("bleibt, wie es ist", "stays as it is") : T("gelöscht", "deleted")), 2);
+        Place(Heading(T("Auf diesem Computer", "On this computer"), Formats.When(entry.ChangedAt)), 1);
+        Place(Heading(T("Am Server", "At the server"), isThere ? T("bleibt unverändert", "stays unchanged") : T("gelöscht", "deleted")), 2);
         string? section = null;
         foreach (var row in rows)
         {

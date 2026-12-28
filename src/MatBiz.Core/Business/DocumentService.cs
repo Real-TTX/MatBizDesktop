@@ -148,7 +148,9 @@ public static class DocumentService
     public static string NameOf(OutboxEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        return F("Entwurf vom {0}", "Draft of {0}", entry.CreatedAt.ToLocalTime().ToString(CoreLanguage.IsGerman ? "dd.MM.yyyy, HH:mm" : "d MMM yyyy, HH:mm", System.Globalization.CultureInfo.CurrentCulture));
+        var made = entry.CreatedAt.ToLocalTime();
+        var year = made.Year == AppClock.Today.Year ? "" : "yyyy"; // the lists are narrow
+        return F("Entwurf vom {0}", "Draft of {0}", made.ToString(CoreLanguage.IsGerman ? $"dd.MM.{year}, HH:mm" : $"d MMM {year}".TrimEnd() + ", HH:mm", System.Globalization.CultureInfo.InvariantCulture));
     }
 
     /// <summary>The word for a document: an invoice that takes a whole other one back has one of its own.</summary>

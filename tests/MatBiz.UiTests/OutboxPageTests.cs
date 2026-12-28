@@ -113,10 +113,11 @@ public sealed class OutboxPageTests : RecordWorld
 
         var entry = Assert.Single(Outbox.Entries());
         Assert.Equal("Ohne Netz gespeichert. Preise und Bestand können sich bis zum Abgleich ändern.", form.WaitingBar.Text);
-        Assert.Contains("Entwurf vom 14.12.2026, 09:47", form.Page.Title, StringComparison.Ordinal);
+        Assert.Contains("Entwurf vom 14.12., 09:47", form.Page.Title, StringComparison.Ordinal);
         Assert.Equal("1 Entwurf wartet", window.SyncState.DraftsText);
         Assert.False(window.SyncState.AreDraftsStuck);
         Assert.Null(form.ActionButton("send")); // what only the server does is not offered
+        Assert.False(form.BrowserButton.IsVisible);
         TestData.Keep(window, "outbox-form-offline");
         window.GoBack();
         await SettledAsync(window);
@@ -132,7 +133,7 @@ public sealed class OutboxPageTests : RecordWorld
         var there = Documents.Find(entry.RecordId);
         Assert.Equal(("Lautsprecher für die Bar", 1498m), (there.Subject, there.Totals.Net));
         Assert.Contains(there.Number!, form.Page.Title, StringComparison.Ordinal);
-        await TestData.UntilAsync(() => form.ActionButton("send") is not null);
+        await TestData.UntilAsync(() => form.ActionButton("send") is not null && form.BrowserButton.IsVisible);
         Assert.Null(window.SyncState.DraftsText);
         window.GoBack();
         await SettledAsync(window);
@@ -375,6 +376,38 @@ public sealed class OutboxPageTests : RecordWorld
         Assert.True(await yes);
         Assert.Empty(ConnectionService.List());
         Assert.False(Directory.Exists(Path.Combine(AppPaths.OutboxDirectory, connection.Id.ToString("D"))));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Another_account_is_taken_only_after_the_question_about_the_drafts()
+    {
+        var window = await OpenAsync();
+        await GoOfflineAsync(window);
+        await DocumentService.SaveDraftAsync(DocumentKinds.Quote, null, new DocumentInput { DocumentDate = AppClock.Today, Currency = "EUR", Contact = new DocumentPartyDto { Name = "Bar", Country = "DE" } }, 0, new WriteAttempt());
+        Biz.RemoveDevice();
+        Biz.GoOnline();
+        await SyncService.SyncNowAsync();
+        Biz.Account = "bernd@klangwerk.example";
+        var id = ConnectionService.List()[0].Id;
+        window.ShowConnection(id);
+        await SettledAsync(window);
+        var form = Assert.IsType<ConnectionForm>(window.CurrentPage);
+        foreach (var isYes in new[] { false, true })
+        {
+            var signIn = form.SignInAsync();
+            await TestData.UntilAsync(() => Data.Opened.Count > 0);
+            Biz.Approve();
+            await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+            Assert.Contains("1 Entwurf wartet noch", TextsOf(ConfirmDialog.Current!));
+            ConfirmDialog.Current!.Answer(isYes);
+            await signIn;
+            await TestData.SettleAsync();
+            Assert.Equal(isYes ? 0 : 1, Outbox.CountOf(id).Count);
+            Assert.Equal(isYes ? "bernd@klangwerk.example" : "anna@klangwerk.example", ConnectionService.Find(id)!.AccountName);
+            Data.Opened.Clear();
+        }
+
         WindowTests.Close(window);
     }
 

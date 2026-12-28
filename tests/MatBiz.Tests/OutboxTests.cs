@@ -79,7 +79,7 @@ public sealed class OutboxTests : SyncWorld
         // it stands in the list as any other, with its own name, its sums and no number
         var row = Assert.Single(DocumentService.List(DocumentKinds.QuotesKey));
         Assert.Equal((draft.Id, "Studio Nordlicht", 249.90m, null), (row.Id, row.ContactName, row.GrossTotal, row.Number));
-        Assert.Equal("Entwurf vom 14.12.2026, 09:47", DocumentService.NumberOf(row));
+        Assert.Equal("Entwurf vom 14.12., 09:47", DocumentService.NumberOf(row));
         Assert.Equal("Wartet auf Abgleich", DocumentService.LookOf(row).Name);
         Assert.Equal(draft, DocumentService.Find(draft.Id, DocumentKinds.Quote));
         Assert.Equal(draft, (await DocumentService.FreshAsync(draft.Id, DocumentKinds.Quote)).Value);

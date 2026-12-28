@@ -162,7 +162,7 @@ public static partial class Outbox
     /// <summary>A draft of this type can wait here: the switch is on, a company is open and its file can be written.</summary>
     internal static bool CanKeep(DocumentTypeInfo type) => SyncService.Open is { } run && CanKeep(type, run);
 
-    private static bool CanKeep(DocumentTypeInfo type, SyncRun run) => type.AllowsOfflineDraft && IsAllowed && Session.HasModule(type.Module) && run.Owner.Server.Length > 0
+    private static bool CanKeep(DocumentTypeInfo type, SyncRun run) => type.AllowsOfflineDraft && IsAllowed && Session.HasModule(type.Module)
         && SyncService.Status.State is not (SyncState.None or SyncState.Lost) && OutboxStore.Read(run.Owner).Trouble == OutboxTrouble.None;
 
     private static Task<DocumentDto> SendAsync(DocumentTypeInfo type, Guid? id, DocumentInput input, long revision, WriteAttempt attempt, CancellationToken ct)
