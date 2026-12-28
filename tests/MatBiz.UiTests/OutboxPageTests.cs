@@ -173,6 +173,7 @@ public sealed class OutboxPageTests : RecordWorld
     [AvaloniaFact]
     public async Task A_line_without_a_known_price_is_not_saved_until_somebody_types_it()
     {
+        Biz.Records().Rewrite(Biz.Records().Items.Single(item => item.Id == Turntable) with { SalesPrice = null });
         var window = await OpenAsync();
         var draft = Documents.Find(SampleCompany.IdOf(193));
         await FormAsync(window, DocumentKinds.Quote, draft.Id);
@@ -180,10 +181,12 @@ public sealed class OutboxPageTests : RecordWorld
         var line = new DocumentLineForm(DocumentService.Find(draft.Id, DocumentKinds.Quote)!, null, DocumentLineKind.Item);
         window.Show(DocumentKinds.QuotesKey, line);
         await SettledAsync(window);
-        line.NameBox.Text = "Aufbau";
+        line.ItemPicker!.Pick(new PickEntry(Turntable, "Plattenspieler PS-200", ""));
+        await SettledAsync(window);
         WindowTests.Click(line.SaveButton);
         await SettledAsync(window);
         Assert.Same(line, window.CurrentPage);
+        Assert.Equal("Ohne Netz ist kein Preis bekannt, trag ihn ein.", line.PriceNote);
         Assert.Empty(Outbox.Entries());
         line.PriceBox.Text = "85";
         WindowTests.Click(line.SaveButton);
@@ -205,9 +208,7 @@ public sealed class OutboxPageTests : RecordWorld
         line.PriceBox.Text = "85";
         Biz.LostAnswers = 2;
         WindowTests.Click(line.SaveButton);
-        await TestData.UntilAsync(() => Outbox.Count == 1);
-        await SettledAsync(window);
-        Assert.IsNotType<DocumentLineForm>(window.CurrentPage);
+        await TestData.UntilAsync(() => window.CurrentPage is not DocumentLineForm); // it is safe here, whether the next sync has sent it already or not
         await GoOnlineAsync(window);
         Assert.Empty(Outbox.Entries());
         Assert.Equal(draft.Lines.Count + 1, Documents.Find(draft.Id).Lines.Count);
@@ -381,6 +382,7 @@ public sealed class OutboxPageTests : RecordWorld
     public async Task Ending_with_waiting_drafts_says_it_and_asks_nothing()
     {
         var window = await OpenAsync();
+        NoticeWindows.Start(_ => { });
         var ended = 0;
         EndingHint.End(window, () => ended++);
         Assert.Equal(1, ended); // nothing waits, nothing is said

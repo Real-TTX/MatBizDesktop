@@ -368,7 +368,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
     /// <summary>Title and state: they follow the record also while somebody types.</summary>
     private void ShowHead(DocumentDto? record)
     {
-        Page.Title = record is null ? _type.NewText?.Invoke() ?? _type.Name() : $"{DocumentService.NameOf(record.TypeId, record.Kind)} {record.Number ?? T("(Entwurf)", "(draft)")}";
+        Page.Title = record is null ? _type.NewText?.Invoke() ?? _type.Name() : $"{DocumentService.NameOf(record.TypeId, record.Kind)} {record.Number ?? (Waiting is { Operation: OutboxOperation.Create } waiting ? $"({DocumentService.NameOf(waiting)})" : T("(Entwurf)", "(draft)"))}";
         Page.Subtitle = record is null ? null : string.Join(" · ", new[]
         {
             record.Contact?.Name is { Length: > 0 } name ? F("an {0}", "to {0}", name) : null,
