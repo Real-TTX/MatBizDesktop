@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Threading;
 using MatDesktop;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
@@ -87,7 +88,7 @@ public sealed class ConnectionForm : UserControl, ISignInPage
         {
             var progress = new Progress<MatDeviceStart>(start => _card.ShowCode(start.UserCode, start.VerificationUrl));
             await PageActions.RunAsync(_page, async () => connection = _id is { } id
-                ? await ConnectionService.ReconnectAsync(id, AddressBox.Text ?? "", Ui.OpenExternal, progress, signingIn.Token)
+                ? await ConnectionService.ReconnectAsync(id, AddressBox.Text ?? "", Ui.OpenExternal, progress, MayDiscardAsync, signingIn.Token)
                 : await ConnectionService.ConnectAsync(AddressBox.Text ?? "", Ui.OpenExternal, progress, signingIn.Token), fields: _fields);
         }
         finally
@@ -103,6 +104,18 @@ public sealed class ConnectionForm : UserControl, ISignInPage
             _page.Message.Show(ConnectionViews.Sentence(connection), MatInfoSeverity.Success);
         }
     }
+
+    /// <summary>Somebody signed in with another account in the browser, and drafts of this one still wait. A page that was left meanwhile asks nobody: then the account stays.</summary>
+    private Task<bool> MayDiscardAsync(int count) => Dispatcher.UIThread.InvokeAsync(async () =>
+    {
+        if (Ui.WindowOf(this) is not { } window)
+        {
+            return false;
+        }
+
+        window.Activate(); // the person is in the browser
+        return await OutboxViews.AskToDropAllAsync(window, count, _id is { } id ? ConnectionService.Find(id)?.Host ?? "" : "", T("Verwerfen und wechseln", "Discard and switch"));
+    });
 
     /// <summary>The snapshots: the card as it stands while the person is in the browser.</summary>
     internal void ShowSample(string address, MatDeviceStart start)

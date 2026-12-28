@@ -88,6 +88,11 @@ public sealed record DocumentTypeInfo
     /// <summary>An issued one can be sent by mail (the page stands in the browser).</summary>
     public bool CanBeSent { get; init; }
 
+    /// <summary>
+    /// A draft of it can be written without the server and waits in the <see cref="Outbox"/>. Only drafts wait, never what has a number or moves goods or money: that is the server's alone.
+    /// </summary>
+    public bool AllowsOfflineDraft { get; init; }
+
     /// <summary>Something the company buys: its partner is a supplier, and its prices are the ones of the supplier.</summary>
     public bool IsPurchase { get; init; }
 
@@ -193,7 +198,7 @@ public static class DocumentKinds
                 new(QuoteStates.Accepted, T("Angenommen", "Accepted"), DocumentTone.Success, "check-circle"),
                 new(QuoteStates.Rejected, T("Abgelehnt", "Rejected"), DocumentTone.Danger, "x-circle"),
             ],
-            IssueAction = QuoteActions.Send, HasValidUntil = true, CanBeSent = true,
+            IssueAction = QuoteActions.Send, HasValidUntil = true, CanBeSent = true, AllowsOfflineDraft = true,
             Successors = [new DocumentSuccessor(Order, [QuoteStates.Sent, QuoteStates.Accepted], "order")],
         });
         Register(new DocumentTypeInfo
@@ -209,7 +214,7 @@ public static class DocumentKinds
                 new(OrderStates.Completed, T("Abgeschlossen", "Completed"), DocumentTone.Success, "check-circle"),
                 new(OrderStates.Cancelled, T("Storniert", "Cancelled"), DocumentTone.Danger, "x-circle"),
             ],
-            IssueAction = OrderActions.Confirm, DeliveryDateField = SalesDocuments.DeliveryDate, CanBeSent = true,
+            IssueAction = OrderActions.Confirm, DeliveryDateField = SalesDocuments.DeliveryDate, CanBeSent = true, AllowsOfflineDraft = true,
             Successors =
             [
                 new DocumentSuccessor(Delivery, [OrderStates.Confirmed, OrderStates.PartlyDelivered], "deliveries") { AsksQuantities = true },
@@ -229,7 +234,7 @@ public static class DocumentKinds
                 new(InvoiceStates.Cancelled, T("Storniert", "Cancelled"), DocumentTone.Danger, "x-circle"),
             ],
             Choices = InvoiceChoices,
-            IssueAction = InvoiceActions.Issue, CounterType = CreditNote, HasDueDate = true, HasSupplyDate = true, HasEInvoice = true, CanBeSent = true,
+            IssueAction = InvoiceActions.Issue, CounterType = CreditNote, HasDueDate = true, HasSupplyDate = true, HasEInvoice = true, CanBeSent = true, AllowsOfflineDraft = true,
         });
         Register(new DocumentTypeInfo
         {

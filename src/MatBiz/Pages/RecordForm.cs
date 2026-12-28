@@ -104,16 +104,28 @@ internal abstract class RecordForm<T> : FormPage
 
     protected sealed override void OnRecordsChanged()
     {
-        if (_id is not { } id || HasUnsavedInput)
+        if (_id is not { } id)
         {
             return;
         }
 
         var now = Find(id);
+        if (HasUnsavedInput)
+        {
+            FollowBehindInput(now);
+            return;
+        }
+
         if (now is null != Record is null || (now is not null && IsNews(now, Record!)))
         {
             Take(now);
         }
+    }
+
+    /// <summary>Records changed while somebody types: the input stays, and what is no input may follow.</summary>
+    /// <param name="now">The record as it is now; null: it is gone.</param>
+    protected virtual void FollowBehindInput(T? now)
+    {
     }
 
     /// <summary>

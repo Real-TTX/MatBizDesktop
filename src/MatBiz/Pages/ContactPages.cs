@@ -405,7 +405,7 @@ internal sealed class ContactForm : RecordForm<ContactDto>
     private MatTable<InvoiceListItem> DocumentTable()
     {
         var table = new MatTable<InvoiceListItem>(T("Belege", "Documents")) { MinHeight = 110, EmptyText = T("Noch keine Belege", "No documents yet") }
-            .AddColumn(T("Nummer", "Number"), "2*", row => MatTable.TwoLineCell(row.Number ?? T("Entwurf", "Draft"), string.Join(" · ", new[] { DocumentService.NameOf(row.TypeId, row.Kind), row.Subject }.Where(word => !string.IsNullOrWhiteSpace(word)))))
+            .AddColumn(T("Nummer", "Number"), "2*", row => MatTable.TwoLineCell(DocumentService.NumberOf(row), string.Join(" · ", new[] { DocumentService.NameOf(row.TypeId, row.Kind), row.Subject }.Where(word => !string.IsNullOrWhiteSpace(word)))))
             .AddColumn(T("Datum", "Date"), "90", row => BizCells.Date(row.DocumentDate))
             .AddColumn(T("Brutto", "Gross"), "110", row => MatTable.NumberCell(DocumentKinds.Find(row.TypeId)?.HasPrices == false ? "–" : Formats.Money(row.GrossTotal, row.Currency), isStrong: true), alignRight: true)
             .AddColumn(T("Status", "Status"), "150", row => BizCells.InCell(DocumentParts.Pill(DocumentService.LookOf(row))));
@@ -426,7 +426,7 @@ internal sealed class ContactForm : RecordForm<ContactDto>
         foreach (var (type, button) in _documentButtons)
         {
             button.IsVisible = isCustomer && type.IsReadable && Session.Can(type.WriteRight);
-            button.IsEnabled = SyncService.CanWrite;
+            button.IsEnabled = SyncService.CanSaveDraft(type.Type);
         }
     }
 

@@ -146,7 +146,12 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
 
     protected override bool IsThere => _document.Lines.Any(line => line.Id == _line.Id);
 
-    protected override string? ReasonNotToSave => _document.Phase == DocumentPhase.Draft ? null : T("Der Beleg ist festgeschrieben.", "The document is final.");
+    protected override bool CanWait => SyncService.CanSaveDraft(_type.Type) && _document.Phase == DocumentPhase.Draft && Outbox.EntryOf(_document.Id) is not { State: OutboxState.Conflict };
+
+    /// <summary>A line goes with its document: the whole of that is saved, here or at the server.</summary>
+    protected override bool CanDelete => CanChange;
+
+    protected override string? ReasonNotToSave => IsAtHome && Outbox.ShownOf(_document.Id) is { State: OutboxState.Sent } ? Outbox.IsSent : _document.Phase == DocumentPhase.Draft ? null : T("Der Beleg ist festgeschrieben.", "The document is final.");
 
     /// <summary>The line takes a part of another document back: what it stands for is that of the original, only how many can be another number.</summary>
     private bool IsCounter => _document.Kind != DocumentKind.Regular && _line.SourceLineId is not null;
@@ -154,6 +159,12 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
     /// <summary>The price in the field is only the one the item costs without quantity and group: the server did not say its other ones, and nobody typed a price.</summary>
     private bool IsPriceUnsure => _tiersAnswer == AnswerState.NotReached && _item?.ChosenId is { } id && !IsAgreed(id)
         && (string.IsNullOrWhiteSpace(_price.Text) || (!_isPriceTyped && (_listPrice is not null || Formats.ReadNumber(_quantity.Text) != _line.Quantity)));
+
+    /// <summary>
+    /// Without the server the draft may have the price of the item itself, the one the cache knows: the page says that those for quantities and customers are missing. An item without a price there has
+    /// none, and somebody types it.
+    /// </summary>
+    private bool IsBasePrice => !SyncService.CanWrite && CanWait && !string.IsNullOrWhiteSpace(_price.Text);
 
     /// <summary>The words in the field of the item, and its prices when they are still on their way or were not said.</summary>
     protected override async Task<bool> SettleInputAsync()
@@ -185,7 +196,7 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
             throw new BusinessException(T("Wähle den Artikel aus der Liste.", "Choose the item from the list."), "itemId"); // the line has a name of its own, so these words would be lost
         }
 
-        if (IsPriceUnsure)
+        if (IsPriceUnsure && !IsBasePrice)
         {
             throw new BusinessException(T("Der Server hat den Preis nicht genannt. Gib ihn ein oder speichere noch einmal.", "The server did not say the price. Enter it or save again."), "unitPrice");
         }
@@ -195,7 +206,7 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
         var input = DocumentService.InputOf(_document);
         var isKnown = input.Lines.Any(known => known.Id == line.Id);
         _document = await DocumentService.SaveDraftAsync(_type.Type, _document.Id,
-            input with { Lines = isKnown ? [.. input.Lines.Select(known => known.Id == line.Id ? line : known)] : [.. input.Lines, line] }, _document.Revision, Attempt);
+            input with { Lines = isKnown ? [.. input.Lines.Select(known => known.Id == line.Id ? line : known)] : [.. input.Lines, line] }, _document.Revision, Attempt, _document);
         _line = line;
     }
 
@@ -258,7 +269,7 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
         }
 
         var input = DocumentService.InputOf(_document);
-        return await PageActions.RunAsync(Page, () => DocumentService.SaveDraftAsync(_type.Type, _document.Id, input with { Lines = [.. input.Lines.Where(line => line.Id != _line.Id)] }, _document.Revision, new WriteAttempt()),
+        return await PageActions.RunAsync(Page, () => DocumentService.SaveDraftAsync(_type.Type, _document.Id, input with { Lines = [.. input.Lines.Where(line => line.Id != _line.Id)] }, _document.Revision, new WriteAttempt(), _document),
             button: DeleteButton, conflict: Conflict, reload: ReloadAsync);
     }
 
@@ -268,6 +279,7 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
         if (NextButton is not null) // the frame asks once before the page is made
         {
             NextButton.IsEnabled = SaveButton.IsEnabled;
+            Calculate(); // whether the price is only the one of the item depends on the server
             SaveButton.IsVisible = NextButton.IsVisible = ReasonNotToSave is null;
             DeleteButton.IsVisible = DeleteButton.IsVisible && ReasonNotToSave is null;
         }
@@ -587,6 +599,9 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
 
         var line = new DocumentLineInput { Quantity = Formats.ReadNumber(_quantity.Text) ?? 0, UnitPrice = Formats.ReadNumber(_price.Text) ?? 0, DiscountPercent = Formats.ReadNumber(_discount.Text) ?? 0 };
         _amount.Text = Formats.Money(DocumentService.AmountOf(line), _document.Currency);
-        _priceNote.Text = PriceBeside() is { } price && Formats.ReadNumber(_price.Text) is { } typed && typed != price ? _type.IsPurchase ? F("eigener Preis, laut Lieferant {0}", "own price, {0} by the supplier", Formats.Money(price, _document.Currency)) : F("eigener Preis, laut Liste {0}", "own price, {0} by the list", Formats.Money(price, _document.Currency)) : "";
+        _priceNote.Text = IsPriceUnsure && !SyncService.CanWrite && CanWait
+            ? string.IsNullOrWhiteSpace(_price.Text) ? T("Ohne Netz ist kein Preis bekannt, trag ihn ein.", "No price is known offline, enter it.")
+                : T("Grundpreis: Preise für Mengen und Kunden kennt nur der Server.", "Base price: only the server knows prices for quantities and customers.")
+            : PriceBeside() is { } price && Formats.ReadNumber(_price.Text) is { } typed && typed != price ? _type.IsPurchase ? F("eigener Preis, laut Lieferant {0}", "own price, {0} by the supplier", Formats.Money(price, _document.Currency)) : F("eigener Preis, laut Liste {0}", "own price, {0} by the list", Formats.Money(price, _document.Currency)) : "";
     }
 }

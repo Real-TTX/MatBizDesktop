@@ -51,7 +51,7 @@ public static class DocumentScans
         try
         {
             saved = await DocumentService.SaveDraftAsync(type.Type, document.Id,
-                input with { Lines = before is null ? [.. input.Lines, line] : [.. input.Lines.Select(known => known.Id == line.Id ? line : known)] }, document.Revision, attempt, ct).ConfigureAwait(false);
+                input with { Lines = before is null ? [.. input.Lines, line] : [.. input.Lines.Select(known => known.Id == line.Id ? line : known)] }, document.Revision, attempt, document, ct).ConfigureAwait(false);
         }
         catch (BusinessException exception) when (exception is not ConflictException && attempt.State != AttemptState.Settled)
         {

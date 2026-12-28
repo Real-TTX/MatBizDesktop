@@ -27,7 +27,7 @@ public static class WriteAccess
 
         if (!SyncService.CanWrite)
         {
-            throw new BusinessException(attempt.Open is null ? ApiErrors.Offline : ApiErrors.MaybeSaved);
+            throw attempt.Open is null ? ApiErrors.NotReached() : new BusinessException(ApiErrors.MaybeSaved);
         }
     }
 }

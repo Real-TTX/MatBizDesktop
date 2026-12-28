@@ -121,7 +121,7 @@ internal sealed class DocumentDetail : UserControl
             return;
         }
 
-        (Pane.Kind, Pane.Title) = (DocumentService.NameOf(row.TypeId, row.Kind), row.Number ?? T("Entwurf", "Draft"));
+        (Pane.Kind, Pane.Title) = (DocumentService.NameOf(row.TypeId, row.Kind), DocumentService.NumberOf(row));
         Pane.AddSection(null, PaperCard(row)).AddSection(null, Facts(row));
         if (_chain is { } chain && DocumentParts.StepsOf(row, chain) is { } steps && (steps.Count > 1 || DocumentService.IsOpen(row)))
         {
@@ -160,7 +160,7 @@ internal sealed class DocumentDetail : UserControl
             words.Children.Add(Small(DocumentParts.PlaceOf(format)));
         }
 
-        if (DocumentKinds.Find(row.TypeId) is { HasPrices: true })
+        if (DocumentKinds.Find(row.TypeId) is { HasPrices: true } && Outbox.ShownOf(row.Id) is null)
         {
             var button = Ui.Button("eye", T("Vorschau", "Preview"));
             (button.Margin, button.HorizontalAlignment) = (new Thickness(0, 6, 0, 0), HorizontalAlignment.Left);

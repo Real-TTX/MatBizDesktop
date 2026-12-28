@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using MatBiz.Contracts.Client;
 using MatBiz.Contracts.Contacts;
+using MatBiz.Contracts.Documents;
 using MatBiz.Contracts.Fields;
 using MatBiz.Contracts.Items;
 
@@ -20,6 +21,12 @@ internal sealed record LookupData(IReadOnlyList<LookupListDto> Lists, IReadOnlyL
 
     /// <summary>What a new contact starts with; null: the server does not say.</summary>
     public ContactDefaultsDto? NewContact { get; init; }
+
+    /// <summary>What a new document starts with, by its type: for the drafts that begin without the server.</summary>
+    public IReadOnlyDictionary<string, DocumentInput> NewDocuments { get; init; } = new Dictionary<string, DocumentInput>();
+
+    /// <summary>The terms of payment; null: not known.</summary>
+    public IReadOnlyList<PaymentTermDto>? PaymentTerms { get; init; }
 }
 
 /// <summary>

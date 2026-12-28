@@ -23,6 +23,9 @@ public static class NavKeys
     /// <summary>"Einstellungen" of this computer, below the line.</summary>
     public const string Settings = "settings";
 
+    /// <summary>The drafts that wait for the server, behind a row at the foot of the menu; it has no entry.</summary>
+    public const string Outbox = "outbox";
+
     /// <summary>The page behind the version; it has no entry.</summary>
     public const string About = "about";
 }

@@ -78,8 +78,11 @@ internal static class ApiErrors
         MatBizApiException { Status: >= 400 } api when IsOfMatBiz(api) && !string.IsNullOrWhiteSpace(api.Message) => new BusinessException(api.Message, api.Field),
         MatBizApiException or JsonException or NotSupportedException => new BusinessException(T("Der Server hat unerwartet geantwortet, versuch es noch einmal.", "The server gave an unexpected answer, try again.")),
         _ when IsUnanswered(exception) => new BusinessException(T("Der Server hat nicht geantwortet, versuch es noch einmal.", "The server did not answer, try again.")),
-        _ => new BusinessException(Offline),
+        _ => NotReached(),
     };
+
+    /// <summary><see cref="Offline"/> as an error.</summary>
+    public static BusinessException NotReached() => new(Offline) { IsNotReached = true };
 
     private static bool IsUnanswered(Exception exception) => exception is not MatBizApiException && OutcomeOf(exception) == ChangeOutcome.Unknown;
 

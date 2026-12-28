@@ -22,7 +22,7 @@ internal enum AttemptState
 /// <summary>One change on its way to the server. The same words go with the same <c>Idempotency-Key</c>, other words are another call.</summary>
 internal sealed record WriteCall(HttpMethod Method, string Path, string Body)
 {
-    public string Key { get; } = Guid.NewGuid().ToString("D");
+    public string Key { get; init; } = Guid.NewGuid().ToString("D");
 
     /// <summary>The device key it was made with: the server knows <see cref="Key"/> only together with that one.</summary>
     public Guid DeviceKeyId { get; init; }

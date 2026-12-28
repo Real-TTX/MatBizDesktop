@@ -21,6 +21,12 @@ public static class AppPaths
     /// <summary>The copies of the records for reading, a file per connection and company (<see cref="CacheStore"/>). May be deleted at any time.</summary>
     public static string CacheDirectory => Path.Combine(DataDirectory, "cache");
 
+    /// <summary>
+    /// The drafts that were written without the server and are not there yet, a file per connection and company (<see cref="OutboxStore"/>). They exist nowhere else, so they do not lie in the
+    /// cache, which may be deleted at any time.
+    /// </summary>
+    public static string OutboxDirectory => Path.Combine(DataDirectory, "outbox");
+
     public static string SettingsFile => Path.Combine(DataDirectory, "settings.json");
 
     public static string UpdateDirectory => Path.Combine(DataDirectory, "updates");

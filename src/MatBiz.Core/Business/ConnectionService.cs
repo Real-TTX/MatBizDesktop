@@ -42,16 +42,24 @@ public static class ConnectionService
     /// person allowed this computer there, the connection is stored and open. Null when it was cancelled. The account of a connection that is there already takes its place.
     /// </summary>
     public static Task<Connection?> ConnectAsync(string serverUrl, Action<string> openBrowser, IProgress<MatDeviceStart>? progress = null, CancellationToken ct = default) =>
-        SignInAsync(null, serverUrl, openBrowser, progress, ct);
+        SignInAsync(null, serverUrl, openBrowser, progress, null, ct);
 
     /// <summary>
     /// Signs in again for a connection, at its server or at another one. Until that has worked everything stays as it is; then the new key takes the place of the old one. The company stays
     /// when the account is still the same one; with another account or server nothing of the old one is kept, and its key is signed off.
     /// </summary>
-    public static Task<Connection?> ReconnectAsync(Guid id, string serverUrl, Action<string> openBrowser, IProgress<MatDeviceStart>? progress = null, CancellationToken ct = default) =>
-        SignInAsync(id, serverUrl, openBrowser, progress, ct);
+    /// <param name="id">The connection.</param>
+    /// <param name="serverUrl">The address of the server.</param>
+    /// <param name="openBrowser">Opens the page of the server.</param>
+    /// <param name="progress">Gets the code to show.</param>
+    /// <param name="mayDiscard">
+    /// Drafts of the old account still wait (<see cref="Outbox"/>) and would be deleted: whether that may be, asked on any thread with their number. Without a yes everything stays as it is.
+    /// </param>
+    /// <param name="ct">Ends the sign-in.</param>
+    public static Task<Connection?> ReconnectAsync(Guid id, string serverUrl, Action<string> openBrowser, IProgress<MatDeviceStart>? progress = null, Func<int, Task<bool>>? mayDiscard = null,
+        CancellationToken ct = default) => SignInAsync(id, serverUrl, openBrowser, progress, mayDiscard, ct);
 
-    private static async Task<Connection?> SignInAsync(Guid? id, string serverUrl, Action<string> openBrowser, IProgress<MatDeviceStart>? progress, CancellationToken ct)
+    private static async Task<Connection?> SignInAsync(Guid? id, string serverUrl, Action<string> openBrowser, IProgress<MatDeviceStart>? progress, Func<int, Task<bool>>? mayDiscard, CancellationToken ct)
     {
         var server = ServerAddress.Parse(serverUrl);
         MatDeviceSignInResult result;
@@ -91,7 +99,7 @@ public static class ConnectionService
         var access = new ServerAccess(id ?? Guid.NewGuid(), Guid.NewGuid(), server, result.Token!, company: null);
         try
         {
-            return await Task.Run(() => TakeKeyAsync(id, server, access, result.Token!, ct), CancellationToken.None).ConfigureAwait(false);
+            return await Task.Run(() => TakeKeyAsync(id, server, access, result.Token!, mayDiscard, ct), CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception exception) when (IsServerFault(exception) || exception is InvalidOperationException or SqliteException or IOException or UnauthorizedAccessException)
         {
@@ -113,7 +121,7 @@ public static class ConnectionService
     }
 
     /// <summary>The person allowed this computer: who it is, which company, and then the key and the row in one go.</summary>
-    private static async Task<Connection?> TakeKeyAsync(Guid? id, string server, ServerAccess access, string key, CancellationToken ct)
+    private static async Task<Connection?> TakeKeyAsync(Guid? id, string server, ServerAccess access, string key, Func<int, Task<bool>>? mayDiscard, CancellationToken ct)
     {
         var me = await access.Client.MeAsync(ct).ConfigureAwait(false);
         var before = id is { } known ? AppStore.Find(known) : AppStore.List().FirstOrDefault(IsSameAccount);
@@ -124,6 +132,12 @@ public static class ConnectionService
         {
             await SignOffAsync(access, CancellationToken.None).ConfigureAwait(false); // disconnected meanwhile: nobody waits for this key
             return null;
+        }
+
+        if (before is not null && !IsSameAccount(before) && Outbox.CountOf(before.Id) is var (count, isUnclear) && (count > 0 || isUnclear) && (mayDiscard is null || !await mayDiscard(count).ConfigureAwait(false)))
+        {
+            await SignOffAsync(access, CancellationToken.None).ConfigureAwait(false); // the key the server gave out is not used
+            throw new BusinessException(T("Es bleibt beim bisherigen Konto, dort warten noch Entwürfe.", "The account stays as it was, drafts are still waiting there."), AddressField);
         }
 
         // the server has one device per account, program and computer: another connection to the same account has a dead key by now
@@ -165,12 +179,13 @@ public static class ConnectionService
             throw;
         }
 
-        foreach (var old in twins.Append(before).OfType<Connection>())
+        foreach (var old in new[] { before }.Concat(twins).OfType<Connection>()) // the one of before first: what waits in a twin takes its place
         {
             DeviceKeys.Delete(old.KeyId);
             if (!IsSameAccount(old) || old.Id != connection.Id)
             {
                 await SyncService.ForgetAsync(old.Id).ConfigureAwait(false); // another account has other rights, another server other records
+                await (IsSameAccount(old) ? Outbox.MoveAsync(old.Id, connection.Id) : Outbox.ForgetAsync(old.Id)).ConfigureAwait(false);
             }
         }
 
@@ -380,11 +395,21 @@ public static class ConnectionService
     /// confirm it: then the person decides whether to disconnect <paramref name="onlyHere"/>. A server that does not take the key any more has disconnected this computer already. When the open
     /// connection goes, the oldest of the others opens.
     /// </summary>
-    public static async Task<bool> DisconnectAsync(Guid id, bool onlyHere = false, CancellationToken ct = default)
+    /// <param name="id">The connection.</param>
+    /// <param name="onlyHere">Whether the server confirms it does not matter.</param>
+    /// <param name="discardsDrafts">The person knows that drafts still wait (<see cref="Outbox"/>) and lets them go. Without it the connection stays while there are any.</param>
+    /// <param name="ct">Ends the waiting.</param>
+    /// <exception cref="BusinessException">Drafts still wait.</exception>
+    public static async Task<bool> DisconnectAsync(Guid id, bool onlyHere = false, bool discardsDrafts = false, CancellationToken ct = default)
     {
         if (AppStore.Find(id) is not { } connection)
         {
             return true;
+        }
+
+        if (!discardsDrafts && await Task.Run(() => Outbox.CountOf(id), ct).ConfigureAwait(false) is not (0, false))
+        {
+            throw new BusinessException(T("Hier warten noch Entwürfe, die nicht am Server sind.", "Drafts that are not at the server are still waiting here."));
         }
 
         if (!onlyHere)
@@ -402,6 +427,7 @@ public static class ConnectionService
         Session.End(access => access.ConnectionId == id, () => AppStore.Delete(id));
         await Task.Run(() => DeviceKeys.Delete(connection.KeyId), CancellationToken.None).ConfigureAwait(false);
         await SyncService.ForgetAsync(id).ConfigureAwait(false);
+        await Outbox.ForgetAsync(id).ConfigureAwait(false);
         await Task.Run(DocumentFiles.DeleteOpened, CancellationToken.None).ConfigureAwait(false); // the PDF files somebody opened are of the server too
         Log.Info($"Disconnected from {connection.ServerUrl}{(onlyHere ? " (only here)" : "")}");
         Raise();

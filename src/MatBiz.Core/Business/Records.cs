@@ -412,11 +412,13 @@ public static class Records
         var run = SyncService.Open;
         if (run is not null && !attempt.BelongsTo(run))
         {
-            throw new BusinessException(CoreLanguage.T("Das gehört zu einer anderen Firma, wechsle zuerst dorthin.", "This belongs to another company, switch to it first."));
+            throw OfAnotherCompany;
         }
 
-        return run is not null && SyncService.CanWrite ? run : throw new BusinessException(attempt.Open is null ? ApiErrors.Offline : ApiErrors.MaybeSaved);
+        return run is not null && SyncService.CanWrite ? run : throw (attempt.Open is null ? ApiErrors.NotReached() : new BusinessException(ApiErrors.MaybeSaved));
     }
+
+    internal static BusinessException OfAnotherCompany => new(CoreLanguage.T("Das gehört zu einer anderen Firma, wechsle zuerst dorthin.", "This belongs to another company, switch to it first."));
 
     /// <summary>
     /// Sends one change. When nobody knows what became of it (no answer in time, the connection broke) it goes once more with the same key: the server then answers what it did the first time.
@@ -457,7 +459,8 @@ public static class Records
         }
     }
 
-    private static async Task<JsonElement> SendOnceAsync(MatBizClient client, WriteCall call, CancellationToken ct)
+    /// <summary>One call, once.</summary>
+    internal static async Task<JsonElement> SendOnceAsync(MatBizClient client, WriteCall call, CancellationToken ct)
     {
         using var content = RecordInput.Content(call.Body);
         if (call.Method == HttpMethod.Delete)
@@ -546,7 +549,7 @@ public static class Records
 
     private static BusinessException Unreadable => new(T("Gespeichert, aber diese Version von MatBiz kann die Antwort nicht lesen.", "Saved, but this version of MatBiz can’t read the answer."));
 
-    private static string ChangedMeanwhile => T("Dieser Datensatz wurde inzwischen geändert.", "This record has been changed meanwhile.");
+    internal static string ChangedMeanwhile => T("Dieser Datensatz wurde inzwischen geändert.", "This record has been changed meanwhile.");
 
     private static string SavedAlready => T("Dein erster Versuch ist schon gespeichert.", "Your first try is saved already.");
 
@@ -576,7 +579,7 @@ public static class Records
     }
 
     /// <summary>What a no of the server means for the rest of the program.</summary>
-    private static void Follow(SyncRun run, string what, Exception exception)
+    internal static void Follow(SyncRun run, string what, Exception exception)
     {
         switch (exception)
         {

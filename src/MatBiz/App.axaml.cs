@@ -116,7 +116,7 @@ public partial class App : Application
 
         ModulePages.Register();
         _mainWindow = new MainWindow();
-        _mainWindow.ExitRequested += (_, _) => Dispatcher.UIThread.Post(ExitApplication);
+        _mainWindow.ExitRequested += (_, _) => Dispatcher.UIThread.Post(() => EndingHint.End(_mainWindow, ExitApplication));
         _mainWindow.RestartRequested += (_, _) => Restart();
         _trayIcon = new TrayIcon(this);
         // "Anwendung ins Tray minimieren": the icon only while it is on (Einstellungen › Allgemein changes it at once)
@@ -167,6 +167,7 @@ public partial class App : Application
             return;
         }
 
+        EndingHint.Cancel(); // "Beenden" was a moment ago, and the person is back
         _mainWindow.ShowFromTray();
         navigate?.Invoke(_mainWindow);
     }

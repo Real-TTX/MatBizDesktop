@@ -8,6 +8,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using MatBiz.Core.Business;
 using MatBiz.Core.Models;
+using MatBiz.Pages;
 using MatDesktop;
 
 namespace MatBiz.Controls;
@@ -30,6 +31,8 @@ public sealed class SyncStateRows : UserControl
     private readonly StackPanel _words;
     private readonly Grid _syncedRow;
     private readonly StackPanel _rows;
+    private readonly MatIcon _draftsIcon = Icon("upload");
+    private readonly TextBlock _drafts = Words();
     private bool _isFolded;
 
     public SyncStateRows()
@@ -41,7 +44,12 @@ public sealed class SyncStateRows : UserControl
         _words = new StackPanel { Children = { _state, _host }, VerticalAlignment = VerticalAlignment.Center };
         _server = new StackPanel { Children = { Row(new Panel { Width = 18, Height = 18, VerticalAlignment = VerticalAlignment.Center, Children = { server, _dot } }, _words) } };
         _syncedRow = Row(Icon("refresh"), _synced);
-        _rows = new StackPanel { Spacing = 8, Margin = new Thickness(13, 8, 8, 8), Children = { _server, _syncedRow } };
+        DraftsButton = new Button
+        {
+            Content = Row(_draftsIcon, _drafts), Padding = new Thickness(5, 4), Margin = new Thickness(-5, -2, 0, -4), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, IsVisible = false,
+        }.Themed("MatButton.Ghost");
+        DraftsButton.Click += (_, _) => Ui.MainOf(this)?.ShowOutbox();
+        _rows = new StackPanel { Spacing = 8, Margin = new Thickness(13, 8, 8, 8), Children = { _server, _syncedRow, DraftsButton } };
         Content = _rows;
         _timer.Tick += (_, _) => Refresh();
         SizeChanged += (_, e) =>
@@ -70,6 +78,14 @@ public sealed class SyncStateRows : UserControl
 
     internal string? DotColour { get; private set; }
 
+    /// <summary>"3 Entwürfe warten": the page of the drafts that are not at the server. Only there while there are some, red when one needs the person.</summary>
+    internal Button DraftsButton { get; }
+
+    /// <summary>What it says; null while it is hidden.</summary>
+    internal string? DraftsText => DraftsButton.IsVisible ? _drafts.Text : null;
+
+    internal bool AreDraftsStuck { get; private set; }
+
     /// <summary>The time goes on (the timer; the tests).</summary>
     internal void Refresh()
     {
@@ -84,6 +100,7 @@ public sealed class SyncStateRows : UserControl
         SyncService.StatusChanged += OnChanged;
         ConnectionService.Changed += OnChanged;
         Session.Changed += OnChanged;
+        Outbox.Changed += OnChanged;
         _timer.Start();
     }
 
@@ -93,6 +110,7 @@ public sealed class SyncStateRows : UserControl
         SyncService.StatusChanged -= OnChanged;
         ConnectionService.Changed -= OnChanged;
         Session.Changed -= OnChanged;
+        Outbox.Changed -= OnChanged;
     }
 
     private void OnChanged(object? sender, EventArgs e) => Ui.Post(Load);
@@ -133,8 +151,25 @@ public sealed class SyncStateRows : UserControl
         _syncedRow.IsVisible = !IsFolded && synced.Length > 0;
         _synced.Text = Bounds.Width < RoomForAll && ago is not null && synced.EndsWith(ago, StringComparison.Ordinal) ? char.ToUpper(ago[0], CultureInfo.CurrentCulture) + ago[1..] : synced;
         Text = $"{_state.Text} {_host.Text}" + (synced.Length > 0 ? $"\n{synced}" : "");
-        ToolTip.SetTip(_rows, Text); // a long name of a server ends in dots
+        ShowDrafts();
+        ToolTip.SetTip(_server, Text); // a long name of a server ends in dots
         AutomationProperties.SetName(this, Text.Replace("\n", ", ", StringComparison.Ordinal));
+    }
+
+    private void ShowDrafts()
+    {
+        var entries = Outbox.Entries();
+        var isTroubled = Outbox.Trouble is not null;
+        DraftsButton.IsVisible = entries.Count > 0 || isTroubled;
+        AreDraftsStuck = isTroubled || entries.Any(entry => !entry.IsWaiting);
+        _drafts.IsVisible = !IsFolded;
+        _drafts.Text = entries.Count > 0 ? OutboxViews.CountText(entries.Count) : OutboxViews.Title;
+        _drafts.Use(TextBlock.ForegroundProperty, AreDraftsStuck ? "Mat.DangerText" : "Mat.Text");
+        _draftsIcon.Icon = AreDraftsStuck ? "alert" : "upload";
+        _draftsIcon.Use(MatIcon.ForegroundProperty, AreDraftsStuck ? "Mat.DangerText" : "Mat.TextMuted");
+        var name = AreDraftsStuck && entries.Count > 0 ? $"{_drafts.Text}, {T("einer braucht dich", "one needs you")}" : _drafts.Text;
+        ToolTip.SetTip(DraftsButton, name);
+        AutomationProperties.SetName(DraftsButton, name);
     }
 
     private static TextBlock Words()

@@ -108,6 +108,9 @@
                     </Button>
                   </StackPanel>
                 </mat:MatSettingRow>
+                <mat:MatSettingRow Title="{mat:T 'Entwürfe ohne Netz erlauben', 'Allow drafts offline'}" Description="{mat:T 'Angebote, Aufträge und Rechnungen warten dann hier, bis der Server wieder da ist.', 'Quotes, orders and invoices then wait here until the server is back.'}">
+                  <ToggleSwitch x:Name="OfflineDraftsSwitch" OnContent="" OffContent="" AutomationProperties.Name="{mat:T 'Entwürfe ohne Netz erlauben', 'Allow drafts offline'}" />
+                </mat:MatSettingRow>
                 <mat:MatSettingRow Title="{mat:T 'Scanner erkennen', 'Recognize scanner'}" Description="{mat:T 'So schnell und so lang muss ein Code kommen, damit er als Scan gilt.', 'How fast and how long a code has to be to count as a scan.'}">
                   <StackPanel Orientation="Horizontal" Spacing="10">
                     <ComboBox x:Name="ScanGapChoice" Width="110" AutomationProperties.Name="{mat:T 'Höchstens so lange zwischen zwei Zeichen', 'At most this long between two characters'}" ToolTip.Tip="{mat:T 'Höchstens so lange zwischen zwei Zeichen', 'At most this long between two characters'}" />

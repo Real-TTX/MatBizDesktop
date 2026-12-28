@@ -46,6 +46,7 @@ public partial class SettingsPage : UserControl
         LanguageRow.LanguageChanged += (_, language) => Apply(() => SettingsService.Update(settings => settings with { Language = language }));
         LanguageRow.RestartRequested += (_, _) => Ui.MainOf(this)?.Restart();
         NoticeSwitch.IsCheckedChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { ShowNotices = NoticeSwitch.IsChecked == true }));
+        OfflineDraftsSwitch.IsCheckedChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { AllowOfflineDrafts = OfflineDraftsSwitch.IsChecked == true }));
         ScanGapChoice.SelectionChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { ScanGapMilliseconds = NumberOf(ScanGapChoice, settings.ScanGapMilliseconds) }));
         ScanLengthChoice.SelectionChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { ScanShortestCode = NumberOf(ScanLengthChoice, settings.ScanShortestCode) }));
         PrintingTabItem.Content = PrintingRows = new PrintingSettings();
@@ -132,6 +133,7 @@ public partial class SettingsPage : UserControl
             AutostartSwitch.IsEnabled = AutostartService.IsSupported;
             TraySwitch.IsChecked = settings.MinimizeToTray;
             NoticeSwitch.IsChecked = settings.ShowNotices;
+            OfflineDraftsSwitch.IsChecked = settings.AllowOfflineDrafts;
             ChoiceBox.Set(ScanGapChoice, new[] { 20, 30, 40, 50 }.Append(settings.ScanGapMilliseconds).Distinct().Order().Select(gap => new ChoiceEntry($"{gap}", $"{gap} ms")), $"{settings.ScanGapMilliseconds}");
             ChoiceBox.Set(ScanLengthChoice, new[] { 4, 6, 8, 12 }.Append(settings.ScanShortestCode).Distinct().Order().Select(length => new ChoiceEntry($"{length}", F("{0} Zeichen", "{0} characters", length))), $"{settings.ScanShortestCode}");
             ShowInboxTab();

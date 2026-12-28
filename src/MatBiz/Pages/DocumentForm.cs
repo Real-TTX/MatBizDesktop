@@ -80,6 +80,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
     private readonly StackPanel _history = new() { Spacing = 10 };
     private readonly DocumentSide _side;
     private readonly FreshAnswer _answer;
+    private readonly WaitingDraftBar _waiting = new();
     private DocumentInput _base = new();
     private DocumentInput? _start;
     private IReadOnlyList<PaymentTermDto>? _terms;
@@ -209,7 +210,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
         }
 
         AddHandler(KeyDownEvent, OnPreviewKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-        Load(id, content);
+        Load(id, new DockPanel { Children = { Ui.Docked(_waiting, Dock.Top), content } });
         _answer = new FreshAnswer(this, LoadAsync);
     }
 
@@ -266,6 +267,9 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
 
     internal DocumentDto? Document => Record;
 
+    /// <summary>What it says about a draft that waits here.</summary>
+    internal WaitingDraftBar WaitingBar => _waiting;
+
     protected override string MissingText => _isAnswered ? T("Dieser Beleg ist nicht hier", "This document is not here") : T("Wird geladen …", "Loading …");
 
     protected override string MissingReason => !_isAnswered ? "" : SyncService.Status.CanWrite ? T("Er ist gelöscht.", "It is deleted.")
@@ -273,7 +277,17 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
 
     protected override string? WebUrl => Record is { } document ? DocumentService.WebUrlOf(document.TypeId, document.Id) : null;
 
-    protected override string? ReasonNotToSave => Record is null or { Phase: DocumentPhase.Draft } ? null
+    /// <summary>The draft waits here for the server, or the server did not take it; null: it is a document like any other.</summary>
+    private OutboxEntry? Waiting => IsAtHome && Record is { } record ? Outbox.ShownOf(record.Id) : null;
+
+    protected override bool CanWait => SyncService.CanSaveDraft(_type.Type) && IsDraft && (Record is not { } record || Outbox.EntryOf(record.Id) is not { State: OutboxState.Conflict });
+
+    protected override string WaitingText => Waiting is null ? base.WaitingText : ""; // the bar of the draft says more
+
+    protected override bool CanDelete => Waiting is { } entry ? entry.Operation == OutboxOperation.Create && !Outbox.IsOnTheWay(entry) : base.CanDelete;
+
+    protected override string? ReasonNotToSave => Waiting is { State: OutboxState.Sent } ? Outbox.IsSent
+        : Record is null or { Phase: DocumentPhase.Draft } ? null
         : Record.TypeId == DocumentKinds.Invoice && Record.Phase == DocumentPhase.Issued
             ? T("Der Beleg ist festgeschrieben, korrigiert wird mit einer Gutschrift.", "The document is final, corrections are made with a credit note.")
             : T("Der Beleg ist festgeschrieben.", "The document is final.");
@@ -314,20 +328,10 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
     {
         var isFirstTime = record is not null && _base.Id is null && _start is not null;
         _base = record is null ? _start ?? new DocumentInput { DocumentDate = AppClock.Today } : DocumentService.InputOf(record);
-        Page.Title = record is null ? _type.NewText?.Invoke() ?? _type.Name() : $"{DocumentService.NameOf(record.TypeId, record.Kind)} {record.Number ?? T("(Entwurf)", "(draft)")}";
-        Page.Subtitle = record is null ? null : string.Join(" · ", new[]
-        {
-            record.Contact?.Name is { Length: > 0 } name ? F("an {0}", "to {0}", name) : null,
-            F("vom {0}", "of {0}", Formats.Date(record.DocumentDate)),
-            DocumentService.DeliveryDateOf(_type.Type, record.Fields) is not { } delivery ? null : _type.IsPurchase ? F("erwartet am {0}", "expected on {0}", Formats.Date(delivery)) : F("Lieferung bis {0}", "delivery by {0}", Formats.Date(delivery)),
-            record.DueDate is { } due && _type.HasDueDate ? F("fällig am {0}", "due {0}", Formats.Date(due)) : null,
-            record.ValidUntil is { } until && _type.HasValidUntil ? F("gültig bis {0}", "valid until {0}", Formats.Date(until)) : null,
-        }.OfType<string>());
-        _pill.Content = record is null ? null : DocumentParts.Pill(DocumentService.RowOf(record.Id) is { } row ? DocumentService.LookOf(row)
-            : DocumentService.LookOf(record.TypeId, record.State, record.StateLabel, record.LastSentDate is not null), isLarge: true);
+        ShowHead(record);
         Put(_base);
         Tabs.IsEnabled = record is not null || _start is not null;
-        _previewTab.IsVisible = _historyTab.IsVisible = record is not null;
+        ShowTabs();
         _receiptTab.IsVisible = _type.IsPurchase && PurchasingService.CanReceive && record is { Phase: not DocumentPhase.Draft };
         SetReadOnly(!IsDraft, Lines); // the lines can always be read and opened, they know themselves what can be changed
         if (IsDraft)
@@ -361,6 +365,44 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
         ShowPaper();
     }
 
+    /// <summary>Title and state: they follow the record also while somebody types.</summary>
+    private void ShowHead(DocumentDto? record)
+    {
+        Page.Title = record is null ? _type.NewText?.Invoke() ?? _type.Name() : $"{DocumentService.NameOf(record.TypeId, record.Kind)} {record.Number ?? T("(Entwurf)", "(draft)")}";
+        Page.Subtitle = record is null ? null : string.Join(" · ", new[]
+        {
+            record.Contact?.Name is { Length: > 0 } name ? F("an {0}", "to {0}", name) : null,
+            F("vom {0}", "of {0}", Formats.Date(record.DocumentDate)),
+            DocumentService.DeliveryDateOf(_type.Type, record.Fields) is not { } delivery ? null : _type.IsPurchase ? F("erwartet am {0}", "expected on {0}", Formats.Date(delivery)) : F("Lieferung bis {0}", "delivery by {0}", Formats.Date(delivery)),
+            record.DueDate is { } due && _type.HasDueDate ? F("fällig am {0}", "due {0}", Formats.Date(due)) : null,
+            record.ValidUntil is { } until && _type.HasValidUntil ? F("gültig bis {0}", "valid until {0}", Formats.Date(until)) : null,
+        }.OfType<string>());
+        _pill.Content = record is null ? null : DocumentParts.Pill(DocumentService.RowOf(record.Id) is { } row ? DocumentService.LookOf(row)
+            : DocumentService.LookOf(record.TypeId, record.State, record.StateLabel, record.LastSentDate is not null), isLarge: true);
+    }
+
+    /// <summary>The server draws the preview, so a draft it does not have yet has none.</summary>
+    private void ShowTabs()
+    {
+        _historyTab.IsVisible = Record is not null;
+        _previewTab.IsVisible = Record is not null && Waiting is null;
+        if (Tabs.SelectedItem == _previewTab && !_previewTab.IsVisible && Record is not null)
+        {
+            Tabs.SelectedItem = _lineTab;
+        }
+    }
+
+    /// <summary>The draft arrived while somebody typed on: it is an ordinary one now, and what is typed goes onto it. When somebody else changed it there since, saving says so.</summary>
+    protected override void FollowBehindInput(DocumentDto? now)
+    {
+        if (now is not null && Record is { } shown && Outbox.HasBecome(shown, now))
+        {
+            Renew(now);
+            ShowHead(now);
+            ShowSide();
+        }
+    }
+
     protected override async Task<bool> SettleInputAsync()
     {
         var wasConverting = !_pricing.IsCompleted;
@@ -392,6 +434,12 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
             return;
         }
 
+        if (Waiting is not null)
+        {
+            Page.Message.Show(T("Auf diesem Computer gespeichert.", "Saved on this computer."), MatInfoSeverity.Success);
+            return;
+        }
+
         base.SaySaved();
     }
 
@@ -412,11 +460,13 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
             throw new BusinessException(_type.IsPurchase ? T("Wähle den Lieferanten aus der Liste.", "Choose the supplier from the list.") : T("Wähle den Kunden aus der Liste.", "Choose the customer from the list."), "contactId");
         }
 
-        return await DocumentService.SaveDraftAsync(_type.Type, id, Read(isExact: true), revision, Attempt);
+        return await DocumentService.SaveDraftAsync(_type.Type, id, Read(isExact: true), revision, Attempt, Record);
     }
 
     protected override (string Title, string Message) QuestionBeforeDeleting(DocumentDto record) =>
-        (T("Entwurf löschen?", "Delete the draft?"), record.Number is { } number ? F("Die Nummer {0} wird nicht wieder vergeben.", "The number {0} is not given out again.", number)
+        (T("Entwurf löschen?", "Delete the draft?"), Waiting is { } entry ? entry.State == OutboxState.Sent ? T("Vielleicht ist er schon am Server angekommen, dann bleibt er dort.", "It may have arrived at the server already, then it stays there.")
+                : T("Er steht nur auf diesem Computer und ist danach weg.", "It is only on this computer and is gone after that.")
+            : record.Number is { } number ? F("Die Nummer {0} wird nicht wieder vergeben.", "The number {0} is not given out again.", number)
             : T("Der Entwurf hat noch keine Nummer und fehlt danach nirgends.", "The draft has no number yet and leaves no gap."));
 
     protected override Task<DocumentDto?> DeleteAsync(DocumentDto record, WriteAttempt attempt, Action<string> said) =>
@@ -429,6 +479,8 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
         DeleteButton.IsVisible = DeleteButton.IsVisible && IsDraft;
         if (_side is not null) // the frame asks once before the parts are made
         {
+            _waiting.Show(IsAtHome && Record is { } record ? Outbox.EntryOf(record.Id) : null);
+            ShowTabs();
             Calculate();
             ShowActions(); // the person may have other rights by now
             RefreshActions();
@@ -662,7 +714,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
         var canChange = CanChange && IsDraft && Tabs.IsEnabled;
         Lines.Currency = Currency;
         Lines.Show(rows, showsTax ?? Lines.ShowsTax, canChange, canChange && !IsCounter, chosen);
-        _scanHint.IsVisible = canChange && !IsCounter;
+        _scanHint.IsVisible = canChange && !IsCounter && SyncService.CanWrite; // the prices of a scanned item come from the server
         _lineCount.Text = (rows.Count == 1 ? T("1 Position", "1 line") : F("{0} Positionen", "{0} lines", rows.Count))
             + " · " + (input.PriceMode == PriceMode.Gross ? T("Preise brutto", "gross prices") : T("Preise netto", "net prices"));
     }
@@ -701,6 +753,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
                 var now = Read(isExact: false);
                 _open = null;
                 PutContact(DocumentAnswers.WithContact(asked, now, its, UsualTerms), now);
+                SayFromCache();
             }
         }
         catch (BusinessException exception) when (ticket == _asked)
@@ -711,6 +764,15 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
         catch (BusinessException)
         {
             // nobody wants this customer any more
+        }
+    }
+
+    /// <summary>What a customer brings came from the cache: it does not know every address, nor the tax case the server works out.</summary>
+    private void SayFromCache()
+    {
+        if (!SyncService.CanWrite)
+        {
+            Page.Message.Show(T("Prüf Lieferanschrift und Steuerfall, ohne Netz sind sie nicht sicher.", "Check the delivery address and the tax case, they are not certain offline."), MatInfoSeverity.Warning);
         }
     }
 
@@ -840,6 +902,12 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
         if (!IsAtHome || !CanChange || !IsDraft || IsCounter)
         {
             Page.Message.Show(ReasonNotToSave ?? Note ?? Scans.NothingHere, MatInfoSeverity.Warning);
+            return;
+        }
+
+        if (!SyncService.CanWrite)
+        {
+            Page.Message.Show(T("Ohne Server fehlt der Preis zum Scan, leg die Position von Hand an.", "Without the server the price for the scan is missing, add the line by hand."), MatInfoSeverity.Warning);
             return;
         }
 
@@ -1014,6 +1082,10 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
             _start = start;
             Page.Message.Hide();
             ShowAgain();
+            if (_firstContact is not null)
+            {
+                SayFromCache();
+            }
             if (_wantsFocus)
             {
                 _wantsFocus = false;

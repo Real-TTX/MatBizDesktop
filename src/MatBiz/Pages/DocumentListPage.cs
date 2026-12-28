@@ -45,7 +45,7 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         List.Toolbar.SearchBox.Width = 216; // with the details beside it the row has just enough room for all four
         List.Arrange = rows => DocumentService.Arrange(rows, _key, Filter);
         List.Table
-            .AddColumn(T("Nummer", "Number"), "*", row => MatTable.TwoLineCell(row.Number ?? T("Entwurf", "Draft"), Below(row)))
+            .AddColumn(T("Nummer", "Number"), "*", row => MatTable.TwoLineCell(DocumentService.NumberOf(row), Below(row)))
             .AddColumn(Type.PartnerName, "*", row => MatTable.TextCell(row.ContactName ?? "–", isStrong: true))
             .AddColumn(T("Datum", "Date"), "86", row => BizCells.Date(row.DocumentDate));
         if (Type.HasPrices)
@@ -86,7 +86,7 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         DetailButton.Click += (_, _) => _split!.IsDetailOpen = true;
         Page.AddHeaderButton(DetailButton);
         Page.AddHeaderButton(ProposalButton);
-        Note = new OfflineNote(Type.WriteRight);
+        Note = new OfflineNote(Type.WriteRight, offline: () => SyncService.CanSaveDraft(Type.Type) ? OfflineNote.DraftsWait : null);
         Page.SetToolbar(List.Toolbar);
         Page.Body = new DockPanel { Children = { Ui.Docked(Note, Dock.Top), List.Table } };
         Page.SetFooter(new MatActionBar { Children = { NewButton, ReceiveButton, PdfButton, PrintButton, SendButton } }, List.Pager);
@@ -307,9 +307,10 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
             : SyncService.Status is { IsFilling: true } or { State: SyncState.Syncing, LastSync: null } ? T("Wird geladen …", "Loading …")
             : F("Noch keine {0}", "No {0} yet", CoreLanguage.IsGerman ? Type.Plural() : Type.Plural().ToLowerInvariant());
         var chosen = List.Table.SelectedItem;
-        NewButton.IsEnabled = WriteAccess.Has(Type.WriteRight);
-        PdfButton.IsEnabled = PrintButton.IsEnabled = chosen is not null && !_isBusy;
-        ReceiveButton.IsEnabled = chosen is not null && PurchasingService.IsExpected(chosen) && WriteAccess.Has(PurchasingService.ReceiveRight);
+        NewButton.IsEnabled = SyncService.CanSaveDraft(Type.Type);
+        var isAtServer = chosen is not null && Outbox.ShownOf(chosen.Id) is null;
+        PdfButton.IsEnabled = PrintButton.IsEnabled = isAtServer && !_isBusy;
+        ReceiveButton.IsEnabled = chosen is not null && isAtServer && PurchasingService.IsExpected(chosen) && WriteAccess.Has(PurchasingService.ReceiveRight);
         ProposalButton.IsVisible = Type.IsPurchase && Session.HasModule(StockService.Module); // it looks at the reorder levels
         SendButton.IsVisible = Type.CanBeSent;
         SendButton.IsEnabled = DocumentService.SendUrlOf(chosen) is not null;

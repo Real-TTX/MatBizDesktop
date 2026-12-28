@@ -1,0 +1,71 @@
+using Avalonia.Controls;
+using Avalonia.Media;
+using MatBiz.Core.Business;
+using MatBiz.Core.Models;
+using MatBiz.Dialogs;
+using MatDesktop;
+
+namespace MatBiz.Pages;
+
+/// <summary>What the pages say and ask about a draft that waits for the server.</summary>
+internal static class OutboxViews
+{
+    public static string Title => T("Nicht übertragen", "Not transferred");
+
+    public static string MadeNew => T("Als neuer Entwurf angelegt.", "Created as a new draft.");
+
+    /// <summary>A new draft has the moment it was written, a changed one the number or the subject it has at the server.</summary>
+    public static string NameOf(OutboxEntry entry) => entry.Operation == OutboxOperation.Create ? DocumentService.NameOf(entry)
+        : Outbox.DocumentOf(entry) is { } document ? document.Number ?? F("Entwurf vom {0}", "Draft of {0}", Controls.Formats.Date(document.DocumentDate)) : T("Entwurf", "Draft");
+
+    /// <summary>Why the entry is still here.</summary>
+    public static string ReasonOf(OutboxEntry entry) => entry switch
+    {
+        { IsGone: true } => T("Der Beleg wurde am Server gelöscht.", "The document was deleted at the server."),
+        { State: OutboxState.Conflict } => T("Der Beleg wurde am Server inzwischen geändert.", "The document was changed at the server meanwhile."),
+        { Error: { Length: > 0 } error } => error,
+        { State: OutboxState.Sent } when Outbox.IsOnTheWay(entry) => T("Wird gerade gesendet.", "Being sent right now."),
+        { State: OutboxState.Sent } => T("Gesendet, die Antwort des Servers fehlt noch.", "Sent, the answer of the server is still missing."),
+        _ when SyncService.Status.State == SyncState.Lost => T("Zum Senden melde dich unter „Verbindungen“ neu an.", "To send it, sign in again under “Connections”."),
+        _ => T("Geht von selbst, sobald der Server da ist.", "Goes by itself once the server is there."),
+    };
+
+    /// <summary>The reason in two lines at most; the whole of it is its tooltip.</summary>
+    public static TextBlock ReasonCell(OutboxEntry entry)
+    {
+        var cell = MatTable.TextCell(ReasonOf(entry));
+        (cell.TextWrapping, cell.MaxLines, cell.TextTrimming) = (TextWrapping.Wrap, 2, TextTrimming.CharacterEllipsis);
+        ToolTip.SetTip(cell, cell.Text);
+        return cell;
+    }
+
+    public static Button NewButton() => Ui.Button("plus", T("Als neuen Entwurf anlegen", "Create as a new draft"));
+
+    /// <summary>"Verwerfen": asks, and says what is lost. False: it stays.</summary>
+    public static async Task<bool> DiscardAsync(Window? owner, OutboxEntry entry)
+    {
+        var message = entry switch
+        {
+            { State: OutboxState.Sent } => T("Vielleicht ist er schon am Server angekommen, dann bleibt er dort.", "It may have arrived at the server already, then it stays there."),
+            { Operation: OutboxOperation.Update, IsGone: false } => T("Deine Änderungen sind dann weg, am Server bleibt der Beleg, wie er ist.", "Your changes are gone then, at the server the document stays as it is."),
+            _ => T("Er steht nur auf diesem Computer und ist danach weg.", "It is only on this computer and is gone after that."),
+        };
+        if (!await ConfirmDialog.AskAsync(owner, T("Entwurf verwerfen?", "Discard the draft?"), message, T("Verwerfen", "Discard"), isDestructive: true))
+        {
+            return false;
+        }
+
+        await Outbox.DiscardAsync(entry.Id);
+        return true;
+    }
+
+    /// <summary>„3 Entwürfe warten“</summary>
+    public static string CountText(int count) => count == 1 ? T("1 Entwurf wartet", "1 draft is waiting") : F("{0} Entwürfe warten", "{0} drafts are waiting", count);
+
+    /// <summary>Whether what waits in a connection may go with it. <paramref name="count"/> 0: there is a file nobody can read here.</summary>
+    public static Task<bool> AskToDropAllAsync(Window? owner, int count, string host, string confirm) => ConfirmDialog.AskAsync(owner,
+        count == 0 ? T("Wartende Entwürfe verwerfen?", "Discard waiting drafts?") : count == 1 ? T("1 Entwurf wartet noch", "1 draft is still waiting") : F("{0} Entwürfe warten noch", "{0} drafts are still waiting", count),
+        count == 0 ? F("Hier liegen Entwürfe für {0}, die MatBiz nicht lesen kann, danach sind sie weg.", "There are drafts for {0} here that MatBiz can’t read, after this they are gone.", host)
+            : count == 1 ? F("Er ist noch nicht bei {0} und danach weg.", "It is not at {0} yet and is gone after this.", host) : F("Sie sind noch nicht bei {0} und danach weg.", "They are not at {0} yet and are gone after this.", host),
+        confirm, isDestructive: true, icon: "logout");
+}

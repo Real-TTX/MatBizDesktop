@@ -27,6 +27,7 @@ public partial class MainWindow : MatWindow
     private readonly TodayPage _today = new();
     private readonly Lazy<SearchPage> _search = new(() => new SearchPage());
     private readonly Lazy<ConnectionsPage> _connections = new(() => new ConnectionsPage());
+    private readonly Lazy<OutboxPage> _outbox = new(() => new OutboxPage());
     private readonly Lazy<SettingsPage> _settings = new(() => new SettingsPage());
     private readonly Lazy<AboutPage> _about = new(() => new AboutPage());
     private readonly DispatcherTimer _sizeTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
@@ -151,7 +152,7 @@ public partial class MainWindow : MatWindow
     public string CurrentKey => _place.Key;
 
     /// <summary>The menu or the open page waits for the server (the pictures and the tests wait for them).</summary>
-    internal bool IsLoading => _menu.IsAsking || _place.Page is TodayPage { IsLoading: true } or SearchPage { IsLoading: true } or FormPage { IsLoading: true } or DocumentListPage { IsLoading: true };
+    internal bool IsLoading => _menu.IsAsking || _place.Page is TodayPage { IsLoading: true } or SearchPage { IsLoading: true } or FormPage { IsLoading: true } or DocumentListPage { IsLoading: true } or OutboxPage { IsLoading: true } or DocumentComparePage { IsLoading: true };
 
     /// <summary>Something is typed that nobody saved, on the open page or on one "Zurück" leads to. Whatever ends MatBiz asks here first.</summary>
     internal bool HasUnsavedInput => PlaceWithInput is not null;
@@ -250,6 +251,9 @@ public partial class MainWindow : MatWindow
             case NavKeys.Connections:
                 Go(new Place(key, _connections.Value, null));
                 break;
+            case NavKeys.Outbox:
+                Go(new Place(key, _outbox.Value, null));
+                break;
             case NavKeys.Settings:
                 Go(new Place(key, _settings.Value, null));
                 break;
@@ -309,6 +313,9 @@ public partial class MainWindow : MatWindow
     public void ShowToday() => Show(NavKeys.Today);
 
     public void ShowConnections() => Show(NavKeys.Connections);
+
+    /// <summary>The drafts that wait for the server; with an <paramref name="entry"/> in conflict both versions of it. "Zurück" leads to the page before, also to a form with input.</summary>
+    public void ShowOutbox(Guid? entry = null) => GoTo(new Place(NavKeys.Outbox, entry is { } known ? new DocumentComparePage(known) : _outbox.Value, null), isRemembered: true);
 
     /// <summary>The form of a connection; null connects a server.</summary>
     public void ShowConnection(Guid? id) => Go(new Place(NavKeys.Connections, new ConnectionForm(id), null));

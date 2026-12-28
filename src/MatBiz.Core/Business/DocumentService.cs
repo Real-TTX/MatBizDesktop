@@ -79,12 +79,12 @@ public static class DocumentService
     public static IReadOnlyList<InvoiceListItem> List(string menuKey, DocumentFilter? filter = null)
     {
         var wanted = filter ?? new DocumentFilter();
-        return [.. Arrange(DocumentKinds.ListedAt(menuKey).SelectMany(type => Cache.All<InvoiceListItem>(type.Type)).Where(row => Matches(row, wanted.Search)), menuKey, wanted)];
+        return [.. Arrange(DocumentKinds.ListedAt(menuKey).SelectMany(RowsOf).Where(row => Matches(row, wanted.Search)), menuKey, wanted)];
     }
 
     /// <summary>The documents of a contact, the newest first, whatever their type.</summary>
     public static IReadOnlyList<InvoiceListItem> OfContact(Guid contact) =>
-        [.. Newest(DocumentKinds.All.SelectMany(type => Cache.All<InvoiceListItem>(type.Type)).Where(row => row.ContactId == contact))];
+        [.. Newest(DocumentKinds.All.SelectMany(RowsOf).Where(row => row.ContactId == contact))];
 
     /// <summary>The choices and the order of a list, without its search.</summary>
     public static IEnumerable<InvoiceListItem> Arrange(IEnumerable<InvoiceListItem> rows, string menuKey, DocumentFilter filter)
@@ -134,7 +134,21 @@ public static class DocumentService
     public static string TitleOf(InvoiceListItem row)
     {
         ArgumentNullException.ThrowIfNull(row);
-        return row.Number is { Length: > 0 } number ? number : row.Subject is { Length: > 0 } subject ? F("Entwurf: {0}", "Draft: {0}", subject) : T("Entwurf", "Draft");
+        return row.Number is { Length: > 0 } number ? number : Outbox.ShownOf(row.Id) is { Operation: OutboxOperation.Create } ? NumberOf(row) : row.Subject is { Length: > 0 } subject ? F("Entwurf: {0}", "Draft: {0}", subject) : T("Entwurf", "Draft");
+    }
+
+    /// <summary>The number as a list shows it. A draft that is not at the server yet has the moment it was written instead, for there may be several.</summary>
+    public static string NumberOf(InvoiceListItem row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        return row.Number is { Length: > 0 } number ? number : Outbox.ShownOf(row.Id) is { Operation: OutboxOperation.Create } entry ? NameOf(entry) : T("Entwurf", "Draft");
+    }
+
+    /// <summary>What a draft is called that was written without the server.</summary>
+    public static string NameOf(OutboxEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return F("Entwurf vom {0}", "Draft of {0}", entry.CreatedAt.ToLocalTime().ToString(CoreLanguage.IsGerman ? "dd.MM.yyyy, HH:mm" : "d MMM yyyy, HH:mm", System.Globalization.CultureInfo.CurrentCulture));
     }
 
     /// <summary>The word for a document: an invoice that takes a whole other one back has one of its own.</summary>
@@ -142,13 +156,27 @@ public static class DocumentService
         ? T("Stornorechnung", "Cancellation invoice")
         : DocumentKinds.Find(type)?.Name() ?? OtherNameOf(type);
 
-    /// <summary>The state as the pill of a list: overdue and sent are none of the server's states, and what a person wants to know first.</summary>
+    /// <summary>The state as the pill of a list: what waits here comes first, overdue and sent are none of the server's states, and what a person wants to know first.</summary>
     public static DocumentStateLook LookOf(InvoiceListItem row)
     {
         ArgumentNullException.ThrowIfNull(row);
-        return IsOverdue(row)
+        return Outbox.ShownOf(row.Id) is { } entry ? LookOf(entry)
+            : IsOverdue(row)
             ? new DocumentStateLook(row.State, T("Überfällig", "Overdue"), DocumentTone.Danger, "alert")
             : LookOf(row.TypeId, row.State, null, row.LastSentDate is not null);
+    }
+
+    /// <summary>How far a draft is that was written without the server.</summary>
+    public static DocumentStateLook LookOf(OutboxEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return entry switch
+        {
+            { IsGone: true } => new DocumentStateLook("gone", T("Am Server gelöscht", "Deleted at the server"), DocumentTone.Danger, "x-circle"),
+            { State: OutboxState.Conflict } => new DocumentStateLook("conflict", T("Inzwischen geändert", "Changed meanwhile"), DocumentTone.Danger, "alert"),
+            { State: OutboxState.Refused } => new DocumentStateLook("refused", T("Nicht angenommen", "Not accepted"), DocumentTone.Danger, "x-circle"),
+            _ => new DocumentStateLook("waiting", T("Wartet auf Abgleich", "Waiting for sync"), DocumentTone.Warning, "clock"),
+        };
     }
 
     public static DocumentStateLook LookOf(string type, string state, string? label, bool isSent) => DocumentKinds.Find(type) is not { } known
@@ -170,20 +198,23 @@ public static class DocumentService
     /// <summary>The count at a menu entry: quotes without an answer, orders nobody confirmed, invoices that are overdue, purchases whose goods have not all come.</summary>
     public static int CountAt(string menuKey) => menuKey switch
     {
-        DocumentKinds.QuotesKey => Cache.All<InvoiceListItem>(DocumentKinds.Quote).Count(row => row.State == QuoteStates.Sent),
-        DocumentKinds.OrdersKey => Cache.All<InvoiceListItem>(DocumentKinds.Order).Count(row => row.State == OrderStates.Open),
-        DocumentKinds.InvoicesKey => Cache.All<InvoiceListItem>(DocumentKinds.Invoice).Count(IsOverdue),
-        DocumentKinds.PurchasesKey => Cache.All<InvoiceListItem>(DocumentKinds.PurchaseOrder).Count(PurchasingService.IsExpected),
+        DocumentKinds.QuotesKey => RowsOf(DocumentKinds.Of(DocumentKinds.Quote)).Count(row => row.State == QuoteStates.Sent),
+        DocumentKinds.OrdersKey => RowsOf(DocumentKinds.Of(DocumentKinds.Order)).Count(row => row.State == OrderStates.Open),
+        DocumentKinds.InvoicesKey => RowsOf(DocumentKinds.Of(DocumentKinds.Invoice)).Count(IsOverdue),
+        DocumentKinds.PurchasesKey => RowsOf(DocumentKinds.Of(DocumentKinds.PurchaseOrder)).Count(PurchasingService.IsExpected),
         _ => 0,
     };
 
     // ---------------------------------------------------------------------------------------------------------------- one document
 
     /// <summary>The row of a document; null: this computer does not know it.</summary>
-    public static InvoiceListItem? RowOf(Guid id) => DocumentKinds.All.Select(type => Cache.Find<InvoiceListItem>(id, type.Type)).FirstOrDefault(row => row is not null);
+    public static InvoiceListItem? RowOf(Guid id) => Outbox.ShownOf(id) is { } waiting && RowOf(waiting) is { } its ? its
+        : DocumentKinds.All.Select(type => Cache.Find<InvoiceListItem>(id, type.Type)).FirstOrDefault(row => row is not null);
 
-    /// <summary>The whole document, as it was when somebody opened it here last; null: nobody did (<see cref="FreshAsync"/>).</summary>
-    public static DocumentDto? Find(Guid id, string type) => Cache.Find<DocumentDto>(id, DocumentKinds.Of(type).FullType);
+    /// <summary>
+    /// The whole document, as it was when somebody opened it here last; null: nobody did (<see cref="FreshAsync"/>). What was changed without the server and waits (<see cref="Outbox"/>) comes first.
+    /// </summary>
+    public static DocumentDto? Find(Guid id, string type) => WaitingOf(id, type) ?? Cache.Find<DocumentDto>(id, DocumentKinds.Of(type).FullType);
 
     /// <summary>A line of a document somebody opened here; null: this computer does not know it.</summary>
     public static DocumentLineDto? LineOf(Guid line) =>
@@ -192,9 +223,19 @@ public static class DocumentService
     /// <summary>The document as the server has it now. It is a question, not a change: the state says when there is no answer.</summary>
     public static async Task<ServerAnswer<DocumentDto>> FreshAsync(Guid id, string type, CancellationToken ct = default)
     {
+        if (WaitingOf(id, type) is { } waiting)
+        {
+            return new ServerAnswer<DocumentDto>(AnswerState.Here, waiting); // the server knows other words, or none
+        }
+
         var known = DocumentKinds.Of(type);
         var run = SyncService.Open;
         var answer = await ShellService.AskAsync($"{known.Path}/{id:D}", DocumentJson.Default.DocumentDto, ct).ConfigureAwait(false);
+        if (WaitingOf(id, type) is { } changed)
+        {
+            return new ServerAnswer<DocumentDto>(AnswerState.Here, changed); // changed here while the answer was on its way
+        }
+
         // the same once more is no news: the pages ask again whenever something changed
         if (answer is { State: AnswerState.Here, Value: { } document } && !(Find(id, type) is { } here && here.Revision >= document.Revision && Cache.IsSame(here, document)))
         {
@@ -205,15 +246,20 @@ public static class DocumentService
     }
 
     /// <summary>The documents before and after it.</summary>
-    public static Task<ServerAnswer<DocumentChainDto>> ChainAsync(Guid id, string type, CancellationToken ct = default) =>
-        ShellService.AskAsync($"{DocumentKinds.Of(type).Path}/{id:D}/chain", DocumentJson.Default.DocumentChainDto, ct);
+    public static Task<ServerAnswer<DocumentChainDto>> ChainAsync(Guid id, string type, CancellationToken ct = default) => Outbox.ShownOf(id) is { Operation: OutboxOperation.Create }
+        ? Task.FromResult(new ServerAnswer<DocumentChainDto>(AnswerState.Here, new DocumentChainDto([], [], [])))
+        : ShellService.AskAsync($"{DocumentKinds.Of(type).Path}/{id:D}/chain", DocumentJson.Default.DocumentChainDto, ct);
 
     /// <summary>What of each line has not become a document of another type yet.</summary>
     public static Task<ServerAnswer<List<DocumentOpenQuantity>>> OpenQuantitiesAsync(Guid id, string type, string target, CancellationToken ct = default) =>
         ShellService.AskAsync($"{DocumentKinds.Of(type).Path}/{id:D}/open-quantities?target={Uri.EscapeDataString(target)}", DocumentJson.Default.ListDocumentOpenQuantity, ct);
 
-    /// <summary>The terms of payment the company offers.</summary>
-    public static Task<ServerAnswer<List<PaymentTermDto>>> PaymentTermsAsync(CancellationToken ct = default) => ShellService.AskAsync("payment-terms", DocumentJson.Default.ListPaymentTermDto, ct);
+    /// <summary>The terms of payment the company offers; without the server the ones it offered last.</summary>
+    public static async Task<ServerAnswer<List<PaymentTermDto>>> PaymentTermsAsync(CancellationToken ct = default)
+    {
+        var answer = await ShellService.AskAsync("payment-terms", DocumentJson.Default.ListPaymentTermDto, ct).ConfigureAwait(false);
+        return answer.State == AnswerState.NotReached && Outbox.IsAllowed && Lookups.PaymentTerms is { } known ? new ServerAnswer<List<PaymentTermDto>>(AnswerState.Here, [.. known]) : answer;
+    }
 
     /// <summary>The address of the server's page of a document.</summary>
     public static string? WebUrlOf(string type, Guid id) => ShellService.WebUrlOf(type, id);
@@ -226,16 +272,48 @@ public static class DocumentService
 
     /// <summary>
     /// What a new document starts with, as the company set it: the server says it (texts, terms, the days a quote is good for, everything of the contact). <paramref name="copyOf"/>: the words and
-    /// the lines of another one.
+    /// the lines of another one. Without the server a draft that may wait starts with what is known of it (<see cref="OfflineDrafts"/>); a copy needs the server.
     /// </summary>
     /// <exception cref="BusinessException">The server did not say it.</exception>
     public static async Task<DocumentInput> NewAsync(string type, Guid? contact = null, Guid? copyOf = null, WriteAttempt? attempt = null, CancellationToken ct = default)
     {
         var known = DocumentKinds.Of(type);
+        if (!SyncService.CanWrite && copyOf is null && SyncService.CanSaveDraft(type))
+        {
+            return OfflineDrafts.Start(type, contact);
+        }
+
         WriteAccess.Demand(known.WriteRight, attempt ?? new WriteAttempt());
-        var start = await AskAsync($"{known.Path}/prepare", new PrepareInput(contact, CopyOf: copyOf), DocumentJson.Default.PrepareInput, DocumentJson.Default.DocumentInput, ct).ConfigureAwait(false);
+        if (copyOf is { } original)
+        {
+            Outbox.DemandArrived(original);
+        }
+
+        DocumentInput start;
+        try
+        {
+            start = await AskAsync($"{known.Path}/prepare", new PrepareInput(contact, CopyOf: copyOf), DocumentJson.Default.PrepareInput, DocumentJson.Default.DocumentInput, ct).ConfigureAwait(false);
+        }
+        catch (BusinessException exception) when (exception.IsNotReached && copyOf is null && Outbox.CanKeep(known))
+        {
+            return OfflineDrafts.Start(type, contact); // the way to the server broke just now
+        }
+
         // the lines of a copy come without ids; the server keeps the ones given here, and the pages tell the lines apart by them
         return start with { Lines = [.. (start.Lines ?? []).Select(line => line.Id is null ? line with { Id = Guid.CreateVersion7() } : line)] };
+    }
+
+    /// <summary>What an empty new document starts with, for the day somebody begins one without the server; null: no answer.</summary>
+    internal static async Task<DocumentInput?> BlankAsync(DocumentTypeInfo type, CancellationToken ct)
+    {
+        try
+        {
+            return await AskAsync($"{type.Path}/prepare", new PrepareInput(), DocumentJson.Default.PrepareInput, DocumentJson.Default.DocumentInput, ct).ConfigureAwait(false);
+        }
+        catch (BusinessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>A document as the server wants it back: with everything it holds, also what no page here shows (<see cref="DocumentInput.Fields"/>, the extensions of a line). What is left out would be cleared.</summary>
@@ -465,34 +543,29 @@ public static class DocumentService
         return problems;
     }
 
-    /// <summary>Saves a draft as a whole; without an <paramref name="id"/> a new one.</summary>
+    /// <summary>Saves a draft as a whole; without an <paramref name="id"/> a new one. While the server is away it waits on this computer, where its type allows it (<see cref="Outbox.SaveDraftAsync"/>).</summary>
     /// <param name="type">Its type.</param>
     /// <param name="id">The document; null: a new one.</param>
     /// <param name="input">Everything of it (<see cref="InputOf"/>).</param>
     /// <param name="revision">The state the form was filled with; of no meaning for a new one.</param>
     /// <param name="attempt">The form's.</param>
+    /// <param name="shown">The document the form shows.</param>
     /// <param name="ct">Ends the waiting.</param>
-    public static async Task<DocumentDto> SaveDraftAsync(string type, Guid? id, DocumentInput input, long revision, WriteAttempt attempt, CancellationToken ct = default)
-    {
-        var known = DocumentKinds.Of(type);
-        WriteAccess.Demand(known.WriteRight, attempt);
-        if (id is { } there)
-        {
-            DemandDraft(there, type);
-        }
+    public static Task<DocumentDto> SaveDraftAsync(string type, Guid? id, DocumentInput input, long revision, WriteAttempt attempt, DocumentDto? shown = null, CancellationToken ct = default) =>
+        Outbox.SaveDraftAsync(type, id, input, revision, attempt, shown, ct);
 
-        FieldProblem.Demand(ProblemsOf(input));
-        var words = RecordInput.Of(input, DocumentJson.Default.DocumentInput);
-        return id is { } record
-            ? await Records.SaveAsync<DocumentDto>(record, words, revision, attempt, known.FullType, ct).ConfigureAwait(false)
-            : await Records.CreateAsync<DocumentDto>(words, attempt, known.FullType, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>Deletes a draft. Null: it is gone.</summary>
+    /// <summary>Deletes a draft. Null: it is gone. One that is not at the server yet is only here and goes without it.</summary>
     public static async Task<DocumentDto?> DeleteDraftAsync(string type, Guid id, long revision, WriteAttempt attempt, CancellationToken ct = default)
     {
         var known = DocumentKinds.Of(type);
+        if (Outbox.ShownOf(id) is { Operation: OutboxOperation.Create } waiting)
+        {
+            await Outbox.DiscardAsync(waiting.Id).ConfigureAwait(false);
+            return null;
+        }
+
         WriteAccess.Demand(known.DeleteRight, attempt);
+        Outbox.DemandArrived(id);
         DemandDraft(id, type);
         return await Records.DeleteAsync<DocumentDto>(id, revision, attempt, known.FullType, ct).ConfigureAwait(false);
     }
@@ -525,6 +598,7 @@ public static class DocumentService
     {
         var known = DocumentKinds.Of(type);
         WriteAccess.Demand(known.ReadRight, attempt); // which right an action takes the server knows: it only offers those the person has
+        Outbox.DemandArrived(id);
         return Records.ActionAsync<DocumentDto>(id, action, attempt, RecordInput.Of(new DocumentActionInput(revision, string.IsNullOrWhiteSpace(reason) ? null : reason.Trim()), DocumentJson.Default.DocumentActionInput), known.FullType, ct);
     }
 
@@ -549,6 +623,7 @@ public static class DocumentService
         var (known, wanted) = (DocumentKinds.Of(type), DocumentKinds.Of(target));
         var way = known.Successors.FirstOrDefault(successor => successor.Type == target) ?? throw new InvalidOperationException($"{type} does not become {target}.");
         WriteAccess.Demand(wanted.WriteRight, attempt);
+        Outbox.DemandArrived(id);
         var (path, words) = way.Action is { } action
             ? ($"{known.Path}/{id:D}/{action}", RecordInput.Of(new QuoteToOrderInput(lines), DocumentJson.Default.QuoteToOrderInput))
             : ($"{wanted.Path}/from", RecordInput.Of(new SuccessorInput(target, [id], lines), DocumentJson.Default.SuccessorInput));
@@ -593,6 +668,8 @@ public static class DocumentService
         {
             return new ServerAnswer<DocumentPdf>(AnswerState.Missing);
         }
+
+        Outbox.DemandArrived(id); // the server would draw other words than the page shows
 
         var isKept = row.Phase != DocumentPhase.Draft;
         var folder = isKept ? SyncService.Open?.Files : null;
@@ -641,6 +718,11 @@ public static class DocumentService
             return new ServerAnswer<DocumentSheet>(AnswerState.Missing);
         }
 
+        if (Outbox.ShownOf(id) is not null)
+        {
+            return new ServerAnswer<DocumentSheet>(AnswerState.NotReached); // the server would draw other words than the page shows
+        }
+
         var folder = row.Phase == DocumentPhase.Draft ? null : SyncService.Open?.Files;
         if (await Task.Run(() => DocumentFiles.Page(folder, id, IsAway ? null : row.Revision, page), ct).ConfigureAwait(false) is { } here)
         {
@@ -671,6 +753,7 @@ public static class DocumentService
             return new ServerAnswer<DocumentSheets>(AnswerState.Missing);
         }
 
+        Outbox.DemandArrived(id);
         return await AllPagesAsync(async page =>
         {
             var (state, image, _, pages) = await FileAsync(PreviewPath(type, id, page, PrintDpi), ct).ConfigureAwait(false);
@@ -757,6 +840,25 @@ public static class DocumentService
         };
     }
 
+    /// <summary>The rows of a type: those of the cache, and over them the drafts that wait for the server.</summary>
+    private static IEnumerable<InvoiceListItem> RowsOf(DocumentTypeInfo type)
+    {
+        var rows = Cache.All<InvoiceListItem>(type.Type);
+        if (Outbox.Shown(type.Type) is not { Count: > 0 } waiting || !type.IsReadable)
+        {
+            return rows;
+        }
+
+        var drafts = waiting.Select(entry => RowOf(entry)).OfType<InvoiceListItem>().ToDictionary(row => row.Id);
+        return rows.Where(row => !drafts.ContainsKey(row.Id)).Concat(drafts.Values);
+    }
+
+    private static InvoiceListItem? RowOf(OutboxEntry entry) => Outbox.DocumentOf(entry) is not { } document ? null
+        : Cache.Find<InvoiceListItem>(entry.RecordId, entry.Kind) is var before && document.Number is null && before?.Number is { } number ? RowOf(document with { Number = number }, before, null)
+        : RowOf(document, before, null);
+
+    private static DocumentDto? WaitingOf(Guid id, string type) => Outbox.ShownOf(id) is { } entry && entry.Kind == type ? Outbox.DocumentOf(entry) : null;
+
     /// <summary>A question that takes a body: nothing is changed at the server, so it needs no attempt.</summary>
     private static async Task<TAnswer> AskAsync<TInput, TAnswer>(string path, TInput input, JsonTypeInfo<TInput> inputJson, JsonTypeInfo<TAnswer> json, CancellationToken ct)
     {
@@ -779,7 +881,7 @@ public static class DocumentService
         }
     }
 
-    private static void DemandDraft(Guid id, string type)
+    internal static void DemandDraft(Guid id, string type)
     {
         if ((Find(id, type)?.Phase ?? Cache.Find<InvoiceListItem>(id, type)?.Phase) is { } phase && phase != DocumentPhase.Draft)
         {
@@ -787,7 +889,7 @@ public static class DocumentService
         }
     }
 
-    private static TaxDecision? DecisionOf(DocumentInput input, DocumentLineInput line) => TaxEngine.Decide(
+    internal static TaxDecision? DecisionOf(DocumentInput input, DocumentLineInput line) => TaxEngine.Decide(
         Profile,
         string.IsNullOrWhiteSpace(line.TaxCase) ? string.IsNullOrWhiteSpace(input.TaxCase) ? TaxCaseKeys.Taxable : input.TaxCase : line.TaxCase,
         string.IsNullOrWhiteSpace(line.RateClass) ? TaxRateClasses.Standard : line.RateClass,

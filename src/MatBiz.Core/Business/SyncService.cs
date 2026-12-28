@@ -30,6 +30,11 @@ public static class SyncService
     /// <summary>Records can be changed now. Pages switch their buttons off without it and show <c>OfflineNote</c>; <see cref="Records"/> refuses in any case.</summary>
     public static bool CanWrite => Status.CanWrite;
 
+    /// <summary>
+    /// A draft of this type can be saved now by this person: at the server, or without it on this computer, where it waits (<see cref="Outbox"/>). Everything else needs <see cref="CanWrite"/>.
+    /// </summary>
+    public static bool CanSaveDraft(string kind) => DocumentKinds.Find(kind) is { } type && Session.Can(type.WriteRight) && (CanWrite || Outbox.CanKeep(type));
+
     /// <summary>The bytes the cache of the open company takes on the disk.</summary>
     public static Task<long> SizeAsync() => _run is { } run ? Task.Run(() => CacheStore.SizeOf(run.ConnectionId, run.CompanyId)) : Task.FromResult(0L);
 
@@ -293,6 +298,7 @@ public static class SyncService
         {
             CacheStore.DeleteOrphans(ConnectionService.List);
             DocumentFiles.DeleteOpened();
+            OutboxStore.DeleteLeftOver();
         }
         catch (Exception exception)
         {

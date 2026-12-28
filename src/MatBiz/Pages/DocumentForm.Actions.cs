@@ -69,7 +69,7 @@ internal sealed partial class DocumentForm
     /// <summary>The buttons for the state the document has now.</summary>
     private void ShowActions()
     {
-        var known = Record is null ? "" : string.Join('|', [Record.State, Record.Kind.ToString(), .. Record.Actions.Select(action => action.Action), .. DocumentService.SuccessorsOf(Record).Select(next => next.Type), CanCredit(Record).ToString(), CanCopy.ToString(), CanReceive(Record).ToString()]);
+        var known = Record is null ? "" : string.Join('|', [Record.State, Record.Kind.ToString(), (Waiting is null).ToString(), .. Record.Actions.Select(action => action.Action), .. DocumentService.SuccessorsOf(Record).Select(next => next.Type), CanCredit(Record).ToString(), CanCopy.ToString(), CanReceive(Record).ToString()]);
         if (known == _shownActions)
         {
             return;
@@ -77,7 +77,7 @@ internal sealed partial class DocumentForm
 
         _shownActions = known;
         _actionButtons.Clear();
-        if (Record is not { } document)
+        if (Record is not { } document || Waiting is not null) // nothing can be done with a draft the server does not have
         {
             SetFurtherButtons([], [], []);
             return;
@@ -138,7 +138,7 @@ internal sealed partial class DocumentForm
 
     private void RefreshActions()
     {
-        var isPossible = !IsBusy && IsAtHome && Record is not null;
+        var isPossible = !IsBusy && IsAtHome && Record is not null && Waiting is null;
         foreach (var button in _actionButtons.Values)
         {
             button.IsEnabled = isPossible && SyncService.CanWrite;

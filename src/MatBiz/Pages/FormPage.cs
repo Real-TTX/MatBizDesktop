@@ -47,7 +47,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     protected FormPage(string writeRight, string? deleteRight = null)
     {
         (_writeRight, _deleteRight) = (writeRight, deleteRight);
-        _note = new OfflineNote(writeRight, () => IsForeign ? ForeignText : ReasonNotToSave);
+        _note = new OfflineNote(writeRight, () => IsForeign ? ForeignText : ReasonNotToSave, () => CanWait ? WaitingText : null);
         SaveButton.Click += async (_, _) => await SaveNowAsync();
         BackButton.Click += (_, _) => Ui.MainOf(this)?.GoBack();
         DeleteButton.Click += async (_, _) => await RunDeleteAsync();
@@ -105,6 +105,15 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     /// <summary>A reason of the record itself not to save it (it is locked); null: there is none.</summary>
     protected virtual string? ReasonNotToSave => null;
 
+    /// <summary>What is saved here can wait on this computer while the server is away (<see cref="Outbox"/>).</summary>
+    protected virtual bool CanWait => false;
+
+    /// <summary>What the page says then; empty: nothing, something else says it.</summary>
+    protected virtual string WaitingText => OfflineNote.DraftsWait;
+
+    /// <summary>"Löschen" is possible now.</summary>
+    protected virtual bool CanDelete => _deleteRight is { } right && WriteAccess.Has(right);
+
     /// <summary>
     /// The fields can only be read while they are on their way. For a form that begins anew afterwards or goes on to the next record: what somebody typed meanwhile would belong to neither of the two.
     /// </summary>
@@ -133,7 +142,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
         T("Was du eingegeben hast, ist noch nicht gespeichert.", "What you entered has not been saved yet."), T("Verwerfen", "Discard"), isDestructive: true);
 
     /// <summary>The record can be changed now: also the lists inside the form ask this.</summary>
-    protected bool CanChange => IsAtHome && ReasonNotToSave is null && WriteAccess.Has(_writeRight);
+    protected bool CanChange => IsAtHome && ReasonNotToSave is null && (WriteAccess.Has(_writeRight) || CanWait);
 
     /// <summary>
     /// The question for the parts of the record (<see cref="PartList{T}"/>), asked only in the company the form belongs to: in another one the answer counts as outdated, and what is shown stays.
@@ -245,9 +254,9 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
         BrowserButton.IsVisible = IsThere && WebUrl is not null;
         BrowserButton.IsEnabled = IsAtHome;
         DeleteButton.IsVisible = IsThere;
-        DeleteButton.IsEnabled = !_isBusy && _deleteRight is { } right && IsAtHome && WriteAccess.Has(right);
+        DeleteButton.IsEnabled = !_isBusy && IsAtHome && CanDelete;
         ToolTip.SetShowOnDisabled(DeleteButton, true);
-        ToolTip.SetTip(DeleteButton, _deleteRight is { } needed && IsAtHome && !Session.Can(needed) ? WriteAccess.NoRight : null);
+        ToolTip.SetTip(DeleteButton, _deleteRight is { } needed && IsAtHome && !CanDelete && !Session.Can(needed) ? WriteAccess.NoRight : null);
         _note.Refresh();
     }
 

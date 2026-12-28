@@ -36,7 +36,7 @@ internal static class DocumentParts
         return
         [
             .. chain.Predecessors.Select(Step),
-            new ChainStep(row.TypeId, row.Id, DocumentService.NameOf(row.TypeId, row.Kind), row.Number ?? T("Entwurf", "Draft"), row.DocumentDate, IsCurrent: true, DocumentKinds.Find(row.TypeId)?.Icon ?? "file-text"),
+            new ChainStep(row.TypeId, row.Id, DocumentService.NameOf(row.TypeId, row.Kind), DocumentService.NumberOf(row), row.DocumentDate, IsCurrent: true, DocumentKinds.Find(row.TypeId)?.Icon ?? "file-text"),
             .. chain.Successors.Select(Step),
             .. chain.Counters.Select(Step),
         ];

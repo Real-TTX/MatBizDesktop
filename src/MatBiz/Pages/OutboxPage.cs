@@ -1,0 +1,170 @@
+using Avalonia.Controls;
+using Avalonia.Input;
+using MatBiz.Controls;
+using MatBiz.Core.Business;
+using MatBiz.Core.Models;
+using MatBiz.Dialogs;
+using MatBiz.Platform;
+using MatDesktop;
+
+namespace MatBiz.Pages;
+
+/// <summary>
+/// "Nicht übertragen": the drafts that were written without the server and are not there yet, each with what is in its way. Most of them go by themselves; the page is for the ones that need a
+/// person. It shows the open company, whichever that is.
+/// </summary>
+internal sealed class OutboxPage : UserControl, ITakesFocus
+{
+    private readonly InfoBar _trouble = new();
+    private readonly Button _folderButton = Ui.Button("folder-open", T("Ordner öffnen", "Open folder"));
+    private readonly DockPanel _troubleRow;
+    private bool _isBusy;
+
+    public OutboxPage()
+    {
+        Table = new MatTable<OutboxEntry>(OutboxViews.Title) { EmptyText = T("Alles ist übertragen.", "Everything is transferred.") };
+        Table.AddColumn(T("Beleg", "Document"), "3*", entry => MatTable.TwoLineCell(DocumentKinds.Find(entry.Kind)?.Name() ?? entry.Kind, OutboxViews.NameOf(entry)))
+            .AddColumn(T("Kunde", "Customer"), "3*", entry => MatTable.TextCell(Outbox.DocumentOf(entry)?.Contact?.Name ?? "–", isStrong: true))
+            .AddColumn(T("Gespeichert", "Saved"), "120", entry => MatTable.TextCell(Formats.When(entry.ChangedAt)))
+            .AddColumn(T("Zustand", "State"), "170", entry => BizCells.InCell(DocumentParts.Pill(DocumentService.LookOf(entry))))
+            .AddColumn(T("Grund", "Reason"), "4*", entry => OutboxViews.ReasonCell(entry));
+        Table.SelectionChanged += (_, _) => UpdateActions();
+        Table.ItemActivated += (_, entry) => OpenOrCompare(entry);
+        RetryButton.Click += async (_, _) => await RunAsync(RetryButton, entry => Outbox.RetryAsync(entry.Id));
+        OpenButton.Click += (_, _) => Open(Table.SelectedItem);
+        CompareButton.Click += (_, _) => Compare(Table.SelectedItem);
+        NewButton.Click += async (_, _) => await RunAsync(NewButton, async entry =>
+        {
+            if (await Outbox.CreateAsNewAsync(entry.Id) is not null)
+            {
+                Page.Message.Show(OutboxViews.MadeNew, MatInfoSeverity.Success);
+            }
+        });
+        DiscardButton.Click += async (_, _) => await RunAsync(DiscardButton, async entry => _ = await OutboxViews.DiscardAsync(Ui.WindowOf(this), entry));
+        MatActionBar.SetSeparated(DiscardButton, true);
+        _folderButton.Margin = new Avalonia.Thickness(MatTokens.Size.Space3, 0, 0, 0);
+        _folderButton.Click += (_, _) =>
+        {
+            if (Outbox.Folder is { } folder)
+            {
+                Ui.OpenExternal(folder);
+            }
+        };
+        _troubleRow = new DockPanel { IsVisible = false, Margin = new Avalonia.Thickness(0, 0, 0, MatTokens.Size.Space3), Children = { Ui.Docked(_folderButton, Dock.Right), _trouble } };
+        Page = new MatPage(OutboxViews.Title) { Body = new DockPanel { Children = { Ui.Docked(_troubleRow, Dock.Top), Table } } };
+        Page.SetFooter(new MatActionBar { Children = { RetryButton, OpenButton, CompareButton, NewButton, DiscardButton } });
+        Content = Page;
+        Ui.WhileShown(this, Subscribe, Unsubscribe, Refresh);
+        UpdateActions();
+    }
+
+    internal MatPage Page { get; }
+
+    internal MatTable<OutboxEntry> Table { get; }
+
+    internal Button RetryButton { get; } = Ui.Button("refresh", T("Erneut senden", "Send again"), "MatButton.Primary");
+
+    internal Button OpenButton { get; } = Ui.Button("edit", T("Öffnen", "Open"));
+
+    internal Button CompareButton { get; } = Ui.Button("columns", T("Vergleichen", "Compare"));
+
+    internal Button NewButton { get; } = OutboxViews.NewButton();
+
+    internal Button DiscardButton { get; } = Ui.Button("trash", T("Verwerfen", "Discard"), "MatButton.Danger");
+
+    /// <summary>What is wrong with the files; null: nothing (tests).</summary>
+    internal string? Trouble => _troubleRow.IsVisible ? _trouble.Text : null;
+
+    internal bool IsLoading => _isBusy;
+
+    public void TakeFocus(NavigationMethod method) => Table.FocusChosen(method);
+
+    private void OpenOrCompare(OutboxEntry entry)
+    {
+        if (entry.State == OutboxState.Conflict)
+        {
+            Compare(entry);
+        }
+        else
+        {
+            Open(entry);
+        }
+    }
+
+    private void Open(OutboxEntry? entry)
+    {
+        if (entry is { IsGone: false } && DocumentKinds.Find(entry.Kind) is not null)
+        {
+            Ui.MainOf(this)?.OpenRecord(entry.Kind, entry.RecordId);
+        }
+    }
+
+    private void Compare(OutboxEntry? entry)
+    {
+        if (entry is { State: OutboxState.Conflict })
+        {
+            Ui.MainOf(this)?.ShowOutbox(entry.Id);
+        }
+    }
+
+    private async Task RunAsync(Button button, Func<OutboxEntry, Task> action)
+    {
+        if (_isBusy || Table.SelectedItem is not { } entry)
+        {
+            return;
+        }
+
+        _isBusy = true;
+        UpdateActions();
+        try
+        {
+            await PageActions.RunAsync(Page, () => action(entry), button: button);
+        }
+        finally
+        {
+            _isBusy = false;
+            Refresh();
+        }
+    }
+
+    private void Refresh()
+    {
+        var entries = Outbox.Entries();
+        Table.SetItems(entries, entry => entry.RecordId); // sent again it has another key and is the same document
+        Page.Subtitle = Session.Company is { } company && entries.Count > 0 ? F("Diese Entwürfe sind noch nicht bei {0}.", "These drafts are not at {0} yet.", company.Name) : null;
+        _troubleRow.IsVisible = Outbox.Trouble is not null;
+        if (Outbox.Trouble is { } trouble)
+        {
+            _trouble.Show(trouble, InfoSeverity.Warning);
+        }
+
+        UpdateActions();
+    }
+
+    private void UpdateActions()
+    {
+        var chosen = Table.SelectedItem;
+        var isFree = !_isBusy && chosen is not null && !Outbox.IsOnTheWay(chosen);
+        RetryButton.IsEnabled = isFree && chosen!.State != OutboxState.Conflict && SyncService.Status.State != SyncState.Lost;
+        OpenButton.IsEnabled = !_isBusy && chosen is { IsGone: false } && DocumentKinds.Find(chosen.Kind) is not null;
+        CompareButton.IsEnabled = !_isBusy && chosen is { State: OutboxState.Conflict };
+        NewButton.IsEnabled = isFree && chosen!.State is OutboxState.Conflict or OutboxState.Refused;
+        DiscardButton.IsEnabled = isFree;
+    }
+
+    private void Subscribe()
+    {
+        Outbox.Changed += OnChanged;
+        Session.Changed += OnChanged;
+        SyncService.StatusChanged += OnChanged;
+    }
+
+    private void Unsubscribe()
+    {
+        Outbox.Changed -= OnChanged;
+        Session.Changed -= OnChanged;
+        SyncService.StatusChanged -= OnChanged;
+    }
+
+    private void OnChanged(object? sender, EventArgs e) => Ui.Post(Refresh);
+}

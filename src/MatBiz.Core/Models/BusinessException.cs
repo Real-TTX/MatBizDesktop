@@ -7,4 +7,7 @@ namespace MatBiz.Core.Models;
 public class BusinessException(string message, string? field = null) : Exception(message)
 {
     public string? Field { get; } = field;
+
+    /// <summary>The server was not reached, so it was not asked and did nothing: a draft can be kept on this computer instead.</summary>
+    internal bool IsNotReached { get; init; }
 }

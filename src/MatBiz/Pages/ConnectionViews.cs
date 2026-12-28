@@ -38,14 +38,17 @@ internal static class ConnectionViews
     /// </summary>
     public static async Task<bool> DisconnectAsync(Window? owner, Connection connection)
     {
-        if (!await ConfirmDialog.AskAsync(owner, T("Verbindung trennen?", "Disconnect?"),
+        var (count, isUnclear) = await Task.Run(() => Outbox.CountOf(connection.Id));
+        var hasDrafts = count > 0 || isUnclear;
+        if (hasDrafts ? !await OutboxViews.AskToDropAllAsync(owner, count, connection.Host, T("Verwerfen und trennen", "Discard and disconnect"))
+            : !await ConfirmDialog.AskAsync(owner, T("Verbindung trennen?", "Disconnect?"),
                 F("MatBiz arbeitet dann auf diesem Computer nicht mehr mit {0}, die Daten dort bleiben.", "MatBiz no longer works with {0} on this computer then, the data there stays.", connection.Host),
                 T("Trennen", "Disconnect"), isDestructive: true, icon: "logout"))
         {
             return false;
         }
 
-        if (await ConnectionService.DisconnectAsync(connection.Id))
+        if (await ConnectionService.DisconnectAsync(connection.Id, discardsDrafts: hasDrafts))
         {
             return true;
         }
@@ -55,6 +58,6 @@ internal static class ConnectionViews
                     "The server did not confirm it: this computer stays in its list “Connected devices” until you disconnect it there."),
                 T("Hier trennen", "Disconnect here"), isDestructive: true, icon: "logout",
                 link: (T("Geräte am Server", "Devices at the server"), connection.DevicesUrl))
-            && await ConnectionService.DisconnectAsync(connection.Id, onlyHere: true);
+            && await ConnectionService.DisconnectAsync(connection.Id, onlyHere: true, discardsDrafts: hasDrafts);
     }
 }

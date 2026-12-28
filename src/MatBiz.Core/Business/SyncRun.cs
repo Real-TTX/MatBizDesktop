@@ -75,6 +75,9 @@ internal sealed partial class SyncRun
     /// <summary>Which device key it asks with: "Neu verbinden" brings another one for the same connection.</summary>
     public Guid DeviceKeyId { get; }
 
+    /// <summary>Whose records these are. The drafts that wait for the server lie under the same (<see cref="Outbox"/>).</summary>
+    public CacheOwner Owner => _owner;
+
     public Guid ConnectionId => _owner.ConnectionId;
 
     public Guid CompanyId => _owner.CompanyId;
@@ -428,6 +431,7 @@ internal sealed partial class SyncRun
             RememberMe(store);
         }
 
+        await Outbox.ReplayAsync(this, ct).ConfigureAwait(false); // now what waits meets the state of now
         await FetchMissingAsync(store, ct).ConfigureAwait(false);
         return SyncResult.Complete;
     }

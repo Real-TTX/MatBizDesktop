@@ -1,5 +1,6 @@
 using MatBiz.Contracts.Client;
 using MatBiz.Contracts.Contacts;
+using MatBiz.Contracts.Documents;
 using MatBiz.Contracts.Fields;
 using MatBiz.Contracts.Items;
 using MatBiz.Core.Infrastructure;
@@ -74,6 +75,12 @@ public static class Lookups
     /// <summary>What a new contact of the company starts with; null: the server does not say.</summary>
     public static ContactDefaultsDto? NewContact => Now.NewContact;
 
+    /// <summary>What a new document of this type started with when the server was asked last, for a draft that begins without it (<see cref="OfflineDrafts"/>); null: it never said.</summary>
+    internal static DocumentInput? NewDocument(string type) => Now.NewDocuments.GetValueOrDefault(type);
+
+    /// <summary>The terms of payment the company offers, as they were known last; null: they never were.</summary>
+    internal static IReadOnlyList<PaymentTermDto>? PaymentTerms => Now.PaymentTerms;
+
     /// <summary>Asks the server for everything again. What it does not answer stays as it was. False: another company is open by now, or the server was not reached.</summary>
     public static async Task<bool> RefreshAsync(CancellationToken ct = default)
     {
@@ -89,7 +96,10 @@ public static class Lookups
         var fields = types.ToDictionary(type => type, type => ShellService.AskAsync("fields/" + Uri.EscapeDataString(type), LookupJson.Default.ListCustomFieldDto, ct));
         var newItem = Session.HasModule("items") ? ShellService.AskAsync("items/defaults", LookupJson.Default.ItemDefaultsDto, ct) : Task.FromResult(new ServerAnswer<ItemDefaultsDto>(AnswerState.Missing));
         var newContact = Session.HasModule("contacts") ? ShellService.AskAsync("contacts/defaults", LookupJson.Default.ContactDefaultsDto, ct) : Task.FromResult(new ServerAnswer<ContactDefaultsDto>(AnswerState.Missing));
-        await Task.WhenAll([lists, categories, newItem, newContact, .. fields.Values]).ConfigureAwait(false);
+        var drafts = Outbox.IsAllowed ? DocumentKinds.All.Where(type => type.AllowsOfflineDraft && type.IsReadable && Session.Can(type.WriteRight)).ToList() : [];
+        var newDocuments = drafts.ToDictionary(type => type.Type, type => DocumentService.BlankAsync(type, ct));
+        var terms = drafts.Count > 0 ? DocumentService.PaymentTermsAsync(ct) : Task.FromResult(new ServerAnswer<List<PaymentTermDto>>(AnswerState.NotReached));
+        await Task.WhenAll([lists, categories, newItem, newContact, terms, .. fields.Values, .. newDocuments.Values]).ConfigureAwait(false);
         if (!Session.IsCurrent(access.Client))
         {
             return false;
@@ -102,6 +112,9 @@ public static class Lookups
         {
             NewItem = OrOne(await newItem.ConfigureAwait(false), before.NewItem),
             NewContact = OrOne(await newContact.ConfigureAwait(false), before.NewContact),
+            NewDocuments = newDocuments.Select(document => (document.Key, Blank: document.Value.Result ?? before.NewDocuments.GetValueOrDefault(document.Key))).Where(document => document.Blank is not null)
+                .ToDictionary(document => document.Key, document => document.Blank!),
+            PaymentTerms = (await terms.ConfigureAwait(false)).Value ?? before.PaymentTerms,
         };
         Remember(access.KeyId, company, data);
         Changed?.Invoke(null, EventArgs.Empty);
