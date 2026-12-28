@@ -165,6 +165,8 @@ public sealed class OutboxPageTests : RecordWorld
         Assert.Equal("Zwei", form.SubjectBox.Text);
         Assert.Null(form.Conflict.Text);
         Assert.Equal("Eins", Documents.Find(id).Subject);
+        Assert.Equal(Documents.Find(id).Revision, form.Document!.Revision); // behind the input stands the document of the server
+        Assert.NotNull(form.ActionButton("confirm"));
         await SaveAsync(window, form);
         Assert.Equal("Zwei", Documents.Find(id).Subject);
         Assert.Empty(Outbox.Entries());
