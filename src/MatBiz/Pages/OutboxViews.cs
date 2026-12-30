@@ -63,10 +63,10 @@ internal static class OutboxViews
 
     /// <summary>
     /// How many drafts wait in the connection while this computer is not signed in there; 0 when it is. No company is open then, so <see cref="Outbox.Entries"/> knows none of them. The files are read,
-    /// but not on the thread of the window.
+    /// but not on the thread of the window. Unclear: there is one nobody can read here.
     /// </summary>
-    public static async Task<int> CountWhileLostAsync() =>
-        SyncService.Status.State == SyncState.Lost && ConnectionService.Current is { } connection ? (await Task.Run(() => Outbox.CountOf(connection.Id))).Count : 0;
+    public static async Task<(int Count, bool IsUnclear)> CountWhileLostAsync() =>
+        SyncService.Status.State == SyncState.Lost && ConnectionService.Current is { } connection ? await Task.Run(() => Outbox.CountOf(connection.Id)) : (0, false);
 
     /// <summary>Whether what waits in a connection may go with it. <paramref name="count"/> 0: there is a file nobody can read here.</summary>
     public static Task<bool> AskToDropAllAsync(Window? owner, int count, string host, string confirm) => ConfirmDialog.AskAsync(owner,

@@ -18,7 +18,7 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
     private readonly InfoBar _trouble = new();
     private readonly Button _folderButton = Ui.Button("folder-open", T("Ordner öffnen", "Open folder"));
     private readonly DockPanel _troubleRow;
-    private int? _lost = 0; // how many wait while nobody is signed in; null: they are being counted
+    private (int Count, bool IsUnclear)? _lost = (0, false); // what waits while nobody is signed in; null: it is being counted
     private bool _isBusy;
 
     public OutboxPage()
@@ -140,15 +140,17 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
         var entries = Outbox.Entries();
         Table.SetItems(entries, entry => entry.RecordId); // sent again it has another key and is the same document
         Page.Subtitle = Session.Company is { } company && entries.Count > 0 ? F("Diese Entwürfe sind noch nicht bei {0}.", "These drafts are not at {0} yet.", company.Name) : null;
-        var trouble = _lost > 0 ? F("{0}, melde dich neu an.", "{0}, sign in again.", OutboxViews.CountText(_lost.Value)) : Outbox.Trouble;
+        var isLost = _lost is { Count: > 0 } or { IsUnclear: true };
+        var trouble = _lost is { Count: > 0 } lost ? F("{0}, melde dich neu an.", "{0}, sign in again.", OutboxViews.CountText(lost.Count))
+            : isLost ? T("Hier liegen Entwürfe, die sich nicht lesen lassen, melde dich neu an.", "There are drafts here that can’t be read, sign in again.") : Outbox.Trouble;
         _troubleRow.IsVisible = trouble is not null;
-        (SignInButton.IsVisible, _folderButton.IsVisible) = (_lost > 0, _lost is 0);
+        (SignInButton.IsVisible, _folderButton.IsVisible) = (isLost, !isLost); // the folder is the one of the open company
         if (trouble is not null)
         {
             _trouble.Show(trouble, InfoSeverity.Warning);
         }
 
-        Table.EmptyText = trouble is null && _lost is 0 ? T("Alles ist übertragen.", "Everything is transferred.") : "";
+        Table.EmptyText = trouble is null && _lost is not null ? T("Alles ist übertragen.", "Everything is transferred.") : "";
 
         UpdateActions();
     }
@@ -183,12 +185,12 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
     private async void Look()
     {
         var counting = OutboxViews.CountWhileLostAsync();
-        _lost = counting.IsCompleted ? counting.Result : _lost > 0 ? _lost : null;
+        _lost = counting.IsCompleted ? counting.Result : _lost is { Count: > 0 } or { IsUnclear: true } ? _lost : null;
         Refresh();
         if (!counting.IsCompleted)
         {
             _lost = await counting;
-            _lost = SyncService.Status.State == SyncState.Lost ? _lost : 0; // signed in again meanwhile
+            _lost = SyncService.Status.State == SyncState.Lost ? _lost : (0, false); // signed in again meanwhile
             Refresh();
         }
     }

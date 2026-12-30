@@ -33,7 +33,7 @@ public sealed class SyncStateRows : UserControl
     private readonly StackPanel _rows;
     private readonly MatIcon _draftsIcon = Icon("upload");
     private readonly TextBlock _drafts = Words();
-    private int _lost; // drafts that wait while nobody is signed in
+    private (int Count, bool IsUnclear) _lost; // what waits while nobody is signed in
     private bool _isFolded;
 
     public SyncStateRows()
@@ -173,11 +173,11 @@ public sealed class SyncStateRows : UserControl
     private void ShowDrafts()
     {
         var entries = Outbox.Entries();
-        var isLost = SyncService.Status.State == SyncState.Lost && _lost > 0;
-        var count = isLost ? _lost : entries.Count;
-        var isTroubled = Outbox.Trouble is not null;
+        var isLost = SyncService.Status.State == SyncState.Lost && (_lost.Count > 0 || _lost.IsUnclear);
+        var count = isLost ? _lost.Count : entries.Count;
+        var isTroubled = isLost || Outbox.Trouble is not null;
         DraftsButton.IsVisible = count > 0 || isTroubled;
-        AreDraftsStuck = isLost || isTroubled || entries.Any(entry => !entry.IsWaiting);
+        AreDraftsStuck = isTroubled || entries.Any(entry => !entry.IsWaiting);
         _drafts.IsVisible = !IsFolded;
         _drafts.Text = count > 0 ? OutboxViews.CountText(count) : OutboxViews.Title;
         _drafts.Use(TextBlock.ForegroundProperty, AreDraftsStuck ? "Mat.DangerText" : "Mat.Text");

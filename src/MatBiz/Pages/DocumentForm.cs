@@ -82,6 +82,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
     private readonly FreshAnswer _answer;
     private readonly WaitingDraftBar _waiting = new();
     private DocumentInput _base = new();
+    private Guid? _missingFor; // the waiting version the empty page speaks of; decided since, the page says something else
     private OutboxEntry? _askedAbout; // what waited when the question before deleting came
     private DocumentInput? _start;
     private IReadOnlyList<PaymentTermDto>? _terms;
@@ -388,7 +389,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
     /// <summary>Title and state: they follow the record also while somebody types.</summary>
     private void ShowHead(DocumentDto? record)
     {
-        Page.Title = record is null ? _type.NewText?.Invoke() ?? _type.Name() : $"{DocumentService.NameOf(record.TypeId, record.Kind)} {record.Number ?? (Waiting is { Operation: OutboxOperation.Create } waiting ? $"({DocumentService.NameOf(waiting)})" : T("(Entwurf)", "(draft)"))}";
+        Page.Title = record is null ? (RecordId is null ? _type.NewText?.Invoke() : null) ?? _type.Name() : $"{DocumentService.NameOf(record.TypeId, record.Kind)} {record.Number ?? (Waiting is { Operation: OutboxOperation.Create } waiting ? $"({DocumentService.NameOf(waiting)})" : T("(Entwurf)", "(draft)"))}";
         Page.Subtitle = record is null ? null : string.Join(" · ", new[]
         {
             record.Contact?.Name is { Length: > 0 } name ? F("an {0}", "to {0}", name) : null,
@@ -510,6 +511,13 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
         DeleteButton.IsVisible = DeleteButton.IsVisible && IsDraft;
         if (_side is not null) // the frame asks once before the parts are made
         {
+            if (Record is null && RecordId is not null && Deleted?.Id != _missingFor)
+            {
+                _missingFor = Deleted?.Id; // first of all: what comes now refreshes the page again
+                ShowAgain();
+                return;
+            }
+
             _waiting.Show(IsAtHome && Record is { } record ? Outbox.EntryOf(record.Id) : null);
             ShowTabs();
             Calculate();

@@ -291,6 +291,61 @@ public sealed partial class OutboxPageTests
     }
 
     [AvaloniaFact]
+    public async Task The_page_of_a_deleted_document_follows_the_decision()
+    {
+        var window = await OpenAsync();
+        var id = SampleCompany.IdOf(SampleCompany.ConflictOrder);
+        var form = await FormAsync(window, DocumentKinds.Order, id);
+        await GoOfflineAsync(window);
+        form.SubjectBox.Text = "Von mir";
+        await SaveAsync(window, form);
+        window.ShowToday();
+        Documents.Delete(id);
+        await GoOnlineAsync(window);
+        form = await FormAsync(window, DocumentKinds.Order, id);
+        await TestData.UntilAsync(() => TextsOf(form).Contains("Vergleichen"));
+        Assert.Equal("Auftrag", form.Page.Title); // it is no new one
+        window.ShowOutbox(Assert.Single(Outbox.Entries()).Id);
+        await SettledAsync(window);
+        WindowTests.Click(Assert.IsType<DocumentComparePage>(window.CurrentPage).DiscardButton);
+        await AnswerAsync(true);
+        await SettledAsync(window);
+        Assert.Same(form, window.CurrentPage);
+        await TestData.UntilAsync(() => TextsOf(form).Contains("Er ist gelöscht."));
+        Assert.DoesNotContain("Vergleichen", TextsOf(form));
+        Assert.Equal("Auftrag", form.Page.Title);
+        TestData.Keep(window, "outbox-form-decided");
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Signed_off_a_file_nobody_can_read_is_still_told()
+    {
+        var window = await OpenAsync();
+        await GoOfflineAsync(window);
+        await DraftAsync();
+        var folder = Path.Combine(AppPaths.OutboxDirectory, ConnectionService.Current!.Id.ToString("D"));
+        var file = Assert.Single(Directory.GetFiles(folder, "*.db"));
+        File.Move(file, file + ".aside-1"); // it was damaged and lies beside
+        Outbox.Reset();
+        Biz.RemoveDevice();
+        Biz.GoOnline();
+        await SyncService.SyncNowAsync();
+        Assert.Equal(SyncState.Lost, SyncService.Status.State);
+        window.ShowOutbox();
+        await SettledAsync(window);
+        var page = Assert.IsType<OutboxPage>(window.CurrentPage);
+        await TestData.UntilAsync(() => TextsOf(page).Contains("Hier liegen Entwürfe, die sich nicht lesen lassen, melde dich neu an."));
+        Assert.DoesNotContain("Alles ist übertragen.", TextsOf(page));
+        Assert.DoesNotContain("Ordner öffnen", TextsOf(page));
+        Assert.True(page.SignInButton.IsVisible);
+        await TestData.UntilAsync(() => window.SyncState.DraftsText == "Nicht übertragen");
+        Assert.True(window.SyncState.AreDraftsStuck);
+        TestData.Keep(window, "outbox-page-signed-off-unclear");
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
     public async Task The_end_promises_no_time()
     {
         var window = await OpenAsync();
