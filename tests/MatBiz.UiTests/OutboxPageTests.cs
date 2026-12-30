@@ -18,7 +18,7 @@ using MatDesktop;
 namespace MatBiz.UiTests;
 
 /// <summary>Drafts without the server as a person writes them: the form, the lists, the foot of the menu, "Nicht übertragen" and what asks before they are lost.</summary>
-public sealed class OutboxPageTests : RecordWorld
+public sealed partial class OutboxPageTests : RecordWorld
 {
     private const string Quotes = "POST sales/quotes";
 

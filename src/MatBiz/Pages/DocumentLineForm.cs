@@ -162,9 +162,9 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
 
     /// <summary>
     /// Without the server the draft may have the price of the item itself, the one the cache knows: the page says that those for quantities and customers are missing. An item without a price there has
-    /// none, and somebody types it.
+    /// none, and somebody types it. So they do when another price stands in the field than that one: it was made for the quantity from before.
     /// </summary>
-    private bool IsBasePrice => !SyncService.CanWrite && CanWait && !string.IsNullOrWhiteSpace(_price.Text);
+    private bool IsBasePrice => !SyncService.CanWrite && CanWait && _item?.ChosenId is { } id && ItemService.Find(id) is { } item && PriceOf(item) is { } price && Formats.ReadNumber(_price.Text) == price;
 
     /// <summary>The words in the field of the item, and its prices when they are still on their way or were not said.</summary>
     protected override async Task<bool> SettleInputAsync()
@@ -198,7 +198,7 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
 
         if (IsPriceUnsure && !IsBasePrice)
         {
-            throw new BusinessException(T("Der Server hat den Preis nicht genannt. Gib ihn ein oder speichere noch einmal.", "The server did not say the price. Enter it or save again."), "unitPrice");
+            throw new BusinessException(!SyncService.CanWrite && CanWait ? NoPrice : T("Der Server hat den Preis nicht genannt. Gib ihn ein oder speichere noch einmal.", "The server did not say the price. Enter it or save again."), "unitPrice");
         }
 
         var line = Read();
@@ -466,6 +466,12 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
             return;
         }
 
+        if (CanWait && !SyncService.CanWrite)
+        {
+            (_tiers, _tiersAnswer) = ([], AnswerState.NotReached); // the server is known to be away: nobody waits for that with every line
+            return;
+        }
+
         var before = _listPrice;
         var answer = await ItemService.PricesAsync(item.Id);
         if (_item?.ChosenId != item.Id)
@@ -590,6 +596,10 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
         };
     }
 
+    /// <summary>Why the price has to be typed while the server is away.</summary>
+    private string NoPrice => string.IsNullOrWhiteSpace(_price.Text) ? T("Ohne Netz ist kein Preis bekannt, trag ihn ein.", "No price is known offline, enter it.")
+        : T("Den Preis für diese Menge kennt nur der Server, trag ihn ein.", "Only the server knows the price for this quantity, enter it.");
+
     private void Calculate()
     {
         if (_isFilling || _item is null)
@@ -600,8 +610,7 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
         var line = new DocumentLineInput { Quantity = Formats.ReadNumber(_quantity.Text) ?? 0, UnitPrice = Formats.ReadNumber(_price.Text) ?? 0, DiscountPercent = Formats.ReadNumber(_discount.Text) ?? 0 };
         _amount.Text = Formats.Money(DocumentService.AmountOf(line), _document.Currency);
         _priceNote.Text = IsPriceUnsure && !SyncService.CanWrite && CanWait
-            ? string.IsNullOrWhiteSpace(_price.Text) ? T("Ohne Netz ist kein Preis bekannt, trag ihn ein.", "No price is known offline, enter it.")
-                : T("Grundpreis: Preise für Mengen und Kunden kennt nur der Server.", "Base price: only the server knows prices for quantities and customers.")
+            ? !IsBasePrice ? NoPrice : T("Grundpreis: Preise für Mengen und Kunden kennt nur der Server.", "Base price: only the server knows prices for quantities and customers.")
             : PriceBeside() is { } price && Formats.ReadNumber(_price.Text) is { } typed && typed != price ? _type.IsPurchase ? F("eigener Preis, laut Lieferant {0}", "own price, {0} by the supplier", Formats.Money(price, _document.Currency)) : F("eigener Preis, laut Liste {0}", "own price, {0} by the list", Formats.Money(price, _document.Currency)) : "";
     }
 }

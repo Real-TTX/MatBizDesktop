@@ -38,6 +38,7 @@ internal sealed class WaitingDraftBar : UserControl
 
         var (text, severity) = entry switch
         {
+            { IsGone: true } => (T("Deine Änderung ist nicht übertragen, der Beleg ist am Server gelöscht.", "Your change is not transferred, the document was deleted at the server."), MatInfoSeverity.Error),
             { State: OutboxState.Conflict } => (T("Deine Änderung ist nicht übertragen, am Server steht inzwischen eine andere.", "Your change is not transferred, the server has another one by now."), MatInfoSeverity.Error),
             { State: OutboxState.Refused } => (F("Nicht übertragen: {0}", "Not transferred: {0}", entry.Error ?? ""), MatInfoSeverity.Error),
             { State: OutboxState.Sent } => (OutboxViews.ReasonOf(entry), MatInfoSeverity.Info),

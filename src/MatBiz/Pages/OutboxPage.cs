@@ -18,11 +18,12 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
     private readonly InfoBar _trouble = new();
     private readonly Button _folderButton = Ui.Button("folder-open", T("Ordner öffnen", "Open folder"));
     private readonly DockPanel _troubleRow;
+    private int? _lost = 0; // how many wait while nobody is signed in; null: they are being counted
     private bool _isBusy;
 
     public OutboxPage()
     {
-        Table = new MatTable<OutboxEntry>(OutboxViews.Title) { EmptyText = T("Alles ist übertragen.", "Everything is transferred.") };
+        Table = new MatTable<OutboxEntry>(OutboxViews.Title);
         Table.AddColumn(T("Beleg", "Document"), "3*", entry => MatTable.TwoLineCell(DocumentKinds.Find(entry.Kind)?.Name() ?? entry.Kind, OutboxViews.NameOf(entry)))
             .AddColumn(T("Kunde", "Customer"), "3*", entry => OutboxViews.WrappedCell(Outbox.DocumentOf(entry)?.Contact?.Name ?? "–", 2, isStrong: true))
             .AddColumn(T("Gespeichert", "Saved"), "108", entry => MatTable.TextCell(Formats.When(entry.ChangedAt)))
@@ -35,8 +36,9 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
         CompareButton.Click += (_, _) => Compare(Table.SelectedItem);
         NewButton.Click += async (_, _) => await RunAsync(NewButton, async entry =>
         {
-            if (await Outbox.CreateAsNewAsync(entry.Id) is not null)
+            if (await Outbox.CreateAsNewAsync(entry.Id) is { } made && Outbox.EntryOf(made) is null or { IsWaiting: true })
             {
+                // refused again the row says why
                 Page!.Message.Show(OutboxViews.MadeNew, MatInfoSeverity.Success);
             }
         });
@@ -50,11 +52,14 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
                 Ui.OpenExternal(folder);
             }
         };
-        _troubleRow = new DockPanel { IsVisible = false, Margin = new Avalonia.Thickness(0, 0, 0, MatTokens.Size.Space3), Children = { Ui.Docked(_folderButton, Dock.Right), _trouble } };
+        _troubleRow = new DockPanel { IsVisible = false, Margin = new Avalonia.Thickness(0, 0, 0, MatTokens.Size.Space3), Children = { Ui.Docked(_folderButton, Dock.Right), Ui.Docked(SignInButton, Dock.Right), _trouble } };
+        _trouble.Margin = default; // the row has it, so the buttons are as high as the sentence
+        SignInButton.Margin = _folderButton.Margin;
+        SignInButton.Click += (_, _) => Ui.MainOf(this)?.ShowConnection(ConnectionService.Current?.Id);
         Page = new MatPage(OutboxViews.Title) { Body = new DockPanel { Children = { Ui.Docked(_troubleRow, Dock.Top), Table } } };
         Page.SetFooter(new MatActionBar { Children = { RetryButton, OpenButton, CompareButton, NewButton, DiscardButton } });
         Content = Page;
-        Ui.WhileShown(this, Subscribe, Unsubscribe, Refresh);
+        Ui.WhileShown(this, Subscribe, Unsubscribe, Look);
         UpdateActions();
     }
 
@@ -69,6 +74,9 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
     internal Button CompareButton { get; } = Ui.Button("columns", T("Vergleichen", "Compare"));
 
     internal Button NewButton { get; } = OutboxViews.NewButton();
+
+    /// <summary>To the connection, while this computer is not signed in there.</summary>
+    internal Button SignInButton { get; } = Ui.Button("globe", T("Anmelden", "Sign in"));
 
     internal Button DiscardButton { get; } = Ui.Button("trash", T("Verwerfen", "Discard"), "MatButton.Danger");
 
@@ -132,11 +140,15 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
         var entries = Outbox.Entries();
         Table.SetItems(entries, entry => entry.RecordId); // sent again it has another key and is the same document
         Page.Subtitle = Session.Company is { } company && entries.Count > 0 ? F("Diese Entwürfe sind noch nicht bei {0}.", "These drafts are not at {0} yet.", company.Name) : null;
-        _troubleRow.IsVisible = Outbox.Trouble is not null;
-        if (Outbox.Trouble is { } trouble)
+        var trouble = _lost > 0 ? F("{0}, melde dich neu an.", "{0}, sign in again.", OutboxViews.CountText(_lost.Value)) : Outbox.Trouble;
+        _troubleRow.IsVisible = trouble is not null;
+        (SignInButton.IsVisible, _folderButton.IsVisible) = (_lost > 0, _lost is 0);
+        if (trouble is not null)
         {
             _trouble.Show(trouble, InfoSeverity.Warning);
         }
+
+        Table.EmptyText = trouble is null && _lost is 0 ? T("Alles ist übertragen.", "Everything is transferred.") : "";
 
         UpdateActions();
     }
@@ -145,7 +157,7 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
     {
         var chosen = Table.SelectedItem;
         var isFree = !_isBusy && chosen is not null && !Outbox.IsOnTheWay(chosen);
-        RetryButton.IsEnabled = isFree && chosen!.State != OutboxState.Conflict && SyncService.Status.State != SyncState.Lost;
+        RetryButton.IsEnabled = isFree && chosen!.State != OutboxState.Conflict;
         OpenButton.IsEnabled = !_isBusy && chosen is { IsGone: false } && DocumentKinds.Find(chosen.Kind) is not null;
         CompareButton.IsEnabled = !_isBusy && chosen is { State: OutboxState.Conflict };
         NewButton.IsEnabled = isFree && chosen!.State is OutboxState.Conflict or OutboxState.Refused;
@@ -166,5 +178,18 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
         SyncService.StatusChanged -= OnChanged;
     }
 
-    private void OnChanged(object? sender, EventArgs e) => Ui.Post(Refresh);
+    private void OnChanged(object? sender, EventArgs e) => Ui.Post(Look);
+
+    private async void Look()
+    {
+        var counting = OutboxViews.CountWhileLostAsync();
+        _lost = counting.IsCompleted ? counting.Result : _lost > 0 ? _lost : null;
+        Refresh();
+        if (!counting.IsCompleted)
+        {
+            _lost = await counting;
+            _lost = SyncService.Status.State == SyncState.Lost ? _lost : 0; // signed in again meanwhile
+            Refresh();
+        }
+    }
 }

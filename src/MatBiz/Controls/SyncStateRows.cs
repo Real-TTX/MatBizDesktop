@@ -33,6 +33,7 @@ public sealed class SyncStateRows : UserControl
     private readonly StackPanel _rows;
     private readonly MatIcon _draftsIcon = Icon("upload");
     private readonly TextBlock _drafts = Words();
+    private int _lost; // drafts that wait while nobody is signed in
     private bool _isFolded;
 
     public SyncStateRows()
@@ -59,7 +60,7 @@ public sealed class SyncStateRows : UserControl
                 Load();
             }
         };
-        Ui.WhileShown(this, Subscribe, Unsubscribe, Load);
+        Ui.WhileShown(this, Subscribe, Unsubscribe, Look);
     }
 
     /// <summary>The menu is a rail: only the icon is seen.</summary>
@@ -113,7 +114,20 @@ public sealed class SyncStateRows : UserControl
         Outbox.Changed -= OnChanged;
     }
 
-    private void OnChanged(object? sender, EventArgs e) => Ui.Post(Load);
+    private void OnChanged(object? sender, EventArgs e) => Ui.Post(Look);
+
+    /// <summary>The drafts of a connection nobody is signed in at are counted once for every change, not every second.</summary>
+    private async void Look()
+    {
+        var counting = OutboxViews.CountWhileLostAsync();
+        _lost = counting.IsCompleted ? counting.Result : _lost;
+        Load();
+        if (!counting.IsCompleted)
+        {
+            _lost = await counting;
+            Load();
+        }
+    }
 
     private void Load()
     {
@@ -159,15 +173,17 @@ public sealed class SyncStateRows : UserControl
     private void ShowDrafts()
     {
         var entries = Outbox.Entries();
+        var isLost = SyncService.Status.State == SyncState.Lost && _lost > 0;
+        var count = isLost ? _lost : entries.Count;
         var isTroubled = Outbox.Trouble is not null;
-        DraftsButton.IsVisible = entries.Count > 0 || isTroubled;
-        AreDraftsStuck = isTroubled || entries.Any(entry => !entry.IsWaiting);
+        DraftsButton.IsVisible = count > 0 || isTroubled;
+        AreDraftsStuck = isLost || isTroubled || entries.Any(entry => !entry.IsWaiting);
         _drafts.IsVisible = !IsFolded;
-        _drafts.Text = entries.Count > 0 ? OutboxViews.CountText(entries.Count) : OutboxViews.Title;
+        _drafts.Text = count > 0 ? OutboxViews.CountText(count) : OutboxViews.Title;
         _drafts.Use(TextBlock.ForegroundProperty, AreDraftsStuck ? "Mat.DangerText" : "Mat.Text");
         _draftsIcon.Icon = AreDraftsStuck ? "alert" : "upload";
         _draftsIcon.Use(MatIcon.ForegroundProperty, AreDraftsStuck ? "Mat.DangerText" : "Mat.TextMuted");
-        var name = AreDraftsStuck && entries.Count > 0 ? $"{_drafts.Text}, {T("einer braucht dich", "one needs you")}" : _drafts.Text;
+        var name = isLost ? $"{_drafts.Text}, {T("melde dich neu an", "sign in again")}" : AreDraftsStuck && entries.Count > 0 ? $"{_drafts.Text}, {T("einer braucht dich", "one needs you")}" : _drafts.Text;
         ToolTip.SetTip(DraftsButton, name);
         AutomationProperties.SetName(DraftsButton, name);
     }

@@ -4,6 +4,7 @@ using MatDesktop;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
 using MatBiz.Core.Models;
+using MatBiz.Dialogs;
 
 namespace MatBiz.Pages;
 
@@ -17,6 +18,8 @@ public sealed class ConnectionForm : UserControl, ISignInPage
     private readonly MatPage _page = new("");
     private readonly MatFormFields _fields = new();
     private readonly MatFacts _facts = new();
+    private readonly InfoBar _left = new();
+    private readonly DockPanel _leftRow;
     private readonly SignInCard _card;
     private readonly string _address;
     private Guid? _id;
@@ -32,18 +35,29 @@ public sealed class ConnectionForm : UserControl, ISignInPage
         DisconnectButton.Click += async (_, _) => await DisconnectAsync();
         DisconnectButton.Themed("MatButton.Danger");
         _card = new SignInCard(() => _signingIn?.Cancel());
+        DiscardLeftButton.Margin = new Avalonia.Thickness(MatTokens.Size.Space3, 0, 0, 0);
+        DiscardLeftButton.Click += async (_, _) => await DiscardLeftAsync();
+        _left.Margin = default;
+        _leftRow = new DockPanel { IsVisible = false, Children = { Ui.Docked(DiscardLeftButton, Dock.Right), _left } };
         _page.Body = MatPage.FormBody(new StackPanel
         {
             Spacing = 20,
-            Children = { _fields.Add(ConnectionService.AddressField, T("Adresse", "Address"), AddressBox), _facts, _card },
+            Children = { _fields.Add(ConnectionService.AddressField, T("Adresse", "Address"), AddressBox), _facts, _leftRow, _card },
         });
         _page.SetFooter(MatPage.FormActions(SignInButton, BackButton, DisconnectButton, CheckButton));
         Content = _page;
 
         Load(withAddress: true);
-        Ui.WhileShown(this, () => ConnectionService.Changed += OnChanged, () =>
+        Ui.WhileShown(this, () =>
+        {
+            ConnectionService.Changed += OnChanged;
+            Outbox.Changed += OnChanged;
+            Session.Changed += OnChanged;
+        }, () =>
         {
             ConnectionService.Changed -= OnChanged;
+            Outbox.Changed -= OnChanged;
+            Session.Changed -= OnChanged;
             _signingIn?.Cancel(); // the page is left: nobody waits for the browser any more
         }, () => Load(withAddress: false));
     }
@@ -57,6 +71,12 @@ public sealed class ConnectionForm : UserControl, ISignInPage
     internal Button BackButton { get; } = new() { Content = new MatIconLabel("back", T("Zurück", "Back")) };
 
     internal Button DisconnectButton { get; } = new() { Content = new MatIconLabel("logout", T("Trennen", "Disconnect")) };
+
+    /// <summary>"Verwerfen" for the drafts of a company the person is not in any more.</summary>
+    internal Button DiscardLeftButton { get; } = Ui.Button("trash", T("Verwerfen", "Discard"), "MatButton.Danger");
+
+    /// <summary>What it says about them; null: there are none.</summary>
+    internal string? LeftText => _leftRow.IsVisible ? _left.Text : null;
 
     internal Button OpenPageButton => _card.OpenPageButton;
 
@@ -168,6 +188,40 @@ public sealed class ConnectionForm : UserControl, ISignInPage
         if (connection is not null && connection.State != ConnectionState.Connected)
         {
             _page.Message.Show(ConnectionViews.Sentence(connection), MatInfoSeverity.Warning);
+        }
+
+        ShowLeft();
+    }
+
+    private async void ShowLeft()
+    {
+        var id = _id;
+        var count = id is { } known ? await Task.Run(() => Outbox.CountLeft(known)) : 0;
+        if (id != _id)
+        {
+            return;
+        }
+
+        _leftRow.IsVisible = count > 0 && !IsSigningIn;
+        if (count > 0)
+        {
+            _left.Show(count == 1 ? T("1 Entwurf gehört zu einer Firma, in der du nicht mehr bist.", "1 draft belongs to a company you are no longer in.")
+                : F("{0} Entwürfe gehören zu Firmen, in denen du nicht mehr bist.", "{0} drafts belong to companies you are no longer in.", count), InfoSeverity.Warning);
+        }
+    }
+
+    private async Task DiscardLeftAsync()
+    {
+        if (_id is { } id)
+        {
+            await PageActions.RunAsync(_page, async () =>
+            {
+                if (await ConfirmDialog.AskAsync(Ui.WindowOf(this), T("Entwürfe verwerfen?", "Discard the drafts?"), T("Sie stehen nur auf diesem Computer und sind danach weg.", "They are only on this computer and are gone after that."),
+                        T("Verwerfen", "Discard"), isDestructive: true))
+                {
+                    await Outbox.DiscardLeftAsync(id);
+                }
+            }, button: DiscardLeftButton);
         }
     }
 

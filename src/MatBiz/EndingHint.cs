@@ -38,8 +38,7 @@ internal static class EndingHint
 
         _end = end;
         window.Hide();
-        Notices.Show(new Notice(OutboxViews.CountText(count), count == 1 ? T("Er bleibt hier und geht beim nächsten Start an den Server.", "It stays here and goes to the server at the next start.")
-            : T("Sie bleiben hier und gehen beim nächsten Start an den Server.", "They stay here and go to the server at the next start.")));
+        Notices.Show(new Notice(OutboxViews.CountText(count), count == 1 ? T("Er bleibt auf diesem Computer.", "It stays on this computer.") : T("Sie bleiben auf diesem Computer.", "They stay on this computer.")));
         if (!WaitsForTests)
         {
             _timer = new DispatcherTimer(Moment, DispatcherPriority.Normal, (_, _) => Finish());

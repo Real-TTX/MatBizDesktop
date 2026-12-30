@@ -8,6 +8,7 @@ using MatBiz.Core.Business;
 using MatBiz.Core.Models;
 using MatBiz.Domain;
 using MatBiz.Domain.Documents;
+using MatBiz.Domain.Tax;
 using MatDesktop;
 
 namespace MatBiz.Pages;
@@ -19,6 +20,8 @@ namespace MatBiz.Pages;
 internal sealed class DocumentComparePage : UserControl
 {
     private readonly Guid _entry;
+    private readonly (Guid? Connection, Guid? Company) _home = Here;
+    private readonly string _company = Session.Company?.Name ?? "";
     private readonly ContentControl _body = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private OutboxEntry? _shown;
     private bool _isBusy;
@@ -47,7 +50,7 @@ internal sealed class DocumentComparePage : UserControl
         MatActionBar.SetSeparated(DiscardButton, true);
         Page.SetFooter(new MatActionBar { Children = { NewButton, BackButton, DiscardButton } });
         Content = Page;
-        Ui.WhileShown(this, () => Outbox.Changed += OnChanged, () => Outbox.Changed -= OnChanged, Refresh);
+        Ui.WhileShown(this, Subscribe, Unsubscribe, Refresh);
         Refresh();
     }
 
@@ -63,6 +66,22 @@ internal sealed class DocumentComparePage : UserControl
     internal IReadOnlyList<CompareRow> Rows { get; private set; } = [];
 
     internal bool IsLoading => _isBusy;
+
+    private static (Guid? Connection, Guid? Company) Here => (Session.ConnectionId, Session.Company?.Id);
+
+    private void Subscribe()
+    {
+        Outbox.Changed += OnChanged;
+        Session.Changed += OnChanged;
+        SyncService.StatusChanged += OnChanged;
+    }
+
+    private void Unsubscribe()
+    {
+        Outbox.Changed -= OnChanged;
+        Session.Changed -= OnChanged;
+        SyncService.StatusChanged -= OnChanged;
+    }
 
     /// <summary>The page is no place to come back to once its entry is decided.</summary>
     private MainWindow? Leave()
@@ -102,6 +121,19 @@ internal sealed class DocumentComparePage : UserControl
 
     private void Refresh()
     {
+        if (!Outbox.IsOf(_home.Connection, _home.Company))
+        {
+            // the words of one company never stand under the name of another; opened again, the page fills itself
+            _shown = null;
+            Page.Subtitle = null;
+            Rows = [];
+            _body.Content = Here == _home ? null
+                : Session.Company is null ? new MatEmptyState("columns", T("Nicht angemeldet", "Not signed in"), T("Melde dich unter „Verbindungen“ neu an.", "Sign in again under “Connections”."))
+                : new MatEmptyState("columns", F("Das gehört zu {0}", "This belongs to {0}", _company), T("Wechsle zum Vergleichen dorthin.", "Switch there to compare."));
+            UpdateActions();
+            return;
+        }
+
         var entry = Outbox.Find(_entry) is { State: OutboxState.Conflict } known ? known : null;
         if (entry is not null && entry == _shown)
         {
@@ -125,17 +157,21 @@ internal sealed class DocumentComparePage : UserControl
                 theirs = newer; // it went on being changed
             }
 
-            Rows = RowsOf(type, mine, theirs);
+            Rows = RowsOf(entry, type, mine, theirs);
             _body.Content = Draw(entry, Rows, theirs is not null);
         }
 
         UpdateActions();
     }
 
-    /// <summary>Head, lines and sums. A line is the same one when it has the same id; one that only one side has faces an empty place.</summary>
-    private static List<CompareRow> RowsOf(DocumentTypeInfo type, DocumentDto mine, DocumentDto? theirs)
+    /// <summary>
+    /// Head, lines and sums. A line is the same one when it has the same id; one that only one side has faces an empty place. What the words of the person leave to the server is no difference. Whatever
+    /// differs is named: a field without a row of its own in the last row of the head.
+    /// </summary>
+    private static List<CompareRow> RowsOf(OutboxEntry entry, DocumentTypeInfo type, DocumentDto mine, DocumentDto? theirs)
     {
         var rows = new List<CompareRow>();
+        var input = DocumentService.InputOf(mine);
         var section = T("Kopf", "Head");
         void Add(string label, Func<DocumentDto, string?> words, bool isNumber = false)
         {
@@ -143,6 +179,18 @@ internal sealed class DocumentComparePage : UserControl
             if (here.Length > 0 || there.Length > 0)
             {
                 rows.Add(new CompareRow(section, label, here, there, theirs is not null && here != there, isNumber));
+            }
+        }
+
+        void AddOpen(string label, bool isOpen, Func<DocumentDto, string?> words)
+        {
+            if (isOpen)
+            {
+                rows.Add(new CompareRow(section, label, T("Entscheidet der Server", "The server decides"), theirs is null ? "" : words(theirs) ?? "", IsDifferent: false, IsNumber: false));
+            }
+            else
+            {
+                Add(label, words);
             }
         }
 
@@ -156,33 +204,57 @@ internal sealed class DocumentComparePage : UserControl
         Add(T("Bestellnummer", "Order number"), document => document.Reference);
         Add(T("Rechnungsanschrift", "Billing address"), document => AddressOf(document.BillingAddress));
         Add(T("Lieferanschrift", "Delivery address"), document => AddressOf(document.ShippingAddress));
-        Add(T("Steuerfall", "Tax case"), document => DocumentService.TaxCases(document.TaxCase, isPurchase: type.IsPurchase).Where(known => known.Key == document.TaxCase).Select(known => known.Name).FirstOrDefault() ?? document.TaxCase);
+        AddOpen(T("Steuerfall", "Tax case"), input.TaxCase is null, document => CaseName(document.TaxCase, type.IsPurchase));
+        Add(T("Grund der Befreiung", "Reason for the exemption"), document => document.ExemptionReason);
+        if (type.HasEInvoice)
+        {
+            AddOpen(T("E-Rechnung", "E-invoice"), input.EInvoiceFormat is null, document => document.EInvoiceFormat == EInvoiceFormat.None ? T("Keine", "None") : DocumentParts.NameOf(document.EInvoiceFormat));
+            AddOpen(T("Leitweg-ID", "Buyer reference"), string.IsNullOrWhiteSpace(mine.BuyerReference) && theirs?.BuyerReference is { Length: > 0 } its && its == mine.Contact?.BuyerReference, document => document.BuyerReference);
+        }
+
         Add(T("Zahlungsziel", "Payment term"), document => document.PaymentTermDays == 1 ? T("1 Tag", "1 day") : F("{0} Tage", "{0} days", document.PaymentTermDays));
         Add(T("Skonto", "Cash discount"), document => document.CashDiscountPercent == 0 ? null : F("{0} % in {1} Tagen", "{0}% within {1} days", Formats.Quantity(document.CashDiscountPercent), document.CashDiscountDays));
         Add(T("Rabatt", "Discount"), document => document.DiscountPercent is { } percent and not 0 ? $"{Formats.Quantity(percent)} %" : document.DiscountAmount is { } amount and not 0 ? Formats.Money(amount, document.Currency) : null);
+        Add(T("Bezeichnung des Rabatts", "Name of the discount"), document => document.DiscountLabel);
         Add(T("Preise", "Prices"), document => document.PriceMode == PriceMode.Gross ? T("brutto", "gross") : T("netto", "net"));
         Add(T("Einleitung", "Introduction"), document => document.IntroText);
         Add(T("Bemerkung", "Note"), document => document.ClosingText);
 
+        var headRows = rows.Count;
         section = T("Positionen", "Lines");
         var others = theirs?.Lines ?? [];
         foreach (var id in mine.Lines.Concat(others).Select(line => line.Id).Distinct())
         {
             var place = mine.Lines.Concat(others).First(line => line.Id == id).Position;
-            Add(F("Position {0}", "Line {0}", place), document => document.Lines.FirstOrDefault(line => line.Id == id) is { } line ? WordsOf(line, document.Currency) : null);
+            Add(F("Position {0}", "Line {0}", place), document => document.Lines.FirstOrDefault(line => line.Id == id) is { } line ? WordsOf(line, document.Currency, type.IsPurchase) : null);
+        }
+
+        // the order of the lines both have: one that is new or gone moves the others, and that is no change of theirs
+        var both = mine.Lines.Select(line => line.Id).Intersect(others.Select(line => line.Id)).ToHashSet();
+        if (!mine.Lines.Where(line => both.Contains(line.Id)).Select(line => line.Id).SequenceEqual(others.Where(line => both.Contains(line.Id)).Select(line => line.Id)))
+        {
+            Add(T("Reihenfolge", "Order"), document => string.Join('\n', document.Lines.Where(line => both.Contains(line.Id)).Select((line, index) => $"{index + 1}. {line.Name}")));
         }
 
         section = T("Summen", "Sums");
         Add(T("Netto", "Net"), document => Formats.Money(document.Totals.Net, document.Currency), isNumber: true);
         Add(T("Umsatzsteuer", "VAT"), document => Formats.Money(document.Totals.Tax, document.Currency), isNumber: true);
         Add(T("Brutto", "Gross"), document => Formats.Money(document.Totals.Gross, document.Currency), isNumber: true);
+        if (theirs is not null && rows.All(row => !row.IsDifferent) && !Outbox.SaysTheSame(entry, theirs))
+        {
+            rows.Insert(headRows, new CompareRow(T("Kopf", "Head"), T("Weitere Angaben", "Other details"), T("Weichen ab", "Differ"), "", IsDifferent: true, IsNumber: false));
+        }
+
         return rows;
     }
 
-    private static string? AddressOf(DocumentAddressDto? address) => address is null ? null
-        : string.Join(", ", new[] { address.Name, address.Street, $"{address.PostalCode} {address.City}".Trim(), address.Country }.Where(word => !string.IsNullOrWhiteSpace(word)));
+    private static string? CaseName(string? key, bool isPurchase, bool isLine = false) => string.IsNullOrWhiteSpace(key) ? null
+        : DocumentService.TaxCases(key, isLine, isPurchase).Where(known => known.Key == key).Select(known => known.Name).FirstOrDefault() ?? key;
 
-    private static string WordsOf(DocumentLineDto line, string currency)
+    private static string? AddressOf(DocumentAddressDto? address) => address is null ? null
+        : string.Join(", ", new[] { address.Name, address.NameLine2, address.Street, $"{address.PostalCode} {address.City}".Trim(), address.Country }.Where(word => !string.IsNullOrWhiteSpace(word)));
+
+    private static string WordsOf(DocumentLineDto line, string currency, bool isPurchase)
     {
         var words = new[] { line.Name, line.Description }.Where(word => !string.IsNullOrWhiteSpace(word));
         if (line.Kind == DocumentLineKind.Text)
@@ -191,7 +263,8 @@ internal sealed class DocumentComparePage : UserControl
         }
 
         var price = $"{Formats.Quantity(line.Quantity)} {line.Unit}".TrimEnd() + $" × {Formats.Money(line.UnitPrice, currency)}" + (line.DiscountPercent == 0 ? "" : $" − {Formats.Quantity(line.DiscountPercent)} %") + $" = {Formats.Money(line.Amount, currency)}";
-        return string.Join('\n', words.Append(price));
+        var rate = line.RateClass is { Length: > 0 } key && key != TaxRateClasses.Standard ? ItemService.RateClasses(key).First(known => known.Key == key).Name : null;
+        return string.Join('\n', [.. words, price, .. new[] { CaseName(line.OwnTaxCase, isPurchase, isLine: true), rate }.OfType<string>()]);
     }
 
     private static Border Draw(OutboxEntry entry, IReadOnlyList<CompareRow> rows, bool isThere)
