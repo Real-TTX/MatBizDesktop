@@ -40,15 +40,24 @@ internal static class TrayBehavior
         }
     }
 
-    /// <summary>macOS: in the Dock while the window is shown – or always, when MatBiz does not live in the menu bar.</summary>
-    public static void ApplyDock(bool windowShown)
+    /// <summary>
+    /// macOS: in the Dock while the window is shown – or always, when MatBiz does not live in the menu bar. <paramref name="comesForward"/>: the person asked for the window, so MatBiz comes in front of
+    /// the other programs.
+    /// </summary>
+    public static void ApplyDock(bool windowShown, bool comesForward = false)
     {
         // only in the running app: the headless tests and the snapshots have no Dock (macOS CI would call AppKit from the test host)
         if (OperatingSystem.IsMacOS() && Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime)
         {
-            MacDock.Show(windowShown || !MinimizeToTray);
+            MacDock.Show(windowShown || !MinimizeToTray, comesForward);
         }
     }
+
+    /// <summary>
+    /// What to do about the Dock: change the policy only when it is another one, and come in front of the other programs only then or when the person asked for it. A window that closes by itself takes
+    /// nobody out of what they do elsewhere.
+    /// </summary>
+    internal static (bool Changes, bool Activates) DockStep(bool isInDock, bool inDock, bool comesForward) => (isInDock != inDock, inDock && (comesForward || !isInDock));
 
     /// <summary>The Dock icon of this process (NSApplication's activation policy: regular with a Dock icon, accessory without).</summary>
     [SupportedOSPlatform("macos")]
@@ -58,7 +67,7 @@ internal static class TrayBehavior
         private const long Regular = 0;
         private const long Accessory = 1;
 
-        public static void Show(bool inDock)
+        public static void Show(bool inDock, bool comesForward)
         {
             try
             {
@@ -68,8 +77,13 @@ internal static class TrayBehavior
                     return;
                 }
 
-                SendLong(application, Selector("setActivationPolicy:"), inDock ? Regular : Accessory);
-                if (inDock)
+                var (changes, activates) = DockStep(ReadLong(application, Selector("activationPolicy")) == Regular, inDock, comesForward);
+                if (changes)
+                {
+                    SendLong(application, Selector("setActivationPolicy:"), inDock ? Regular : Accessory);
+                }
+
+                if (activates)
                 {
                     SendBool(application, Selector("activateIgnoringOtherApps:"), true);
                 }
@@ -88,6 +102,9 @@ internal static class TrayBehavior
 
         [DllImport(ObjC, EntryPoint = "objc_msgSend")]
         private static extern IntPtr Send(IntPtr receiver, IntPtr selector);
+
+        [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+        private static extern long ReadLong(IntPtr receiver, IntPtr selector);
 
         [DllImport(ObjC, EntryPoint = "objc_msgSend")]
         [return: MarshalAs(UnmanagedType.I1)]

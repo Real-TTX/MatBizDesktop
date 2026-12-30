@@ -23,6 +23,7 @@ internal sealed class DocumentComparePage : UserControl
     private readonly (Guid? Connection, Guid? Company) _home = Here;
     private readonly string _company = Session.Company?.Name ?? "";
     private readonly ContentControl _body = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private readonly HoldWatch _holds;
     private OutboxEntry? _shown;
     private bool _isBusy;
 
@@ -30,11 +31,13 @@ internal sealed class DocumentComparePage : UserControl
     public DocumentComparePage(Guid entry)
     {
         _entry = entry;
+        _holds = new HoldWatch(this, UpdateActions);
         Page = new MatPage(T("Vergleichen", "Compare")) { Body = new ScrollViewer { Content = _body, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled } };
         BackButton.Click += (_, _) => Ui.MainOf(this)?.GoBack();
         NewButton.Themed("MatButton.Primary");
         NewButton.Click += async (_, _) => await RunAsync(NewButton, async entry =>
         {
+            OutboxViews.DemandNotTypedIn(entry, _holds);
             if (await Outbox.CreateAsNewAsync(entry.Id) is { } made)
             {
                 Leave()?.OpenRecord(entry.Kind, made);
@@ -42,7 +45,8 @@ internal sealed class DocumentComparePage : UserControl
         });
         DiscardButton.Click += async (_, _) => await RunAsync(DiscardButton, async entry =>
         {
-            if (await OutboxViews.DiscardAsync(Ui.WindowOf(this), entry))
+            OutboxViews.DemandNotTypedIn(entry, _holds);
+            if (await OutboxViews.DiscardAsync(Ui.WindowOf(this), entry, _holds))
             {
                 Leave();
             }

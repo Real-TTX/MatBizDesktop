@@ -41,7 +41,7 @@ internal static class OutboxViews
     public static Button NewButton() => Ui.Button("plus", T("Als neuen Entwurf anlegen", "Create as a new draft"));
 
     /// <summary>"Verwerfen": asks, and says what is lost. False: it stays.</summary>
-    public static async Task<bool> DiscardAsync(Window? owner, OutboxEntry entry)
+    public static async Task<bool> DiscardAsync(Window? owner, OutboxEntry entry, HoldWatch holds)
     {
         var message = entry switch
         {
@@ -54,8 +54,21 @@ internal static class OutboxViews
             return false;
         }
 
+        DemandNotTypedIn(entry, holds); // typed there while the question stood
         await Outbox.DiscardAsync(entry);
         return true;
+    }
+
+    /// <summary>
+    /// What takes a draft away waits for what somebody types in it in another window. A window that only shows it follows by itself: from there the person comes here to decide a conflict.
+    /// </summary>
+    /// <exception cref="BusinessException">Something is typed there.</exception>
+    public static void DemandNotTypedIn(OutboxEntry entry, HoldWatch holds)
+    {
+        if (holds.IsTypedIn(new PageSubject(entry.Kind, entry.RecordId)))
+        {
+            throw new BusinessException(HoldWatch.InputReason);
+        }
     }
 
     /// <summary>„3 Entwürfe warten“</summary>

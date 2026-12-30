@@ -19,6 +19,7 @@ internal abstract class RecordListPage<T> : UserControl, ITakesFocus, IListsReco
 {
     private readonly string _writeRight;
     private readonly string _deleteRight;
+    private readonly HoldWatch _holds;
     private bool _isQueued;
     private bool _isBusy;
 
@@ -44,6 +45,7 @@ internal abstract class RecordListPage<T> : UserControl, ITakesFocus, IListsReco
         Page.Body = new DockPanel { Children = { Ui.Docked(Note, Dock.Top), list.Table } };
         Page.SetFooter(new MatActionBar { Children = { NewButton, EditButton, DeleteButton } }, list.Pager);
         Content = Page;
+        _holds = new HoldWatch(this, UpdateActions);
         Ui.WhileShown(this, Subscribe, Unsubscribe, Refresh);
     }
 
@@ -99,7 +101,7 @@ internal abstract class RecordListPage<T> : UserControl, ITakesFocus, IListsReco
 
     private async Task DeleteChosenAsync()
     {
-        if (_isBusy || List.Table.SelectedItem is not { } record)
+        if (_isBusy || List.Table.SelectedItem is not { } record || _holds.IsHeld(SubjectOf(record)))
         {
             return;
         }
@@ -110,6 +112,12 @@ internal abstract class RecordListPage<T> : UserControl, ITakesFocus, IListsReco
             var (title, message) = QuestionBeforeDeleting(record);
             if (await ConfirmDialog.AskAsync(Ui.WindowOf(this), title, message, CoreLanguage.T("Löschen", "Delete"), isDestructive: true))
             {
+                if (_holds.IsHeld(SubjectOf(record))) // opened there while the question stood
+                {
+                    Page.Message.Show(HoldWatch.Reason, MatInfoSeverity.Info);
+                    return;
+                }
+
                 var said = "";
                 if (await PageActions.RunAsync(Page, async () => said = await DeleteAsync(record, new WriteAttempt()), button: DeleteButton))
                 {
@@ -132,9 +140,12 @@ internal abstract class RecordListPage<T> : UserControl, ITakesFocus, IListsReco
     {
         ShowEmptyText();
         var isChosen = List.Table.SelectedItem is not null;
+        var isHeld = List.Table.SelectedItem is { } record && _holds.IsHeld(SubjectOf(record));
         NewButton.IsEnabled = WriteAccess.Has(_writeRight);
         EditButton.IsEnabled = isChosen;
-        DeleteButton.IsEnabled = isChosen && !_isBusy && WriteAccess.Has(_deleteRight);
+        DeleteButton.IsEnabled = isChosen && !isHeld && !_isBusy && WriteAccess.Has(_deleteRight);
+        ToolTip.SetShowOnDisabled(DeleteButton, true);
+        ToolTip.SetTip(DeleteButton, isHeld ? HoldWatch.Reason : null);
     }
 
     private void Subscribe()

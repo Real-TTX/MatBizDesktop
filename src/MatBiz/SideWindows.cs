@@ -1,4 +1,8 @@
 using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using MatDesktop;
 using MatBiz.Core.Business;
 
 namespace MatBiz;
@@ -15,6 +19,7 @@ internal sealed class SideWindows(MainWindow main)
     private readonly List<SideWindow> _open = [];
     private readonly Dictionary<PageSubject, PageWindow> _holders = [];
     private List<SideWindow> _hidden = [];
+    private bool _isHandingOver; // a page is between two windows: what it held is given to nobody else
 
     /// <summary>Another window may change a record now.</summary>
     public event EventHandler? HoldersChanged;
@@ -27,7 +32,7 @@ internal sealed class SideWindows(MainWindow main)
     private IEnumerable<PageWindow> All => _open.Prepend<PageWindow>(main);
 
     /// <summary>"In neuem Fenster öffnen" for a record: its window, or the one where it is open already. A record this client has no page for opens in the browser, as everywhere.</summary>
-    public void OpenRecord(string type, Guid id)
+    public void OpenRecord(string type, Guid id, NavigationMethod method = NavigationMethod.Pointer)
     {
         var subject = new PageSubject(type, id);
         if (All.FirstOrDefault(window => window.Holds(subject)) is { } known)
@@ -36,7 +41,7 @@ internal sealed class SideWindows(MainWindow main)
         }
         else if (PageRegistry.FindRecord(type) is { } record && main.Model.Find(record.Key) is { } entry)
         {
-            Show(new Place(record.Key, record.Page(id), entry));
+            Show(new Place(record.Key, record.Page(id), entry), method);
         }
         else
         {
@@ -45,7 +50,7 @@ internal sealed class SideWindows(MainWindow main)
     }
 
     /// <summary>The same for the page of an entry of the menu.</summary>
-    public void OpenList(string key)
+    public void OpenList(string key, NavigationMethod method = NavigationMethod.Pointer)
     {
         if (_open.Find(window => window.RootKey == key) is { } known)
         {
@@ -53,7 +58,7 @@ internal sealed class SideWindows(MainWindow main)
         }
         else if (HasWindow(key) && main.Model.Find(key) is { } entry)
         {
-            Show(new Place(key, PageRegistry.Find(key)!.Page(), entry));
+            Show(new Place(key, PageRegistry.Find(key)!.Page(), entry), method);
         }
     }
 
@@ -68,18 +73,22 @@ internal sealed class SideWindows(MainWindow main)
     {
         if (window.CurrentPage is IListsRecords { ChosenWithKeyboard: { } chosen })
         {
-            OpenRecord(chosen.Type, chosen.Id);
+            OpenRecord(chosen.Type, chosen.Id, NavigationMethod.Tab);
         }
-        else if (window.CurrentPage is IShowsRecord)
+        else if (window.CurrentPage is IShowsRecord { Subject: var subject })
         {
-            if (window.TakeRecordOut() is { } place)
+            if (HolderOf(subject, window) is { } holder)
             {
-                Show(place);
+                holder.ShowHeld(subject!); // it stands in a window already
+            }
+            else if (subject is not null)
+            {
+                Move(window, subject);
             }
         }
         else if (window is MainWindow)
         {
-            OpenList(window.CurrentKey);
+            OpenList(window.CurrentKey, NavigationMethod.Tab);
         }
     }
 
@@ -97,15 +106,46 @@ internal sealed class SideWindows(MainWindow main)
         }
     }
 
-    private void Show(Place place)
+    /// <summary>The page of a record goes into a window of its own, and what it holds goes with it, also when another window waits for that.</summary>
+    private void Move(PageWindow from, PageSubject subject)
     {
-        var window = new SideWindow(main, place);
-        while (window.WindowState == Avalonia.Controls.WindowState.Normal && _open.Exists(other => other.Position == window.Position) && CanStep(window))
+        var focused = from.FocusManager?.GetFocusedElement() as Control;
+        SideWindow window;
+        _isHandingOver = true;
+        try
         {
-            window.Position += new PixelVector(Step, Step);
+            if (from.TakeRecordOut() is not { } place)
+            {
+                return;
+            }
+
+            window = new SideWindow(main, place);
+            _open.Add(window);
+            _holders[subject] = window;
+        }
+        finally
+        {
+            _isHandingOver = false;
         }
 
+        Begin(window, NavigationMethod.Tab, focused);
+    }
+
+    private void Show(Place place, NavigationMethod method)
+    {
+        var window = new SideWindow(main, place);
         _open.Add(window);
+        Begin(window, method, null);
+    }
+
+    /// <summary>The window comes up, and the keyboard is in its page: in the field where it was before, or in the first one.</summary>
+    private void Begin(SideWindow window, NavigationMethod method, Control? focused)
+    {
+        if (window.WindowState == WindowState.Normal)
+        {
+            window.Position = FreePlace(window.Position, new Size(window.Width, window.Height), window.ScreenAreas(), [.. _open.Where(other => other != window).Select(other => other.Position)]);
+        }
+
         window.Closed += (_, _) =>
         {
             _open.Remove(window);
@@ -116,13 +156,45 @@ internal sealed class SideWindows(MainWindow main)
         };
         window.Show();
         window.BringForward();
+        window.FocusPage(method, focused);
         FollowHolders();
         main.ApplyDock();
         Say();
     }
 
-    private static bool CanStep(SideWindow window) => window.ScreenAreas().Any(screen =>
-        window.Position.X >= screen.X && window.Position.Y >= screen.Y && window.Position.X + Step + (window.Width * screen.Scaling) <= screen.Right && window.Position.Y + Step + (window.Height * screen.Scaling) <= screen.Bottom);
+    /// <summary>A window does not lie exactly on another one: it stands a few steps further, and where the screen ends there, at the first free place from its corner. One without room anywhere stays.</summary>
+    internal static PixelPoint FreePlace(PixelPoint wanted, Size size, IReadOnlyList<MatScreenArea> screens, IReadOnlyCollection<PixelPoint> taken)
+    {
+        if (!taken.Contains(wanted) || !screens.Any(area => Fits(area, wanted)))
+        {
+            return wanted;
+        }
+
+        var screen = screens.First(area => Fits(area, wanted));
+        for (var place = wanted; Fits(screen, place); place += new PixelVector(Step, Step))
+        {
+            if (!taken.Contains(place))
+            {
+                return place;
+            }
+        }
+
+        for (var y = screen.Y; Fits(screen, new PixelPoint(screen.X, y)); y += Step)
+        {
+            for (var x = screen.X; Fits(screen, new PixelPoint(x, y)); x += Step)
+            {
+                if (!taken.Contains(new PixelPoint(x, y)))
+                {
+                    return new PixelPoint(x, y);
+                }
+            }
+        }
+
+        return wanted;
+
+        bool Fits(MatScreenArea area, PixelPoint place) =>
+            place.X >= area.X && place.Y >= area.Y && place.X + (size.Width * area.Scaling) <= area.Right && place.Y + (size.Height * area.Scaling) <= area.Bottom;
+    }
 
     // ---------------------------------------------------------------------------------------------------------------- who may change a record
 
@@ -141,6 +213,11 @@ internal sealed class SideWindows(MainWindow main)
     /// <summary>Looks what every window shows now. Whoever holds a record keeps it as long as they show it.</summary>
     public void FollowHolders()
     {
+        if (_isHandingOver)
+        {
+            return;
+        }
+
         var hasChanged = false;
         foreach (var (subject, holder) in _holders.ToList())
         {
@@ -203,6 +280,60 @@ internal sealed class SideWindows(MainWindow main)
 
     /// <summary>Says <see cref="Changed"/>.</summary>
     public void Say() => Changed?.Invoke(this, EventArgs.Empty);
+}
+
+/// <summary>Tells a page that is no form who holds the records it can do something with, and that this changed.</summary>
+internal sealed class HoldWatch
+{
+    private readonly Control _page;
+    private readonly Action _changed;
+    private SideWindows? _windows;
+
+    public HoldWatch(Control page, Action changed)
+    {
+        (_page, _changed) = (page, changed);
+        Ui.WhileShown(page, Subscribe, Unsubscribe, () => { });
+    }
+
+    /// <summary>Why nothing is done with a record another window has.</summary>
+    public static string Reason => T("Das ist gerade in einem anderen Fenster offen.", "This is open in another window right now.");
+
+    /// <summary>Why nothing is done with a draft somebody types in.</summary>
+    public static string InputReason => T("Daran ist in einem anderen Fenster etwas noch nicht gespeichert.", "Something about this is not saved yet in another window.");
+
+    /// <summary>Another window than the page's has the record open.</summary>
+    public bool IsHeld(PageSubject subject) => HolderOf(subject) is not null;
+
+    /// <summary>And something is typed there that nobody saved.</summary>
+    public bool IsTypedIn(PageSubject subject) => HolderOf(subject)?.HasInputFor(subject) == true;
+
+    private PageWindow? HolderOf(PageSubject subject) => Ui.MainOf(_page) is { } window ? window.Main.Sides.HolderOf(subject, window) : null;
+
+    private void Subscribe()
+    {
+        _windows = Ui.MainOf(_page)?.Main.Sides;
+        if (_windows is not null)
+        {
+            _windows.HoldersChanged += OnChanged;
+        }
+    }
+
+    private void Unsubscribe()
+    {
+        if (_windows is not null)
+        {
+            _windows.HoldersChanged -= OnChanged;
+            _windows = null;
+        }
+    }
+
+    private void OnChanged(object? sender, EventArgs e) => Ui.Post(() =>
+    {
+        if (_windows is not null)
+        {
+            _changed();
+        }
+    });
 }
 
 /// <summary>A page with a list whose rows are records.</summary>

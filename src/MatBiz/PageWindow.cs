@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using MatDesktop;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
@@ -46,6 +47,7 @@ public abstract class PageWindow : MatWindow
     private NavigationMethod? _askedFrom; // the keyboard was in the page before the question took it
     private Control? _installing; // stands over the window while an update is started
     private bool _isEnterHeld;
+    private static bool _isCloseHeld; // in every window: the key that closed one goes on repeating in the next
     private bool _isClosed;
 
     private protected PageWindow()
@@ -53,7 +55,11 @@ public abstract class PageWindow : MatWindow
         UseOwnTitleBar();
         _scanner = new Platform.ScanInput(this, () => ScanPage, OnScanned, Scans.MeaningOf);
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
-        AddHandler(KeyUpEvent, (_, e) => _isEnterHeld &= e.Key != Key.Enter, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(KeyUpEvent, (_, e) =>
+        {
+            _isEnterHeld &= e.Key != Key.Enter;
+            _isCloseHeld = false;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
         Deactivated += (_, _) =>
         {
             _isEnterHeld = false; // it is released in another window
@@ -387,6 +393,27 @@ public abstract class PageWindow : MatWindow
     /// <summary>The window shows this record or a part of it, or holds input for it behind "Zurück".</summary>
     internal bool Holds(PageSubject subject) => Held.Contains(subject);
 
+    /// <summary>Something about this record is typed in this window that nobody saved.</summary>
+    internal bool HasInputFor(PageSubject subject) => !_isClosed && _history.Append(_place).Any(place => HasInput(place) && SubjectOf(place) == subject);
+
+    /// <summary>The window is a new one: the keyboard goes into its page once that is laid out, back to <paramref name="before"/> when the page brought that along, unless it is in the page by then.</summary>
+    internal void FocusPage(NavigationMethod method, Control? before) => Dispatcher.UIThread.Post(() =>
+    {
+        if (_isClosed || _host.Content is not Control page || (FocusManager?.GetFocusedElement() is Visual focused && page.IsVisualAncestorOf(focused)))
+        {
+            return;
+        }
+
+        if (before is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } && page.IsVisualAncestorOf(before))
+        {
+            before.Focus(method);
+        }
+        else
+        {
+            (page as ITakesFocus)?.TakeFocus(method);
+        }
+    }, DispatcherPriority.Loaded);
+
     /// <summary>Goes to the page that holds the record (<see cref="Holds"/>) and shows the window in front.</summary>
     internal void ShowHeld(PageSubject subject)
     {
@@ -515,7 +542,15 @@ public abstract class PageWindow : MatWindow
             return;
         }
 
-        if (Shortcuts.Of(e.Key, e.PhysicalKey, e.KeyModifiers, OperatingSystem.IsMacOS()) is not ShellCommand.None and var command && Run(command))
+        var command = Shortcuts.Of(e.Key, e.PhysicalKey, e.KeyModifiers, OperatingSystem.IsMacOS());
+        if (command == ShellCommand.CloseWindow && _isCloseHeld)
+        {
+            e.Handled = true; // held down it closes one window, not all of them
+            return;
+        }
+
+        _isCloseHeld = command == ShellCommand.CloseWindow;
+        if (command != ShellCommand.None && Run(command))
         {
             e.Handled = true;
         }

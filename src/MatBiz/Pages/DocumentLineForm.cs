@@ -263,6 +263,30 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
         Refresh();
     }
 
+    protected override void OnHoldChanged() => FollowDocument();
+
+    protected override void OnRecordsChanged() => FollowDocument();
+
+    /// <summary>The document was saved elsewhere, in another window or by somebody else: a line nobody typed in is the one it is there now, so it can be saved onto that state.</summary>
+    private void FollowDocument()
+    {
+        if (HasUnsavedInput || !IsAtHome || DocumentService.Find(_document.Id, _type.Type) is not { } now || now.Revision < _document.Revision || (now.Revision == _document.Revision && Cache.IsSame(now, _document)))
+        {
+            return;
+        }
+
+        var isKnown = IsThere;
+        _document = now;
+        if (isKnown && !IsThere)
+        {
+            BackFromGone();
+            return;
+        }
+
+        Fill(isKnown ? _line.Id : null);
+        Refresh();
+    }
+
     protected override async Task<bool> DeleteAsync()
     {
         if (!await ConfirmDialog.AskAsync(Ui.WindowOf(this), T("Position löschen?", "Delete the line?"), F("„{0}“ verschwindet aus dem Beleg.", "“{0}” goes from the document.", _line.Name ?? ""), T("Löschen", "Delete"), isDestructive: true))

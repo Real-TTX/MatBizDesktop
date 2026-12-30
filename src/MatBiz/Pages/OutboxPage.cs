@@ -19,10 +19,12 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
     private readonly Button _folderButton = Ui.Button("folder-open", T("Ordner öffnen", "Open folder"));
     private readonly DockPanel _troubleRow;
     private (int Count, bool IsUnclear)? _lost = (0, false); // what waits while nobody is signed in; null: it is being counted
+    private readonly HoldWatch _holds;
     private bool _isBusy;
 
     public OutboxPage()
     {
+        _holds = new HoldWatch(this, UpdateActions);
         Table = new MatTable<OutboxEntry>(OutboxViews.Title);
         Table.AddColumn(T("Beleg", "Document"), "3*", entry => MatTable.TwoLineCell(DocumentKinds.Find(entry.Kind)?.Name() ?? entry.Kind, OutboxViews.NameOf(entry)))
             .AddColumn(T("Kunde", "Customer"), "3*", entry => OutboxViews.WrappedCell(Outbox.DocumentOf(entry)?.Contact?.Name ?? "–", 2, isStrong: true))
@@ -36,13 +38,18 @@ internal sealed class OutboxPage : UserControl, ITakesFocus
         CompareButton.Click += (_, _) => Compare(Table.SelectedItem);
         NewButton.Click += async (_, _) => await RunAsync(NewButton, async entry =>
         {
+            OutboxViews.DemandNotTypedIn(entry, _holds);
             if (await Outbox.CreateAsNewAsync(entry.Id) is { } made && Outbox.EntryOf(made) is null or { IsWaiting: true })
             {
                 // refused again the row says why
                 Page!.Message.Show(OutboxViews.MadeNew, MatInfoSeverity.Success);
             }
         });
-        DiscardButton.Click += async (_, _) => await RunAsync(DiscardButton, async entry => _ = await OutboxViews.DiscardAsync(Ui.WindowOf(this), entry));
+        DiscardButton.Click += async (_, _) => await RunAsync(DiscardButton, async entry =>
+        {
+            OutboxViews.DemandNotTypedIn(entry, _holds);
+            _ = await OutboxViews.DiscardAsync(Ui.WindowOf(this), entry, _holds);
+        });
         MatActionBar.SetSeparated(DiscardButton, true);
         _folderButton.Margin = new Avalonia.Thickness(MatTokens.Size.Space3, 0, 0, 0);
         _folderButton.Click += (_, _) =>

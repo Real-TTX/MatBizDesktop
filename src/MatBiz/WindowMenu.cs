@@ -1,10 +1,11 @@
 using Avalonia.Controls;
+using Avalonia.Input;
 
 namespace MatBiz;
 
 /// <summary>
-/// The menu "Fenster" in the menu bar of macOS: every window of MatBiz, the one in front with a tick. The bar shows the menu of the window in front, so each window has its own copy. No entry has a
-/// key: the windows take ⌘W and the others themselves, and two answers to one key would be one too many.
+/// The menu "Fenster" in the menu bar of macOS: every window of MatBiz, the one in front with a tick. The bar shows the menu of the window in front, so each window has its own copy. "Schließen"
+/// names its key: the window takes ⌘W itself as well (<see cref="Shortcuts"/>), and closing a window that closes or asks already does nothing more.
 /// </summary>
 internal static class WindowMenu
 {
@@ -28,7 +29,9 @@ internal static class WindowMenu
     {
         var entries = new NativeMenu();
         entries.Add(Item(T("Im Dock ablegen", "Minimise"), () => window.WindowState = WindowState.Minimized));
-        entries.Add(Item(T("Schließen", "Close"), window.Close));
+        var close = Item(T("Schließen", "Close"), window.Close);
+        close.Gesture = new KeyGesture(Key.W, KeyModifiers.Meta);
+        entries.Add(close);
         entries.Add(new NativeMenuItemSeparator());
         foreach (var one in window.Main.Sides.Open.Prepend<PageWindow>(window.Main))
         {

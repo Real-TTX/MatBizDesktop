@@ -213,6 +213,15 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus, IShows
         return Task.CompletedTask;
     }
 
+    /// <summary>What the page shows a part of has that part no more: back to its list, unless the person went on already.</summary>
+    protected void BackFromGone() => Ui.Post(() =>
+    {
+        if (Ui.MainOf(this) is { } window && window.CurrentPage == this && !HasUnsavedInput)
+        {
+            window.GoBack();
+        }
+    });
+
     /// <summary>Asks and deletes; true when the record is gone and the form can go too.</summary>
     protected virtual Task<bool> DeleteAsync() => Task.FromResult(false);
 

@@ -240,7 +240,7 @@ internal sealed class ContactForm : RecordForm<ContactDto>
             .AddColumn(T("Haupt", "Main"), "70", person => BizCells.Check(person.IsPrimary, T("Hauptansprechpartner", "Main contact person")));
         _personTab.Content = Rows(Persons);
 
-        Notes = new PartList<NoteDto>(T("Notizen", "Notes"), AtHome(ct => ContactService.NotesAsync(Record!.Id, ct)), note => note.Id, () => IsAtHome && WriteAccess.Has(ContactService.WriteRight))
+        Notes = new PartList<NoteDto>(T("Notizen", "Notes"), AtHome(ct => ContactService.NotesAsync(Record!.Id, ct)), note => note.Id, () => IsAtHome && !IsHeldElsewhere && WriteAccess.Has(ContactService.WriteRight))
             .Texts(T("Noch keine Notizen", "No notes yet"), T("Notizen zeigt nur der Server.", "Only the server shows notes."))
             .WithNew(T("Neue Notiz", "New note"), () => Open(new NoteForm(Record!)))
             .WithRemove(Page, T("Löschen", "Delete"), note => (T("Notiz löschen?", "Delete the note?"), note.Text.Length > 120 ? note.Text[..120] + " …" : note.Text), (note, attempt) => ContactService.RemoveNoteAsync(Record!.Id, note.Id, attempt));
@@ -521,6 +521,30 @@ internal sealed class AddressForm : FormPage
 
     protected override void OnSaved(bool isUntouched) => Ui.MainOf(this)?.GoBack();
 
+    /// <summary>The other window let the contact go: the address as it is by now. Only the server knows it.</summary>
+    protected override async void OnHoldChanged()
+    {
+        if (_address is not { } shown || IsHeldElsewhere || HasUnsavedInput || !IsAtHome)
+        {
+            return;
+        }
+
+        var answer = await ContactService.AddressesAsync(_contact.Id);
+        if (HasUnsavedInput || !IsAtHome || answer.Value is not { } all)
+        {
+            return;
+        }
+
+        if (all.Find(address => address.Id == shown.Id) is { } now)
+        {
+            Fill(now);
+        }
+        else
+        {
+            BackFromGone();
+        }
+    }
+
     protected override async Task ReloadAsync(ConflictException conflict)
     {
         if (_address is null)
@@ -566,6 +590,7 @@ internal sealed class PersonForm : FormPage
     private readonly TextBox _email;
     private readonly TextBox _phone;
     private readonly ToggleSwitch _isPrimary;
+    private readonly Guid? _link; // null: another person
 
     /// <param name="company">The company.</param>
     /// <param name="link">What is to be changed; null: another person.</param>
@@ -573,13 +598,13 @@ internal sealed class PersonForm : FormPage
     public PersonForm(ContactDto company, ContactLinkDto? link, IReadOnlyCollection<Guid> others)
         : base(ContactService.WriteRight)
     {
-        _company = company;
+        (_company, _link) = (company, link?.PersonId);
         _person = Input(ChoiceBox.New());
-        _position = Input(new TextBox { Text = link?.Position });
-        _department = Input(new TextBox { Text = link?.Department });
-        _email = Input(new TextBox { Text = link?.Email });
-        _phone = Input(new TextBox { Text = link?.Phone });
-        _isPrimary = Input(new ToggleSwitch { IsChecked = link?.IsPrimary == true });
+        _position = Input(new TextBox());
+        _department = Input(new TextBox());
+        _email = Input(new TextBox());
+        _phone = Input(new TextBox());
+        _isPrimary = Input(new ToggleSwitch());
         var people = ContactService.List(new ContactFilter(Kind: ContactKind.Person)).Where(person => person.Status != ContactStatus.Locked && !others.Contains(person.Id));
         ChoiceBox.Set(_person, people.Select(person => new ChoiceEntry(person.Id.ToString("D"), person.City is { Length: > 0 } city ? $"{person.Name}, {city}" : person.Name)), link?.PersonId.ToString("D"),
             labelOfUnknown: link?.PersonName);
@@ -591,7 +616,7 @@ internal sealed class PersonForm : FormPage
             MatFormFields.Pair(Fields.Add("position", T("Funktion", "Position"), _position), Fields.Add("department", T("Abteilung", "Department"), _department)),
             MatFormFields.Pair(Fields.Add("email", T("E-Mail", "E-mail"), _email), Fields.Add("phone", T("Telefon", "Phone"), _phone)),
             MatFormFields.SwitchRow(T("Hauptansprechpartner", "Main contact person"), null, _isPrimary, isLast: true)));
-        MarkClean();
+        Fill(link);
     }
 
     internal ComboBox PersonChoice => _person;
@@ -607,6 +632,36 @@ internal sealed class PersonForm : FormPage
     }, Attempt);
 
     protected override void OnSaved(bool isUntouched) => Ui.MainOf(this)?.GoBack();
+
+    /// <summary>The other window let the company go. The link has no revision: saved as it stood here, it would take back without a word what was changed there.</summary>
+    protected override async void OnHoldChanged()
+    {
+        if (_link is not { } person || IsHeldElsewhere || HasUnsavedInput || !IsAtHome)
+        {
+            return;
+        }
+
+        var answer = await ContactService.PersonsAsync(_company.Id);
+        if (HasUnsavedInput || !IsAtHome || answer.Value is not { } all)
+        {
+            return;
+        }
+
+        if (all.Find(link => link.PersonId == person) is { } now)
+        {
+            Fill(now);
+        }
+        else
+        {
+            BackFromGone();
+        }
+    }
+
+    private void Fill(ContactLinkDto? link)
+    {
+        (_position.Text, _department.Text, _email.Text, _phone.Text, _isPrimary.IsChecked) = (link?.Position, link?.Department, link?.Email, link?.Phone, link?.IsPrimary == true);
+        MarkClean();
+    }
 }
 
 /// <summary>A new note about a contact: what was said, and how.</summary>

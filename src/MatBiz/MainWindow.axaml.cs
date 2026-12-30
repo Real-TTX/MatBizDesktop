@@ -170,7 +170,7 @@ public partial class MainWindow : PageWindow
     /// <summary>Tray, second start, Dock: show the window in front.</summary>
     public void ShowFromTray()
     {
-        TrayBehavior.ApplyDock(windowShown: true);
+        TrayBehavior.ApplyDock(windowShown: true, comesForward: true);
         Show();
         if (WindowState == WindowState.Minimized)
         {
@@ -326,36 +326,53 @@ public partial class MainWindow : PageWindow
 
     /// <summary>
     /// The questions before MatBiz ends: the input nobody saved (<see cref="LetInputGoAsync"/>), then what is still on its way to a printer, then the files somebody dropped onto a page. The second
-    /// one waits for the printer and answers itself when the paper is out; when something was not printed, MatBiz stays and says so.
+    /// one waits for the printer and answers itself when the paper is out; when something was not printed, MatBiz stays and says so. These two stand over this window only: what somebody types or prints
+    /// in another one meanwhile is asked for then, and nothing twice.
     /// </summary>
     internal async Task<bool> MayEndAsync()
     {
-        if (!await LetInputGoAsync())
+        var mayGo = new HashSet<PrintTask>(ReferenceEqualityComparer.Instance);
+        var mayStopSending = false;
+        do
         {
-            return false;
-        }
+            if (!await LetInputGoAsync())
+            {
+                return false;
+            }
 
-        if (IsAsked)
-        {
-            return PrintQueue.Jobs.Count == 0 && !InboxFolderService.IsSending;
-        }
+            if (IsAsked)
+            {
+                return PrintQueue.Jobs.Count == 0 && !InboxFolderService.IsSending;
+            }
 
-        IsAsked = true;
-        try
-        {
-            return await MayEndPrintingAsync() && (!InboxFolderService.IsSending || await Dialogs.ConfirmDialog.AskAsync(this, T("Es werden noch Dateien hochgeladen", "Files are still uploading"),
-                T("Was noch nicht oben ist, musst du später noch einmal herziehen.", "Drop again later what is not up yet."), T("Jetzt beenden", "End now"), isDestructive: true, icon: "x-circle"));
+            IsAsked = true;
+            try
+            {
+                if (!await MayEndPrintingAsync() || !await MayEndSendingAsync())
+                {
+                    return false;
+                }
+            }
+            finally
+            {
+                IsAsked = false;
+            }
         }
-        finally
-        {
-            IsAsked = false;
-        }
+        while (HasUnsavedInput || PrintQueue.Jobs.Any(job => !mayGo.Contains(job)));
+
+        return true;
+
+        async Task<bool> MayEndSendingAsync() => mayStopSending = mayStopSending || !InboxFolderService.IsSending || await Dialogs.ConfirmDialog.AskAsync(this, T("Es werden noch Dateien hochgeladen", "Files are still uploading"),
+                T("Was noch nicht oben ist, musst du später noch einmal herziehen.", "Drop again later what is not up yet."), T("Jetzt beenden", "End now"), isDestructive: true, icon: "x-circle");
 
         async Task<bool> MayEndPrintingAsync()
         {
-            var count = PrintQueue.Jobs.Count;
-            return count == 0 || await Dialogs.ConfirmDialog.AskAsync(this, count == 1 ? T("Noch 1 Beleg wird gedruckt", "1 document is still printing") : F("Noch {0} Belege werden gedruckt", "{0} documents are still printing", count),
+            var open = PrintQueue.Jobs.Where(job => !mayGo.Contains(job)).ToList();
+            var count = open.Count;
+            var mayEnd = count == 0 || await Dialogs.ConfirmDialog.AskAsync(this, count == 1 ? T("Noch 1 Beleg wird gedruckt", "1 document is still printing") : F("Noch {0} Belege werden gedruckt", "{0} documents are still printing", count),
                 T("MatBiz wartet darauf und endet dann von selbst.", "MatBiz waits for it and then ends by itself."), T("Jetzt beenden", "End now"), isDestructive: true, icon: "x-circle", answer: PrintedAsync());
+            mayGo.UnionWith(open);
+            return mayEnd;
         }
 
         static async Task<bool> PrintedAsync()
@@ -408,7 +425,10 @@ public partial class MainWindow : PageWindow
         TakeOver(kept);
     });
 
-    /// <summary>What was typed in a window that closed with its company goes on here, as a form of this window does: it stays until it is saved or let go.</summary>
+    /// <summary>
+    /// What was typed in a window that closed with its company goes on here, as a form of this window does: it stays until it is saved or let go. The person sees it, also when this window was hidden.
+    /// A sign-in that is running stays open: "Zurück" leads to what was typed.
+    /// </summary>
     private void TakeOver(IReadOnlyList<Place> kept)
     {
         foreach (var place in kept)
@@ -416,10 +436,20 @@ public partial class MainWindow : PageWindow
             Remember(place);
         }
 
-        if (kept.Count > 0 && !HasInput(Current))
+        if (kept.Count == 0 || IsSigningIn)
+        {
+            return;
+        }
+
+        if (!HasInput(Current))
         {
             Forget(place => place == kept[^1]);
             GoTo(kept[^1], isRemembered: true);
+        }
+
+        if (!IsVisible || WindowState == WindowState.Minimized)
+        {
+            BringForward();
         }
     }
 
@@ -588,6 +618,9 @@ public partial class MainWindow : PageWindow
                 return true;
             case ShellCommand.FoldMenu:
                 ToggleSidebar();
+                return true;
+            case ShellCommand.CloseWindow:
+                Close();
                 return true;
             default:
                 return base.Run(command);
