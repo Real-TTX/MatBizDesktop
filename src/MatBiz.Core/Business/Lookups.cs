@@ -97,7 +97,7 @@ public static class Lookups
         var newContact = Session.HasModule("contacts") ? ShellService.AskAsync("contacts/defaults", LookupJson.Default.ContactDefaultsDto, ct) : Task.FromResult(new ServerAnswer<ContactDefaultsDto>(AnswerState.Missing));
         var drafts = Outbox.IsAllowed ? DocumentKinds.All.Where(type => type.AllowsOfflineDraft && type.IsReadable && Session.Can(type.WriteRight)).ToList() : [];
         var newDocuments = drafts.ToDictionary(type => type.Type, type => DocumentService.BlankAsync(type, ct));
-        var terms = drafts.Count > 0 ? DocumentService.PaymentTermsAsync(ct) : Task.FromResult(new ServerAnswer<List<PaymentTermDto>>(AnswerState.NotReached));
+        var terms = drafts.Count > 0 ? ShellService.AskAsync("payment-terms", DocumentJson.Default.ListPaymentTermDto, ct) : Task.FromResult(new ServerAnswer<List<PaymentTermDto>>(AnswerState.NotReached));
         await Task.WhenAll([lists, categories, newItem, newContact, terms, .. fields.Values, .. newDocuments.Values]).ConfigureAwait(false);
         if (!Session.IsCurrent(access.Client))
         {

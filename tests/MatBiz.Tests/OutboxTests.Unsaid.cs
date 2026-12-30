@@ -150,6 +150,23 @@ public sealed partial class OutboxTests
         Assert.Equal(count, Biz.CallsOf("GET payment-terms").Count);
     }
 
+    [Fact]
+    public async Task Another_payment_term_is_known_as_soon_as_the_company_opens()
+    {
+        Biz.Rights = SampleCompany.Me().Rights;
+        await Open();
+        Lookups.Start(); // after the sync, as the program does it
+        await Until(() => Lookups.PaymentTerms is not null);
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.OtherId);
+        await SyncService.SyncNowAsync();
+        Documents.Terms = [.. Documents.Terms.Select(term => term with { CashDiscountPercent = 1.5m })];
+        var held = Biz.HoldCall("GET changes");
+        await ConnectionService.ChooseCompanyAsync(SampleCompany.Id);
+        Assert.False(SyncService.CanWrite); // the sync has not answered yet, and the terms of before are known
+        await Until(() => Lookups.PaymentTerms is { Count: > 0 } terms && terms.All(term => term.CashDiscountPercent == 1.5m));
+        held.SetResult();
+    }
+
     // ---------------------------------------------------------------------------------------------------------------- what became of it
 
     [Fact]
@@ -231,16 +248,21 @@ public sealed partial class OutboxTests
         var attempt = new WriteAttempt();
         DocumentDto? draft = null;
         Biz.FaultsAfterProcessing = 1;
+        var words = Input("Boxen", Line("Boxen"), new DocumentLineInput { Kind = DocumentLineKind.Text, Name = "Aufbau am Vormittag", Quantity = 1 }) with
+        {
+            DiscountPercent = 33.333m, CashDiscountPercent = 2.555m, CashDiscountDays = 7, // the server keeps two places, and of a text its words
+        };
         if (wasWaiting)
         {
             await GoOfflineAsync();
-            draft = await NewAsync("Boxen");
+            draft = await DocumentService.SaveDraftAsync(DocumentKinds.Quote, null, words, 0, attempt);
+            Assert.Equal((33.33m, 2.56m, 0m), (draft.DiscountPercent!.Value, draft.CashDiscountPercent, draft.Lines[1].Quantity)); // as it will be there
             await GoOnlineAsync();
             Assert.NotEmpty(Single(OutboxState.Pending).Error!);
         }
         else
         {
-            await Assert.ThrowsAnyAsync<Exception>(() => NewAsync("Boxen", attempt: attempt)); // the form keeps it and saves once more
+            await Assert.ThrowsAnyAsync<Exception>(() => DocumentService.SaveDraftAsync(DocumentKinds.Quote, null, words, 0, attempt)); // the form keeps it and saves once more
         }
 
         Assert.Equal("Boxen", Assert.Single(Documents.All).Subject);

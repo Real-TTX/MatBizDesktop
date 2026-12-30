@@ -30,6 +30,9 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
     private readonly HashSet<Guid> _deleted = [];
     private readonly Dictionary<string, int> _numbers = new() { [DocumentKinds.Quote] = 194, [DocumentKinds.Order] = 298, [DocumentKinds.Invoice] = 432, [DocumentKinds.CreditNote] = 13, [DocumentKinds.PurchaseOrder] = 74 };
 
+    /// <summary>The payment terms of the company.</summary>
+    public List<PaymentTermDto> Terms { get; set; } = SampleCompany.PaymentTerms();
+
     /// <summary>What the person may do with documents; an action needs its right to be offered.</summary>
     public Func<string, bool> Has { get; set; } = _ => true;
 
@@ -125,7 +128,7 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
     {
         if (path == "payment-terms")
         {
-            return Ok(SampleCompany.PaymentTerms(), DocumentJson.Default.ListPaymentTermDto);
+            return Ok(Terms, DocumentJson.Default.ListPaymentTermDto);
         }
 
         var type = TypeOf(path)!;
@@ -187,6 +190,14 @@ internal sealed class FakeDocuments(Lock gate, FakeNotes stream, FakeModules mod
             ? string.Create(CultureInfo.InvariantCulture, $"{type switch { DocumentKinds.Quote => "AN", DocumentKinds.Order => "AU", DocumentKinds.Invoice => "RE", DocumentKinds.PurchaseOrder => "B", _ => "GS" }}-2026-{_numbers[type]++:0000}")
             : null);
         var known = string.IsNullOrWhiteSpace(input.BuyerReference) ? input with { BuyerReference = input.Contact?.BuyerReference } : input;
+        known = known with
+        {
+            // a text line has words and nothing else, and amounts have two places
+            DiscountPercent = known.DiscountPercent is { } percent and not 0 ? Rounding.Commercial(percent, 2) : null, DiscountAmount = known.DiscountAmount is { } amount and not 0 ? Rounding.Commercial(amount, 2) : null,
+            CashDiscountPercent = Rounding.Commercial(known.CashDiscountPercent, 2),
+            Lines = [.. (known.Lines ?? []).Select(line => line.Kind != DocumentLineKind.Text ? line
+                : line with { ItemId = null, ItemNumber = null, Quantity = 0, Unit = null, UnitPrice = 0, DiscountPercent = 0, RateClass = null })],
+        };
         return SampleCompany.DocumentOf(type, id, known, number, state, (before?.Revision ?? 0) + 1, before?.LastSentDate, before, kind ?? before?.Kind, counterOf);
     }
 

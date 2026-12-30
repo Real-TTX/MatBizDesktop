@@ -120,6 +120,18 @@ internal static class OfflineDrafts
         }
     }
 
+    /// <summary>
+    /// The input as the server stores it: a text line has words and nothing else, and amounts have as many places as the server keeps. What the page shows and what is compared is then the same as there.
+    /// </summary>
+    private static DocumentInput AsStored(DocumentInput input) => input with
+    {
+        DiscountPercent = input.DiscountPercent is { } percent ? Rounding.Commercial(percent, 2) : null, DiscountAmount = input.DiscountAmount is { } amount ? Rounding.Commercial(amount, 2) : null,
+        CashDiscountPercent = Rounding.Commercial(input.CashDiscountPercent, 2),
+        Lines = [.. (input.Lines ?? []).Select(line => line.Kind == DocumentLineKind.Text
+            ? line with { ItemId = null, ItemNumber = null, Quantity = 0, Unit = null, UnitPrice = 0, DiscountPercent = 0, TaxCase = null, RateClass = null }
+            : line with { Quantity = Rounding.Commercial(line.Quantity, 3), UnitPrice = Rounding.Commercial(line.UnitPrice, 4), DiscountPercent = Rounding.Commercial(line.DiscountPercent, 2) })],
+    };
+
     /// <summary>The words of the entry are those of the document of the server, but for what they leave to it.</summary>
     public static bool SaysTheSame(OutboxEntry entry, DocumentDto there) =>
         InputOf(entry) is { } input && DocumentKinds.Find(entry.Kind) is { } type && SaysTheSame(type, entry, input, there);
@@ -187,8 +199,9 @@ internal static class OfflineDrafts
         };
     }
 
-    private static DocumentDto Draw(OutboxEntry entry, DocumentTypeInfo type, DocumentInput input, DocumentDto? before)
+    private static DocumentDto Draw(OutboxEntry entry, DocumentTypeInfo type, DocumentInput written, DocumentDto? before)
     {
+        var input = AsStored(written);
         // what the words leave open the server takes from the customer: what it said for the one before is no word about another one
         var its = before is not null && input.ContactId == before.ContactId ? before : null;
         var taxCase = string.IsNullOrWhiteSpace(input.TaxCase) ? its?.TaxCase : input.TaxCase;
@@ -201,7 +214,7 @@ internal static class OfflineDrafts
             lines.Add(new DocumentLineDto
             {
                 Id = line.Id ?? Guid.Empty, Position = lines.Count + 1, Kind = line.Kind, ItemId = line.ItemId, ItemNumber = line.ItemNumber, Name = line.Name ?? "", Description = line.Description,
-                Quantity = Rounding.Commercial(line.Quantity, 3), Unit = line.Unit, UnitPrice = Rounding.Commercial(line.UnitPrice, 4), DiscountPercent = Rounding.Commercial(line.DiscountPercent, 2),
+                Quantity = line.Quantity, Unit = line.Unit, UnitPrice = line.UnitPrice, DiscountPercent = line.DiscountPercent,
                 TaxCase = decision?.CaseKey, OwnTaxCase = line.TaxCase, RateClass = isText ? null : string.IsNullOrWhiteSpace(line.RateClass) ? TaxRateClasses.Standard : line.RateClass,
                 TaxPercent = decision?.Percent ?? 0, TaxCategory = decision?.Category, Amount = DocumentService.AmountOf(line), StatedAmount = line.StatedAmount, SourceLineId = line.SourceLineId,
                 Fields = line.Fields ?? new Dictionary<string, JsonElement>(), Extensions = line.Extensions ?? new Dictionary<string, JsonElement>(),
