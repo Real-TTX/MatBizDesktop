@@ -356,9 +356,8 @@ public sealed partial class OutboxTests
         Biz.LastCompany = SampleCompany.OtherId;
         await ConnectionService.CheckAsync(connection.Id);
         Assert.Equal((0, 1, 1), (Outbox.CountAll(), Outbox.CountLeft(connection.Id), Outbox.CountOf(connection.Id).Count)); // "Trennen" still asks
-        await NewAsync("Hier"); // the ones of the other companies stay
         await GoOfflineAsync();
-        await NewAsync("Hier auch");
+        await NewAsync("Hier"); // the ones of the other companies stay
         await Outbox.DiscardLeftAsync(connection.Id);
         Assert.Equal((1, 0, 1), (Outbox.CountAll(), Outbox.CountLeft(connection.Id), Outbox.CountOf(connection.Id).Count));
     }
@@ -390,9 +389,8 @@ public sealed partial class OutboxTests
         await GoOfflineAsync();
         await NewAsync("Boxen");
         var folder = Path.GetDirectoryName(FileOf(connection.Id))!;
-        await SyncService.StopAsync();
-        await File.WriteAllTextAsync(folder + ".deleted", ""); // somebody held the files when they were given up
-        await Restart();
+        await File.WriteAllTextAsync(folder + ".deleted", ""); // somebody held the files when they were given up, and the program goes on
+        Outbox.Reset();
         Assert.Empty(Outbox.Entries());
         await NewAsync("Neu");
         await SyncService.StopAsync();
