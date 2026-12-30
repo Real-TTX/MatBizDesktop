@@ -388,6 +388,8 @@ public sealed class LiveServerTests : IClassFixture<LiveServerTests.LiveBrowser>
         await ShellAsync("today without a period", "GET", "home", home => $"{Fields(home)}; of the {home["period"]}"); // the server remembers the choice, the line before set it
         await ShellAsync("a search for nothing there is", "GET", "search?q=" + Guid.NewGuid().ToString("N"), found => $"{Fields(found)}; {found["groups"]!.AsArray().Count}");
         await ShellAsync("a search for one letter", "GET", "search?q=a", found => $"{Fields(found)}; {found["groups"]!.AsArray().Count}");
+        await ShellAsync("the figures of a period", "GET", "reports/summary?period=quarter", report => $"{Fields(report)}; {Fields(report["period"])}; a figure {Fields(report["figures"]![0])}");
+        await ShellAsync("the revenue over time", "GET", "reports/series?measure=revenue&period=quarter", report => $"{Fields(report)}; a point {Fields(report["points"]![0])}");
         var todo = Guid.NewGuid().ToString("D");
         string Point(JsonNode point) => $"{Fields(point)}; {point["id"]!.GetValue<string>() == todo} {point["state"]}";
         await ShellAsync("a point", "POST", "todos", Point, new JsonObject { ["id"] = todo, ["title"] = "The talk of the tests" });

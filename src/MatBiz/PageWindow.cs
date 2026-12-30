@@ -87,7 +87,7 @@ public abstract class PageWindow : MatWindow
     internal IEnumerable<PageSubject> Held => _isClosed ? [] : _history.Where(HasInput).Append(_place).Select(SubjectOf).OfType<PageSubject>();
 
     /// <summary>The page of the window waits for the server (the pictures and the tests wait for it).</summary>
-    internal virtual bool IsLoading => _place.Page is TodayPage { IsLoading: true } or SearchPage { IsLoading: true } or FormPage { IsLoading: true } or DocumentListPage { IsLoading: true } or OutboxPage { IsLoading: true } or DocumentComparePage { IsLoading: true };
+    internal virtual bool IsLoading => _place.Page is TodayPage { IsLoading: true } or SearchPage { IsLoading: true } or FormPage { IsLoading: true } or DocumentListPage { IsLoading: true } or OutboxPage { IsLoading: true } or DocumentComparePage { IsLoading: true } or ReportsPage { IsLoading: true } or ReportViewPage { IsLoading: true };
 
     /// <summary>Something is typed in this window that nobody saved, on the open page or on one "Zurück" leads to.</summary>
     internal bool HasOwnInput => PlaceWithInput is not null;
@@ -170,7 +170,7 @@ public abstract class PageWindow : MatWindow
     /// <summary>Shows the window in front of the others, also when it was minimised or hidden.</summary>
     internal virtual void BringForward() => BringToFront();
 
-    private protected static void Browse(string? address)
+    internal static void Browse(string? address)
     {
         if (address is not null)
         {

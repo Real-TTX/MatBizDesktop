@@ -8,6 +8,7 @@ using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
 using MatBiz.Domain.Documents;
+using MatBiz.Domain.Reports;
 using MatBiz.Pages;
 using MatBiz.Platform;
 
@@ -50,7 +51,7 @@ internal static class Snapshot
         .. new[]
         {
             "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
-            "main-start", "main-start-cloud", "connection-sign-in", "cloud-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "quotes-waiting", "quote-waiting", "outbox", "outbox-compare", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "stock", "stock-booking", "stocktake", "stocktake-count", "movements", "item-stock", "purchase-orders", "purchase-order", "receipt", "reorder", "order-stock", "delivery", "side-window", "connections", "connections-cloud", "connection", "cloud", "labels", "label-57x32", "label-62x29", "label-100x50", "notice", "print-failed", "settings-general", "settings-printing", "settings-inbox", "settings-updates", "settings-advanced", "about",
+            "main-start", "main-start-cloud", "connection-sign-in", "cloud-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "quotes-waiting", "quote-waiting", "outbox", "outbox-compare", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "stock", "stock-booking", "stocktake", "stocktake-count", "movements", "item-stock", "purchase-orders", "purchase-order", "receipt", "reorder", "order-stock", "delivery", "reports", "report-view", "side-window", "connections", "connections-cloud", "connection", "cloud", "labels", "label-57x32", "label-62x29", "label-100x50", "notice", "print-failed", "settings-general", "settings-printing", "settings-inbox", "settings-updates", "settings-advanced", "about",
         }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
     ];
 
@@ -335,6 +336,10 @@ internal static class Snapshot
         Shot("order-stock");
         window.OpenRecord(DocumentKinds.Delivery, SampleStock.DraftDelivery);
         Shot("delivery");
+        window.Show(ReportService.MenuKey);
+        Shot("reports");
+        window.Show(ReportService.MenuKey, new ReportViewPage(ReportService.OverviewAsync(PeriodKind.Month).GetAwaiter().GetResult().Value!.Views![0]));
+        Shot("report-view");
         window.ShowToday();
 
         // an order in a window of its own

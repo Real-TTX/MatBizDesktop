@@ -57,6 +57,9 @@ public static class Formats
         return amount.ToString("C", format).Replace('-', '−');
     }
 
+    /// <summary>A share of the server (0.124) in per cent with one place: "12,4 %". The minus is a real one.</summary>
+    public static string Percent(decimal share) => (share * 100).ToString("0.0", Shown).Replace('-', '−') + "\u00a0%";
+
     /// <summary>A number as a person writes it into a field: "14,50" with <paramref name="places"/> 2, "2,5" without; empty for none.</summary>
     public static string Number(decimal? value, int places = 0) => value is { } number ? number.ToString("F" + PlacesOf(number, places), Shown) : "";
 

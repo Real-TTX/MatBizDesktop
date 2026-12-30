@@ -118,7 +118,7 @@ internal static partial class SampleCompany
     private static TileDto[] Tiles(HomePeriod period, int open, bool sells)
     {
         // every revenue is net, and the figure of a period is the sum of its months in the chart beside it
-        decimal[] months = [26218.49m, 23865.55m, 30168.07m, 32016.81m, 30840.34m, 34621.85m, 33445.38m, 28235.29m, 36050.42m, 37058.82m, 36571.43m, 41109.24m];
+        var months = SampleReports.ThisYear;
         var (name, before, revenue) = period switch
         {
             HomePeriod.Week => (T("Umsatz diese Woche", "Revenue this week"), T("zur Vorwoche", "on last week"), 9120.50m),

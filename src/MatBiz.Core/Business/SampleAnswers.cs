@@ -32,7 +32,7 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
     public HashSet<string> Missing { get; } = [.. missing ?? []];
 
     /// <summary>What is answered here, by the first word of the path.</summary>
-    public static IReadOnlyList<string> Paths { get; } = ["menu", "home", "search", "todos", "contacts", "items", "lookups", "fields", "sales", "invoicing", "payment-terms", "stock", "purchasing"];
+    public static IReadOnlyList<string> Paths { get; } = ["menu", "home", "search", "todos", "contacts", "items", "lookups", "fields", "sales", "invoicing", "payment-terms", "stock", "purchasing", "reports"];
 
     /// <summary>Draws a page of a document (the program does it, this library has no paper): the document, the page, the dots per inch.</summary>
     public static Func<DocumentDto, int, int, byte[]>? Paper { get; set; }
@@ -57,6 +57,7 @@ internal sealed class SampleAnswers(IReadOnlyCollection<string>? modules = null,
         {
             ("GET", ["menu"]) => Text(SampleCompany.Menu(company, Modules, _closed), ShellJson.Default.MenuDto),
             ("GET", ["home"]) => Text(SampleCompany.Home(company, _period = HomePeriods.Parse(ValueOf(query, "period")) ?? _period, Modules, _closed), ShellJson.Default.HomeDto),
+            ("GET", ["reports", ..]) => Modules?.Contains("reports") == false ? null : SampleReports.Answer(path, name => ValueOf(query, name)),
             ("GET", ["search"]) => Text(SampleCompany.Search(ValueOf(query, "q") ?? "", company, Modules, int.TryParse(ValueOf(query, "perType"), out var most) ? most : 10), ShellJson.Default.SearchResultDto),
             ("POST", ["todos", var id, "close"]) when Guid.TryParse(id, out var todo) && SampleCompany.Close(todo, company) is { } closed => _closed.Add(todo) || true
                 ? Text(closed, ShellJson.Default.TodoDto)

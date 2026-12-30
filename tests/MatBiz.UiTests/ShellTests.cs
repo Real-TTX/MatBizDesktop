@@ -191,7 +191,7 @@ public sealed class ShellTests : IDisposable
         var window = await OpenAsync();
         window.Height = 600;
         await TestData.SettleAsync();
-        var entry = window.Menu.Find("reports.Module.Name") ?? window.Menu.Entries.Last(item => window.Model.Find(item.Key!)?.OpensInBrowser == true);
+        var entry = window.Menu.Entries.Last(item => window.Model.Find(item.Key!)?.OpensInBrowser == true);
         var groups = entry.GetVisualAncestors().OfType<ScrollViewer>().First();
         Assert.True(groups.Extent.Height > groups.Viewport.Height, "the menu has to be longer than its room");
         groups.Offset = new Vector(0, groups.Extent.Height - groups.Viewport.Height);
@@ -382,7 +382,7 @@ public sealed class ShellTests : IDisposable
             "Umsatz Dezember", "+12,4 %", "zum Vormonat", "Offene Forderungen", "3 überfällig", "Umsatz netto", "41.109,24 €", "Zu erledigen", "RE-2026-0412 ist 9 Tage überfällig",
             "Studio Nordlicht · 1.904,00 € · 1. Mahnung vorbereitet", "Mahnen", "Letzte Belege", "Hotel Hafenblick KG", "Versendet", "Unter Meldebestand", "2 / 10",
         }, new HashSet<string>(texts));
-        Assert.Equal(2, texts.Count(text => text == "41.109,24 €")); // December in the figure and in the chart: the same money
+        Assert.Equal("41.109,24 €", page.GetVisualDescendants().OfType<MatChart>().Single().Rows[^1].Texts[0]); // December in the figure and in the chart: the same money
         Assert.Equal(5, page.Rows);
         Assert.True(page.PeriodSwitch.IsEffectivelyVisible);
         Assert.Equal(["Woche", "Monat", "Quartal", "Jahr"], page.PeriodSwitch.Items.OfType<ListBoxItem>().Select(item => (string)item.Content!));
@@ -737,8 +737,7 @@ public sealed class ShellTests : IDisposable
         var page = Today(window);
         var texts = TextsOf(page);
         Assert.DoesNotContain("Karte", texts);
-        Assert.DoesNotContain("Verlauf", texts);
-        Assert.Superset(new HashSet<string> { "Kaputt", "Konnte nicht geladen werden.", "Leer", "Noch keine Einträge.", "Neues Zeichen", "7", "Ohne Ende", "Zu erledigen", "400", "Alle Aufgaben" }, new HashSet<string>(texts));
+        Assert.Superset(new HashSet<string> { "Kaputt", "Konnte nicht geladen werden.", "Leer", "Noch keine Einträge.", "Neues Zeichen", "7", "Verlauf", "Keine Werte", "Ohne Ende", "Zu erledigen", "400", "Alle Aufgaben" }, new HashSet<string>(texts));
         Assert.Equal(10, page.Rows);
         TestData.Keep(window, "today-unknown");
 

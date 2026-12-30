@@ -22,15 +22,17 @@ internal sealed class HomeTiles(Action<string> open)
 
     private static readonly Thickness RowPadding = new(18, 9);
 
+    private readonly HashSet<string> _tables = []; // the charts shown as a table, by the id of their tile
+
     /// <summary>A figure: it stands in the first rows, several beside each other.</summary>
-    public static bool IsFigure(TileDto tile) => tile.Kpi is not null || tile.Chart is not null || tile.Failed;
+    public static bool IsFigure(TileDto tile) => tile.Kpi is not null || tile.Failed;
 
     /// <summary>The tile; null for one there is nothing to show of.</summary>
     public Control? Of(TileDto tile) => tile switch
     {
         { Failed: true } => Failed(tile),
         { Kpi: { } figure } => Figure(tile, figure.Value, Below(figure)),
-        { Chart: { } chart } => LastOf(chart) is var (value, label) ? Figure(tile, value, label is null ? null : Ui.Text(label, "MatText.Muted")) : null,
+        { Chart: { } chart } => Card(tile.Title, null, tile.MoreText, AllOf(tile), Chart(tile, chart)),
         { List: { } list } => Card(tile.Title, null, tile.MoreText, AllOf(tile), Table(list)),
         { Meter: { } meter } => Card(tile.Title, null, tile.MoreText, AllOf(tile), Meters(meter)),
         _ => null,
@@ -84,9 +86,20 @@ internal sealed class HomeTiles(Action<string> open)
 
     private Action? AllOf(TileDto tile) => tile.Href is { } href ? () => open(href) : null;
 
-    /// <summary>The last number of the first row of figures, as the server wrote it, and the moment it belongs to. The chart itself comes with X-07.</summary>
-    private static (string Value, string? Label)? LastOf(ChartTile chart) =>
-        chart.Series?.FirstOrDefault(series => !series.IsComparison) is { Texts: { Count: > 0 } texts } ? (texts[^1], chart.Labels?.ElementAtOrDefault(texts.Count - 1)) : null;
+    /// <summary>The chart of a tile. Whoever wanted its numbers as a table finds the table again when the page is drawn anew.</summary>
+    private MatChart Chart(TileDto tile, ChartTile chart)
+    {
+        var drawn = new MatChart(tile.Title) { Data = ChartViews.DataOf(chart), IsTable = _tables.Contains(tile.Id), Margin = new Thickness(18, 0, 18, 6), VerticalAlignment = VerticalAlignment.Top, PlotHeight = 260 };
+        drawn.TableButton.Click += (_, _) =>
+        {
+            _tables.Remove(tile.Id);
+            if (drawn.IsTable)
+            {
+                _tables.Add(tile.Id);
+            }
+        };
+        return drawn;
+    }
 
     private Control Figure(TileDto tile, string value, Control? below)
     {

@@ -49,12 +49,7 @@ public sealed class TodayPage : UserControl
     {
         Content = _page;
         _tiles = new HomeTiles(href => Ui.MainOf(this)?.OpenHref(href));
-        _periods = new ListBox
-        {
-            ItemsPanel = new Avalonia.Controls.Templates.FuncTemplate<Panel?>(() => new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 }),
-            ItemsSource = Periods.Select(period => new ListBoxItem { Content = NameOf(period), Tag = period, Margin = default }.Themed("MatChoiceRow")).ToList(),
-        }.Themed("MatList");
-        AutomationProperties.SetName(_periods, T("Zeitraum", "Period"));
+        _periods = ChoiceRow.Of(T("Zeitraum", "Period"), Periods, NameOf);
         _periods.SelectionChanged += (_, _) => OnPeriodChosen();
         _page.AddHeaderButton(_periods);
 

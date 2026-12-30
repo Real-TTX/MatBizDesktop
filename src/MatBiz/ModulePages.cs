@@ -26,5 +26,6 @@ internal static class ModulePages
         DocumentPages.Register();
         StockPages.Register();
         ReceiptParts.Register();
+        ReportPages.Register();
     }
 }

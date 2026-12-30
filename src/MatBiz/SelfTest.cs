@@ -347,6 +347,9 @@ internal static class SelfTest
             await Settle(20);
             Ensure(window.Sides.Open is [{ CurrentPage: Pages.DocumentForm { Lines.Table.ItemCount: 4 } }], "the order does not open in a window of its own");
             window.Sides.CloseAll();
+            window.Show(ReportService.MenuKey);
+            await Settle(20);
+            Ensure(window.CurrentPage is Pages.ReportsPage { Chart: { CanDraw: true, Rows.Count: > 27 }, ViewButtons.Count: 3 }, "the reports do not show the revenue");
             Session.CloseSample();
             if (OperatingSystem.IsWindows())
             {

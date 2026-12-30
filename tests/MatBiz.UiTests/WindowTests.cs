@@ -13,6 +13,7 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MatBiz.Contracts.Documents;
+using MatBiz.Contracts.Reports;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
@@ -371,6 +372,8 @@ public sealed class WindowTests : IDisposable
         (typeof(DocumentListPage), () => window.Show(DocumentKinds.DeliveriesKey)),
         (typeof(DeliveryForm), () => window.OpenRecord(DocumentKinds.Delivery, SampleStock.DraftDelivery)),
         (typeof(DocumentPartsForm), () => window.Show(DocumentKinds.OrdersKey, new DocumentPartsForm(DocumentOf(DocumentKinds.Order, SampleCompany.ConfirmedOrder), DocumentKinds.Delivery))),
+        (typeof(ReportsPage), () => window.Show(ReportService.MenuKey)),
+        (typeof(ReportViewPage), () => window.Show(ReportService.MenuKey, new ReportViewPage(new ViewDto(SampleReports.Customers, "Kunden im Vergleich", true, true, true, 1, new ViewDefinition(), 1) { Summary = "Umsatz nach Kunde · Dieses Jahr" }))),
         (typeof(OutboxPage), () => Waiting(window).ShowOutbox()),
         (typeof(DocumentComparePage), () => Waiting(window).ShowOutbox(SampleCompany.ConflictEntry)),
         (typeof(DocumentListPage), () => Waiting(window).Show(DocumentKinds.QuotesKey)),
