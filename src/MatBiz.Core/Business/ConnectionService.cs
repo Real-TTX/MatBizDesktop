@@ -425,9 +425,10 @@ public static class ConnectionService
         // the row as it is now: a sign-in may have given it another key meanwhile
         connection = AppStore.Find(id) ?? connection;
         Session.End(access => access.ConnectionId == id, () => AppStore.Delete(id));
+        await Outbox.ForgetAsync(id).ConfigureAwait(false); // at once: the program may end while the last sync still does
         await Task.Run(() => DeviceKeys.Delete(connection.KeyId), CancellationToken.None).ConfigureAwait(false);
         await SyncService.ForgetAsync(id).ConfigureAwait(false);
-        await Outbox.ForgetAsync(id).ConfigureAwait(false);
+        await Outbox.ForgetAsync(id).ConfigureAwait(false); // nobody writes any more
         await Task.Run(DocumentFiles.DeleteOpened, CancellationToken.None).ConfigureAwait(false); // the PDF files somebody opened are of the server too
         Log.Info($"Disconnected from {connection.ServerUrl}{(onlyHere ? " (only here)" : "")}");
         Raise();

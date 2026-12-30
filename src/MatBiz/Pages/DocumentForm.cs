@@ -82,6 +82,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
     private readonly FreshAnswer _answer;
     private readonly WaitingDraftBar _waiting = new();
     private DocumentInput _base = new();
+    private OutboxEntry? _askedAbout; // what waited when the question before deleting came
     private DocumentInput? _start;
     private IReadOnlyList<PaymentTermDto>? _terms;
     private DocumentChainDto? _chain;
@@ -270,10 +271,29 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
     /// <summary>What it says about a draft that waits here.</summary>
     internal WaitingDraftBar WaitingBar => _waiting;
 
-    protected override string MissingText => _isAnswered ? T("Dieser Beleg ist nicht hier", "This document is not here") : T("Wird geladen …", "Loading …");
+    /// <summary>The words of the person when the server has the document no more; null: it has it, or nothing of theirs waits.</summary>
+    private OutboxEntry? Deleted => IsAtHome && RecordId is { } id && Outbox.EntryOf(id) is { IsGone: true } entry ? entry : null;
 
-    protected override string MissingReason => !_isAnswered ? "" : SyncService.Status.CanWrite ? T("Er ist gelöscht.", "It is deleted.")
+    protected override string MissingText => _isAnswered || Deleted is not null ? T("Dieser Beleg ist nicht hier", "This document is not here") : T("Wird geladen …", "Loading …");
+
+    protected override string MissingReason => Deleted is not null ? T("Er ist am Server gelöscht, deine Fassung wartet unter „Nicht übertragen“.", "It was deleted at the server, your version is waiting under “Not transferred”.")
+        : !_isAnswered ? "" : SyncService.Status.CanWrite ? T("Er ist gelöscht.", "It is deleted.")
         : T("Zum ersten Öffnen braucht dieser Computer den Server.", "This computer needs the server to open it for the first time.");
+
+    protected override Button? MissingAction
+    {
+        get
+        {
+            if (Deleted is not { } entry)
+            {
+                return null;
+            }
+
+            var button = Ui.Button("columns", T("Vergleichen", "Compare"));
+            button.Click += (_, _) => Ui.MainOf(this)?.ShowOutbox(entry.Id);
+            return button;
+        }
+    }
 
     protected override string? WebUrl => Record is { } document && Waiting is not { Operation: OutboxOperation.Create } ? DocumentService.WebUrlOf(document.TypeId, document.Id) : null;
 
@@ -463,14 +483,25 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
         return await DocumentService.SaveDraftAsync(_type.Type, id, Read(isExact: true), revision, Attempt, Record);
     }
 
-    protected override (string Title, string Message) QuestionBeforeDeleting(DocumentDto record) =>
-        (T("Entwurf löschen?", "Delete the draft?"), Waiting is { } entry ? entry.State == OutboxState.Sent ? T("Vielleicht ist er schon am Server angekommen, dann bleibt er dort.", "It may have arrived at the server already, then it stays there.")
+    protected override (string Title, string Message) QuestionBeforeDeleting(DocumentDto record)
+    {
+        _askedAbout = Waiting; // the draft may arrive while the question stands there
+        return (T("Entwurf löschen?", "Delete the draft?"), Waiting is { } entry ? entry.State == OutboxState.Sent ? T("Vielleicht ist er schon am Server angekommen, dann bleibt er dort.", "It may have arrived at the server already, then it stays there.")
                 : T("Er steht nur auf diesem Computer und ist danach weg.", "It is only on this computer and is gone after that.")
             : record.Number is { } number ? F("Die Nummer {0} wird nicht wieder vergeben.", "The number {0} is not given out again.", number)
             : T("Der Entwurf hat noch keine Nummer und fehlt danach nirgends.", "The draft has no number yet and leaves no gap."));
+    }
 
-    protected override Task<DocumentDto?> DeleteAsync(DocumentDto record, WriteAttempt attempt, Action<string> said) =>
-        DocumentService.DeleteDraftAsync(_type.Type, record.Id, record.Revision, attempt);
+    protected override async Task<DocumentDto?> DeleteAsync(DocumentDto record, WriteAttempt attempt, Action<string> said)
+    {
+        if (_askedAbout is not { Operation: OutboxOperation.Create } entry)
+        {
+            return await DocumentService.DeleteDraftAsync(_type.Type, record.Id, record.Revision, attempt);
+        }
+
+        await Outbox.DiscardAsync(entry);
+        return null;
+    }
 
     protected override void Refresh()
     {
@@ -705,7 +736,7 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
     private void ShowLines(bool? showsTax = null, DocumentInput? now = null, Guid? chosen = null)
     {
         var input = now ?? Read(isExact: false);
-        var rows = (_base.Lines ?? []).Select((line, index) => new LineRow(line, index + 1, line.Kind == DocumentLineKind.Text ? null : DocumentService.PercentOf(input, line), DocumentService.AmountOf(line))).ToList();
+        var rows = (_base.Lines ?? []).Select((line, index) => new LineRow(line, index + 1, line.Kind == DocumentLineKind.Text ? null : DocumentService.PercentOf(input, line, _type.IsPurchase), DocumentService.AmountOf(line))).ToList();
         if (chosen is null && rows.Any(row => row.Id == _savedLine))
         {
             (chosen, _savedLine) = (_savedLine, null);

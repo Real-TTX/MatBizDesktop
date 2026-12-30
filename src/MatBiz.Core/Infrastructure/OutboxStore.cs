@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using MatBiz.Core.Models;
 using Microsoft.Data.Sqlite;
@@ -38,8 +39,12 @@ internal static class OutboxStore
     /// <summary>A file that could not be read is not tried at every glance of a page.</summary>
     private static readonly TimeSpan TryAgain = TimeSpan.FromSeconds(3);
 
+    /// <summary>Whoever writes holds it, for as long as the disk takes. Who only looks does not wait for it: the pages look all the time.</summary>
     private static readonly Lock Gate = new();
-    private static readonly Dictionary<string, (OutboxContent Content, long Until)> Known = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, (OutboxContent Content, long Until)> Known = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Tests: called before a change is written, while everybody else who writes waits.</summary>
+    internal static Action? Writing { get; set; }
 
     internal static string FolderOf(Guid connection) => Path.Combine(AppPaths.OutboxDirectory, connection.ToString("D"));
 
@@ -48,6 +53,11 @@ internal static class OutboxStore
     /// <summary>What waits in a company. Never fails: <see cref="OutboxContent.Trouble"/> says when it cannot be read.</summary>
     public static OutboxContent Read(CacheOwner owner)
     {
+        if (Known.TryGetValue(FileOf(owner), out var known) && Environment.TickCount64 < known.Until)
+        {
+            return known.Content;
+        }
+
         lock (Gate)
         {
             return ReadKnown(owner);
@@ -85,12 +95,19 @@ internal static class OutboxStore
     }
 
     /// <summary>How many drafts wait in all companies of a connection. <c>IsUnclear</c>: there are files nobody here can read, with drafts in them.</summary>
-    public static (int Count, bool IsUnclear) CountOf(Guid connection)
+    /// <param name="connection">The connection.</param>
+    /// <param name="which">Only these companies; null: all.</param>
+    public static (int Count, bool IsUnclear) CountOf(Guid connection, Func<Guid, bool>? which = null)
     {
         lock (Gate)
         {
             var (count, isUnclear) = (0, false);
-            foreach (var path in FilesIn(FolderOf(connection), "*.db"))
+            if (!FinishDeleting(FolderOf(connection)))
+            {
+                return (0, false); // the person gave them up, only the disk has not
+            }
+
+            foreach (var path in FilesOf(connection, which))
             {
                 if (Known.TryGetValue(path, out var known) && known.Content.Trouble == OutboxTrouble.None)
                 {
@@ -117,6 +134,23 @@ internal static class OutboxStore
     /// <summary>The damaged files of a connection that were set aside.</summary>
     public static IReadOnlyList<string> SetAside(Guid connection) => [.. FilesIn(FolderOf(connection), "*" + Aside + "*").Where(file => !file.EndsWith("-journal", StringComparison.Ordinal))];
 
+    /// <summary>Deletes the waiting drafts of some companies of a connection: the person said yes. False: a file is held by something else and stays.</summary>
+    public static bool Delete(Guid connection, Func<Guid, bool> which)
+    {
+        lock (Gate)
+        {
+            var isDone = true;
+            foreach (var path in FilesOf(connection, which))
+            {
+                Known.TryRemove(path, out _);
+                isDone &= TryDelete(path);
+                TryDelete(path + "-journal");
+            }
+
+            return isDone;
+        }
+    }
+
     /// <summary>Deletes the waiting drafts of a connection, all of them: the person said yes, or gave the connection to another account.</summary>
     public static void DeleteAll(Guid connection)
     {
@@ -134,14 +168,21 @@ internal static class OutboxStore
             try
             {
                 Directory.Move(folder, gone);
+                FinishDeleting(folder); // the mark of an earlier try
                 Directory.Delete(gone, recursive: true);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                Log.Warning($"Waiting drafts could not be deleted: {exception.GetType().Name}"); // the next start tries again
-                foreach (var file in FilesIn(folder, "*"))
+                Log.Warning($"Waiting drafts could not be deleted: {exception.GetType().Name}");
+                if (Directory.Exists(folder))
                 {
-                    TryDelete(file);
+                    Mark(folder); // the next look or the next start goes on
+                    foreach (var file in FilesIn(folder, "*"))
+                    {
+                        TryDelete(file);
+                    }
+
+                    FinishDeleting(folder);
                 }
             }
         }
@@ -155,6 +196,11 @@ internal static class OutboxStore
             var (source, target) = (FolderOf(from), FolderOf(to));
             Forget(source);
             Forget(target);
+            if (!FinishDeleting(source) || !FinishDeleting(target))
+            {
+                return;
+            }
+
             try
             {
                 foreach (var file in FilesIn(source, "*"))
@@ -189,6 +235,11 @@ internal static class OutboxStore
                     {
                         Directory.Delete(folder, recursive: true);
                     }
+
+                    foreach (var mark in FilesIn(AppPaths.OutboxDirectory, "*" + Deleted))
+                    {
+                        FinishDeleting(mark[..^Deleted.Length]);
+                    }
                 }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -204,6 +255,7 @@ internal static class OutboxStore
         lock (Gate)
         {
             Known.Clear();
+            Writing = null;
         }
     }
 
@@ -227,6 +279,11 @@ internal static class OutboxStore
 
     private static OutboxContent ReadFile(string path, CacheOwner owner)
     {
+        if (!FinishDeleting(Path.GetDirectoryName(path)!))
+        {
+            return new OutboxContent([], OutboxTrouble.Unreadable); // nothing new comes beside what still has to go
+        }
+
         if (!File.Exists(path))
         {
             return new OutboxContent([]);
@@ -287,6 +344,7 @@ internal static class OutboxStore
     private static void Store(CacheOwner owner, IReadOnlyList<OutboxEntry> before, IReadOnlyList<OutboxEntry> now)
     {
         var path = FileOf(owner);
+        Writing?.Invoke();
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -308,12 +366,23 @@ internal static class OutboxStore
         }
     }
 
+    /// <summary>
+    /// A power cut takes nothing the person was told is saved: the change is done when the journal is emptied, and that is on the disk before the call returns. macOS needs a word of its own for it, else
+    /// the data may stay in the drive.
+    /// </summary>
+    internal static void Prepare(SqliteConnection file)
+    {
+        Execute(file, "PRAGMA busy_timeout = 5000");
+        Execute(file, "PRAGMA journal_mode = TRUNCATE");
+        Execute(file, "PRAGMA synchronous = FULL");
+        Execute(file, "PRAGMA fullfsync = 1");
+    }
+
     private static void Write(string path, CacheOwner owner, IReadOnlyList<OutboxEntry> before, IReadOnlyList<OutboxEntry> now)
     {
         using var file = NewConnection(path, SqliteOpenMode.ReadWriteCreate);
         file.Open();
-        Execute(file, "PRAGMA busy_timeout = 5000");
-        Execute(file, "PRAGMA synchronous = FULL"); // a power cut takes nothing the person was told is saved
+        Prepare(file);
         using var transaction = file.BeginTransaction();
         Execute(file, "CREATE TABLE IF NOT EXISTS State (Key TEXT NOT NULL PRIMARY KEY, Value TEXT NOT NULL) WITHOUT ROWID");
         Execute(file, """
@@ -343,10 +412,11 @@ internal static class OutboxStore
             Execute(file, "DELETE FROM OutboxEntry WHERE Id = $id", ("$id", Text(gone.Id)));
         }
 
-        foreach (var entry in now.Where(entry => !before.Contains(entry)))
+        foreach (var entry in now)
         {
-            Execute(file, """
-                INSERT INTO OutboxEntry (Id, Module, Kind, RecordId, Operation, BaseRevision, Json, CreatedAt, ChangedAt, State, Attempts, Error, Field, ServerJson)
+            // what is there already stays untouched. It is written all the same: the file may be a new one, for the old one was damaged or is gone
+            Execute(file, $"""
+                INSERT {(before.Contains(entry) ? "OR IGNORE " : "")}INTO OutboxEntry (Id, Module, Kind, RecordId, Operation, BaseRevision, Json, CreatedAt, ChangedAt, State, Attempts, Error, Field, ServerJson)
                 VALUES ($id, $module, $kind, $record, $operation, $base, $json, $created, $changed, $state, $attempts, $error, $field, $server)
                 """,
                 ("$id", Text(entry.Id)), ("$module", entry.Module), ("$kind", entry.Kind), ("$record", Text(entry.RecordId)), ("$operation", entry.Operation.ToString()), ("$base", entry.BaseRevision),
@@ -393,7 +463,14 @@ internal static class OutboxStore
         var aside = NameAside(path);
         foreach (var end in new[] { "", "-journal", "-wal", "-shm" }.Where(end => File.Exists(path + end)))
         {
-            File.Move(path + end, aside + end);
+            if (end.Length > 0 && new FileInfo(path + end).Length == 0)
+            {
+                File.Delete(path + end); // the emptied journal of a change that is done
+            }
+            else
+            {
+                File.Move(path + end, aside + end);
+            }
         }
     }
 
@@ -412,23 +489,64 @@ internal static class OutboxStore
         }
     }
 
+    private static IEnumerable<string> FilesOf(Guid connection, Func<Guid, bool>? which) =>
+        FilesIn(FolderOf(connection), "*.db").Where(path => which is null || (Guid.TryParse(Path.GetFileNameWithoutExtension(path), out var company) && which(company)));
+
+    /// <summary>Everything in the folder has to go, but something holds it. The mark is a file beside the folder with its name.</summary>
+    private static void Mark(string folder)
+    {
+        try
+        {
+            File.WriteAllText(folder + Deleted, "");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning($"Waiting drafts to be deleted could not be marked: {exception.GetType().Name}");
+        }
+    }
+
+    /// <summary>Deletes a folder with a <see cref="Mark"/>, and then the mark. False: something still holds it. Without a mark there is nothing to do.</summary>
+    private static bool FinishDeleting(string folder)
+    {
+        try
+        {
+            if (File.Exists(folder + Deleted))
+            {
+                if (Directory.Exists(folder))
+                {
+                    Directory.Delete(folder, recursive: true);
+                }
+
+                File.Delete(folder + Deleted);
+            }
+
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static void Forget(string folder)
     {
         foreach (var path in Known.Keys.Where(path => path.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)).ToList())
         {
-            Known.Remove(path);
+            Known.TryRemove(path, out _);
         }
     }
 
-    private static void TryDelete(string file)
+    private static bool TryDelete(string file)
     {
         try
         {
             File.Delete(file);
+            return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log.Warning($"A file of waiting drafts could not be deleted: {exception.GetType().Name}");
+            return false;
         }
     }
 

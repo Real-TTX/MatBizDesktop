@@ -12,7 +12,7 @@ using Microsoft.Data.Sqlite;
 namespace MatBiz.Tests;
 
 /// <summary>The drafts that are written without the server: how they wait, how they get there, and what never does.</summary>
-public sealed class OutboxTests : SyncWorld
+public sealed partial class OutboxTests : SyncWorld
 {
     private const string Quotes = "POST sales/quotes";
 
@@ -244,7 +244,7 @@ public sealed class OutboxTests : SyncWorld
         await Until(() => Biz.CallsOf(Quotes).Count == 1);
         var entry = Single(OutboxState.Sent);
         Assert.True(Outbox.IsOnTheWay(entry));
-        await Assert.ThrowsAsync<BusinessException>(() => Outbox.DiscardAsync(entry.Id));
+        await Assert.ThrowsAsync<BusinessException>(() => Outbox.DiscardAsync(entry));
         await Assert.ThrowsAsync<BusinessException>(() => ChangeAsync(draft, input => input with { Subject = "Anders" }));
         var again = Outbox.RetryAsync(entry.Id);
         held.SetResult();
@@ -330,7 +330,7 @@ public sealed class OutboxTests : SyncWorld
         Assert.Equal(entry, Single(OutboxState.Conflict));
         await GoOfflineAsync();
         Assert.Equal(Outbox.DecideFirst, (await Assert.ThrowsAsync<BusinessException>(() => ChangeAsync(DocumentService.Find(there.Id, DocumentKinds.Quote)!, input => input with { Subject = "Viertens" }))).Message);
-        await Outbox.DiscardAsync(entry.Id);
+        await Outbox.DiscardAsync(entry);
         Assert.Empty(Outbox.Entries());
         Assert.Equal("Drittens", DocumentService.RowOf(there.Id)!.Subject);
     }

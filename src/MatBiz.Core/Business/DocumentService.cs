@@ -259,6 +259,11 @@ public static class DocumentService
     /// <summary>The terms of payment the company offers; without the server the ones it offered last.</summary>
     public static async Task<ServerAnswer<List<PaymentTermDto>>> PaymentTermsAsync(CancellationToken ct = default)
     {
+        if (!SyncService.CanWrite && Outbox.IsAllowed && Lookups.PaymentTerms is { } here)
+        {
+            return new ServerAnswer<List<PaymentTermDto>>(AnswerState.Here, [.. here]); // the server is known to be away: a new draft does not wait for that once more
+        }
+
         var answer = await ShellService.AskAsync("payment-terms", DocumentJson.Default.ListPaymentTermDto, ct).ConfigureAwait(false);
         return answer.State == AnswerState.NotReached && Outbox.IsAllowed && Lookups.PaymentTerms is { } known ? new ServerAnswer<List<PaymentTermDto>>(AnswerState.Here, [.. known]) : answer;
     }
@@ -318,11 +323,12 @@ public static class DocumentService
         }
     }
 
-    /// <summary>A document as the server wants it back: with everything it holds, also what no page here shows (<see cref="DocumentInput.Fields"/>, the extensions of a line). What is left out would be cleared.</summary>
+    /// <summary>A document as the server wants it back: with everything it holds, also what no page here shows (<see cref="DocumentInput.Fields"/>, the extensions of a line). What is left out would be cleared,
+    /// but for what the words of a waiting draft leave to the server (<see cref="OfflineDrafts.AsWritten"/>).</summary>
     public static DocumentInput InputOf(DocumentDto document)
     {
         ArgumentNullException.ThrowIfNull(document);
-        return new DocumentInput
+        return OfflineDrafts.AsWritten(document, new DocumentInput
         {
             Id = document.Id, Revision = document.Revision, DocumentDate = document.DocumentDate, SupplyDate = document.SupplyDate, SupplyDateTo = document.SupplyDateTo,
             // the day that follows from the terms is not one somebody chose: sent back, it would no longer follow them
@@ -333,7 +339,7 @@ public static class DocumentService
             PaymentTermDays = document.PaymentTermDays, CashDiscountPercent = document.CashDiscountPercent, CashDiscountDays = document.CashDiscountDays, Reference = document.Reference,
             Subject = document.Subject, IntroText = document.IntroText, ClosingText = document.ClosingText, Language = document.Language, Fields = document.Fields, Stated = document.Stated,
             Lines = [.. document.Lines.Select(LineInputOf)],
-        };
+        });
     }
 
     public static DocumentLineInput LineInputOf(DocumentLineDto line)
@@ -352,7 +358,7 @@ public static class DocumentService
     {
         ArgumentNullException.ThrowIfNull(input);
         var decided = (input.Lines ?? []).Where(line => line.Kind == DocumentLineKind.Item)
-            .Select(line => (Decision: DecisionOf(input, line), Amount: AmountOf(line))).Where(line => line.Decision is not null).ToList();
+            .Select(line => (Decision: DecisionOf(input, line, DocumentKinds.Of(type).IsPurchase), Amount: AmountOf(line))).Where(line => line.Decision is not null).ToList();
         var hasBothDiscounts = (input.DiscountPercent ?? 0) != 0 && (input.DiscountAmount ?? 0) != 0; // no document has both, and ProblemsOf says so
         var totals = DocumentMath.Totals(
             decided.Select(line => new DocumentAmount(line.Decision!, line.Amount)), input.PriceMode,
@@ -449,11 +455,11 @@ public static class DocumentService
     }
 
     /// <summary>The rate of a line; null: none is known for it.</summary>
-    public static decimal? PercentOf(DocumentInput input, DocumentLineInput line)
+    public static decimal? PercentOf(DocumentInput input, DocumentLineInput line, bool isPurchase = false)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(line);
-        return DecisionOf(input, line)?.Percent;
+        return DecisionOf(input, line, isPurchase)?.Percent;
     }
 
     /// <summary>
@@ -486,6 +492,9 @@ public static class DocumentService
         .. Profile.Cases.Where(taxCase => (taxCase.Direction == (isPurchase ? TaxDirection.Input : TaxDirection.Output) && (isLine || !taxCase.Requires.HasFlag(TaxRequirement.LineOnly))) || taxCase.Key == known)
             .OrderBy(taxCase => taxCase.Sort).Select(taxCase => (taxCase.Key, TaxTexts.Get(Profile.CaseNameKey(taxCase.Key), Language))),
     ];
+
+    /// <summary>A tax case for what the company sells: a contact who is a supplier too may have one for what it buys.</summary>
+    internal static bool IsSalesCase(string? taxCase) => !string.IsNullOrWhiteSpace(taxCase) && Profile.Case(taxCase)?.Direction == TaxDirection.Output;
 
     /// <summary>A tax case needs the reason why no tax is charged.</summary>
     public static bool NeedsReason(string? taxCase) => Profile.Case(taxCase)?.Requires.HasFlag(TaxRequirement.ExemptionReason) == true;
@@ -562,7 +571,7 @@ public static class DocumentService
         var known = DocumentKinds.Of(type);
         if (Outbox.ShownOf(id) is { Operation: OutboxOperation.Create } waiting)
         {
-            await Outbox.DiscardAsync(waiting.Id).ConfigureAwait(false);
+            await Outbox.DiscardAsync(waiting).ConfigureAwait(false);
             return null;
         }
 
@@ -891,9 +900,11 @@ public static class DocumentService
         }
     }
 
-    internal static TaxDecision? DecisionOf(DocumentInput input, DocumentLineInput line) => TaxEngine.Decide(
+    /// <summary>The tax of a line. A document that names no case yet has the usual one, and a small business charges no tax whatever it sells.</summary>
+    internal static TaxDecision? DecisionOf(DocumentInput input, DocumentLineInput line, bool isPurchase = false) => TaxEngine.Decide(
         Profile,
-        string.IsNullOrWhiteSpace(line.TaxCase) ? string.IsNullOrWhiteSpace(input.TaxCase) ? TaxCaseKeys.Taxable : input.TaxCase : line.TaxCase,
+        !string.IsNullOrWhiteSpace(line.TaxCase) ? line.TaxCase : !string.IsNullOrWhiteSpace(input.TaxCase) ? input.TaxCase
+            : !isPurchase && Session.Company?.SmallBusiness == true ? TaxCaseKeys.SmallBusiness : TaxCaseKeys.Taxable,
         string.IsNullOrWhiteSpace(line.RateClass) ? TaxRateClasses.Standard : line.RateClass,
         SupplyDayOf(input), input.Contact?.Country).Value;
 

@@ -26,7 +26,6 @@ internal static class OutboxViews
         { Error: { Length: > 0 } error } => error,
         { State: OutboxState.Sent } when Outbox.IsOnTheWay(entry) => T("Wird gerade gesendet.", "Being sent right now."),
         { State: OutboxState.Sent } => T("Gesendet, die Antwort des Servers fehlt noch.", "Sent, the answer of the server is still missing."),
-        _ when SyncService.Status.State == SyncState.Lost => T("Zum Senden melde dich unter „Verbindungen“ neu an.", "To send it, sign in again under “Connections”."),
         _ => T("Geht von selbst, sobald der Server da ist.", "Goes by itself once the server is there."),
     };
 
@@ -47,7 +46,7 @@ internal static class OutboxViews
         var message = entry switch
         {
             { State: OutboxState.Sent } => T("Vielleicht ist er schon am Server angekommen, dann bleibt er dort.", "It may have arrived at the server already, then it stays there."),
-            { Operation: OutboxOperation.Update, IsGone: false } => T("Deine Änderungen sind dann weg, am Server bleibt der Beleg, wie er ist.", "Your changes are gone then, at the server the document stays as it is."),
+            { IsGone: false } and ({ Operation: OutboxOperation.Update } or { State: OutboxState.Conflict }) => T("Deine Änderungen sind dann weg, am Server bleibt der Beleg, wie er ist.", "Your changes are gone then, at the server the document stays as it is."),
             _ => T("Er steht nur auf diesem Computer und ist danach weg.", "It is only on this computer and is gone after that."),
         };
         if (!await ConfirmDialog.AskAsync(owner, T("Entwurf verwerfen?", "Discard the draft?"), message, T("Verwerfen", "Discard"), isDestructive: true))
@@ -55,12 +54,19 @@ internal static class OutboxViews
             return false;
         }
 
-        await Outbox.DiscardAsync(entry.Id);
+        await Outbox.DiscardAsync(entry);
         return true;
     }
 
     /// <summary>„3 Entwürfe warten“</summary>
     public static string CountText(int count) => count == 1 ? T("1 Entwurf wartet", "1 draft is waiting") : F("{0} Entwürfe warten", "{0} drafts are waiting", count);
+
+    /// <summary>
+    /// How many drafts wait in the connection while this computer is not signed in there; 0 when it is. No company is open then, so <see cref="Outbox.Entries"/> knows none of them. The files are read,
+    /// but not on the thread of the window.
+    /// </summary>
+    public static async Task<int> CountWhileLostAsync() =>
+        SyncService.Status.State == SyncState.Lost && ConnectionService.Current is { } connection ? (await Task.Run(() => Outbox.CountOf(connection.Id))).Count : 0;
 
     /// <summary>Whether what waits in a connection may go with it. <paramref name="count"/> 0: there is a file nobody can read here.</summary>
     public static Task<bool> AskToDropAllAsync(Window? owner, int count, string host, string confirm) => ConfirmDialog.AskAsync(owner,

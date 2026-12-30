@@ -54,6 +54,9 @@ public sealed class WriteAttempt
 
     internal AttemptState State { get; private set; }
 
+    /// <summary>A call went out under <see cref="NewId"/> and did not succeed. Also one the server failed at may have left the record there.</summary>
+    internal bool WasSent { get; private set; }
+
     /// <summary>The call nobody knows the end of; null when the attempt is <see cref="AttemptState.Settled"/>.</summary>
     internal WriteCall? Open { get; private set; }
 
@@ -82,6 +85,7 @@ public sealed class WriteAttempt
         lock (_gate)
         {
             _sent = _sent == call ? null : _sent;
+            WasSent = true;
             (Open, State) = outcome switch
             {
                 ChangeOutcome.Running => (call, AttemptState.Running),
@@ -97,7 +101,7 @@ public sealed class WriteAttempt
     {
         lock (_gate)
         {
-            (NewId, Open, State, _sent) = (Guid.CreateVersion7(), null, AttemptState.Settled, null);
+            (NewId, Open, State, _sent, WasSent) = (Guid.CreateVersion7(), null, AttemptState.Settled, null, false);
         }
     }
 }

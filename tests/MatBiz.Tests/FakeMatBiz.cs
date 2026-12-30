@@ -92,6 +92,12 @@ internal sealed class FakeMatBiz : HttpMessageHandler
     /// <summary>The next change is done, but its answer never arrives.</summary>
     public void FailNextAfterProcessing() => LostAnswers++;
 
+    /// <summary>So many of the next changes are done, and then the server fails (500) before it can say so.</summary>
+    public int FaultsAfterProcessing { get; set; }
+
+    /// <summary>The currency of the companies; null: the one of the sample.</summary>
+    public string? CompanyCurrency { get; set; }
+
     /// <summary>The menu, "Heute", its points and the search: what the server says about the sample company. <c>Shell.Missing</c> are the endpoints this server does not have (<c>home</c>).</summary>
     public SampleAnswers Shell { get; } = new();
 
@@ -245,6 +251,12 @@ internal sealed class FakeMatBiz : HttpMessageHandler
             {
                 LostAnswers--;
                 throw new TaskCanceledException("No answer in time.", new TimeoutException()); // as HttpClient ends a call that takes too long
+            }
+
+            if (idempotencyKey is not null && answer.IsSuccessStatusCode && FaultsAfterProcessing > 0)
+            {
+                FaultsAfterProcessing--;
+                answer = Error(HttpStatusCode.InternalServerError, "unexpected");
             }
 
             if (_heldCalls.FindIndex(call => call.Name == name) is var at and >= 0)
@@ -460,7 +472,7 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         {
             Person = sample.Person! with { Id = AccountId(account), Email = account },
             Companies = Companies,
-            Company = named is null ? null : sample.Company! with { Id = named.Id, Name = named.Name, SmallBusiness = IsSmallBusiness },
+            Company = named is null ? null : sample.Company! with { Id = named.Id, Name = named.Name, SmallBusiness = IsSmallBusiness, Currency = CompanyCurrency ?? sample.Company.Currency },
             Rights = named is null ? [] : Rights ?? sample.Rights,
             Modules = named is null ? [] : [.. sample.Modules, .. MoreModules.Select((module, at) => new MeModuleDto(module, module, "operations", "box", 200 + at))],
             Features = named is null ? [] : sample.Features,

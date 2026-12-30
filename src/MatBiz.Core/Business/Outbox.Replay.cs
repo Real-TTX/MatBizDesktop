@@ -32,6 +32,11 @@ public static partial class Outbox
     /// <summary>One entry. False: the others wait too.</summary>
     private static async Task<bool> SendAsync(SyncRun run, Guid id, CancellationToken ct)
     {
+        if (await LookAsync(run, id, ct).ConfigureAwait(false) is { } goesOn)
+        {
+            return goesOn;
+        }
+
         var (entry, wasOpen) = Begin(run.Owner, id);
         if (entry is null)
         {
@@ -70,6 +75,63 @@ public static partial class Outbox
             OnTheWay.TryRemove(entry.Id, out _);
             Tell(run.Owner, entry.Kind);
         }
+    }
+
+    /// <summary>
+    /// A new draft that was tried before goes with other words or another key now. The server may have stored the first words all the same (it failed after that), and it answers a second create with
+    /// what it has, whatever the words: they would look saved and be lost. So somebody looks first. Null: nothing is there, the entry goes; else whether the others go on.
+    /// </summary>
+    private static async Task<bool?> LookAsync(SyncRun run, Guid id, CancellationToken ct)
+    {
+        if (OutboxStore.Read(run.Owner).Entries.FirstOrDefault(entry => entry.Id == id) is not { Operation: OutboxOperation.Create, State: OutboxState.Pending, Attempts: > 0 } entry
+            || DocumentKinds.Find(entry.Kind) is not { } type)
+        {
+            return null;
+        }
+
+        JsonElement there;
+        try
+        {
+            there = await run.Client.GetAsync($"{type.Path}/{entry.RecordId:D}", MatBizJson.Default.JsonElement, ct).ConfigureAwait(false);
+            if (SyncRun.IdOf(there) != entry.RecordId || SyncRun.RevisionOf(there) is null)
+            {
+                throw new JsonException("The answer is not the document.");
+            }
+        }
+        catch (MatBizApiException exception) when (ApiErrors.IsNotFound(exception))
+        {
+            return null;
+        }
+        catch (Exception exception) when (ApiErrors.IsServerFault(exception) && !ct.IsCancellationRequested)
+        {
+            try
+            {
+                return await FailAsync(run, type, entry, wasOpen: false, exception, ct).ConfigureAwait(false); // it was not sent, so it stays as it is and can be changed
+            }
+            finally
+            {
+                Tell(run.Owner, entry.Kind);
+            }
+        }
+
+        if (OfflineDrafts.SaysTheSame(entry, there))
+        {
+            await FinishAsync(run, type, entry, there, isOld: false, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            Clash(run, type, entry, there);
+        }
+
+        Tell(run.Owner, entry.Kind);
+        return true;
+    }
+
+    /// <summary>The server has other words: both stay, and the person decides.</summary>
+    private static void Clash(SyncRun run, DocumentTypeInfo type, OutboxEntry entry, JsonElement there)
+    {
+        run.Take(CacheKinds.One<DocumentDto>(type.FullType), entry.RecordId, there);
+        End(run, entry, before => before with { State = OutboxState.Conflict, Error = null, Field = null, ServerJson = there.GetRawText() });
     }
 
     /// <summary>From here on the entry counts as sent, on the disk too: when the program ends in the next moment, the next start sends the same words with the same key.</summary>
@@ -135,8 +197,7 @@ public static partial class Outbox
                     return true;
                 }
 
-                run.Take(CacheKinds.One<DocumentDto>(type.FullType), entry.RecordId, current);
-                End(run, entry, before => before with { State = OutboxState.Conflict, Error = null, Field = null, ServerJson = current.GetRawText() });
+                Clash(run, type, entry, current);
                 return true;
             case MatBizApiException api when IsGone(api, entry):
                 End(run, entry, before => before with { State = OutboxState.Conflict, Error = null, Field = null, ServerJson = null });

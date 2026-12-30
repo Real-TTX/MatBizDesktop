@@ -19,7 +19,7 @@ namespace MatBiz.Core.Business;
 internal static class OfflineDrafts
 {
     /// <summary>Which entry a document on a page was made from: the page may be older than the entry of now.</summary>
-    private static readonly ConditionalWeakTable<DocumentDto, StrongBox<Guid>> Origins = [];
+    private static readonly ConditionalWeakTable<DocumentDto, Origin> Origins = [];
 
     /// <summary>The document of an entry is asked for with every drawing of a list.</summary>
     private static readonly ConditionalWeakTable<OutboxEntry, Drawn> Known = [];
@@ -51,7 +51,28 @@ internal static class OfflineDrafts
     }
 
     /// <summary>The entry the document was made from; null: it is one of the server.</summary>
-    public static Guid? EntryOf(DocumentDto document) => Origins.TryGetValue(document, out var entry) ? entry.Value : null;
+    public static Guid? EntryOf(DocumentDto document) => Origins.TryGetValue(document, out var origin) ? origin.Entry : null;
+
+    /// <summary>
+    /// What a page changes and sends back of a document. A draft that waits is shown with what the server will most likely put where its words say nothing (the currency, the tax case, the language,
+    /// the e-invoice); that is a guess and never becomes something the person chose, so it is left out here again and the server decides.
+    /// </summary>
+    public static DocumentInput AsWritten(DocumentDto document, DocumentInput filled)
+    {
+        if (!Origins.TryGetValue(document, out var origin))
+        {
+            return filled;
+        }
+
+        var words = origin.Words;
+        return filled with
+        {
+            DocumentDate = words.DocumentDate, Currency = OrNothing(words.Currency, filled.Currency), TaxCase = OrNothing(words.TaxCase, filled.TaxCase), Language = OrNothing(words.Language, filled.Language),
+            EInvoiceFormat = words.EInvoiceFormat,
+        };
+
+        static string? OrNothing(string? said, string? shown) => string.IsNullOrWhiteSpace(said) ? null : shown;
+    }
 
     /// <summary>
     /// The draft of an entry as a page shows it: the words of the person over what the server said about the document (its number, when it was made). It has no actions, for nothing can be done with
@@ -67,11 +88,12 @@ internal static class OfflineDrafts
             return drawn.Document;
         }
 
-        var document = InputOf(entry) is { } input && DocumentKinds.Find(entry.Kind) is { } type ? Draw(entry, type, input, before) : null;
+        var input = InputOf(entry);
+        var document = input is not null && DocumentKinds.Find(entry.Kind) is { } type ? Draw(entry, type, input, before) : null;
         Known.AddOrUpdate(entry, new Drawn(before, document));
         if (document is not null)
         {
-            Origins.AddOrUpdate(document, new StrongBox<Guid>(entry.Id));
+            Origins.AddOrUpdate(document, new Origin(entry.Id, input!));
         }
 
         return document;
@@ -90,12 +112,28 @@ internal static class OfflineDrafts
                 return false;
             }
 
-            return JsonNode.DeepEquals(Plain(DocumentService.InputOf(there)), Plain(DocumentService.InputOf(Draw(entry, type, input, there))));
+            return SaysTheSame(type, entry, input, there);
         }
         catch (JsonException)
         {
             return false;
         }
+    }
+
+    /// <summary>The words of the entry are those of the document of the server, but for what they leave to it.</summary>
+    public static bool SaysTheSame(OutboxEntry entry, DocumentDto there) =>
+        InputOf(entry) is { } input && DocumentKinds.Find(entry.Kind) is { } type && SaysTheSame(type, entry, input, there);
+
+    private static bool SaysTheSame(DocumentTypeInfo type, OutboxEntry entry, DocumentInput input, DocumentDto there)
+    {
+        // a reference nobody gave is the one of the customer, and with the case of the document the server proposes those of the lines
+        var isCaseOpen = string.IsNullOrWhiteSpace(input.TaxCase);
+        var said = input with
+        {
+            BuyerReference = string.IsNullOrWhiteSpace(input.BuyerReference) ? input.Contact?.BuyerReference : input.BuyerReference,
+            Lines = [.. (input.Lines ?? []).Select(line => isCaseOpen && string.IsNullOrWhiteSpace(line.TaxCase) ? line with { TaxCase = there.Lines.FirstOrDefault(known => known.Id == line.Id)?.OwnTaxCase } : line)],
+        };
+        return JsonNode.DeepEquals(Plain(DocumentService.InputOf(there)), Plain(DocumentService.InputOf(Draw(entry, type, said, there))));
     }
 
     /// <summary>
@@ -143,7 +181,7 @@ internal static class OfflineDrafts
             {
                 Name = contact.Name, NameLine2 = contact.Addition, ContactPerson = person, Street = contact.Street, PostalCode = contact.PostalCode, City = contact.City, Country = contact.Country,
             },
-            TaxCase = string.IsNullOrWhiteSpace(contact.TaxCase) ? blank.TaxCase : contact.TaxCase, Language = contact.Language ?? blank.Language,
+            TaxCase = DocumentService.IsSalesCase(contact.TaxCase) ? contact.TaxCase : blank.TaxCase, Language = contact.Language ?? blank.Language,
             PaymentTermDays = contact.PaymentTermDays ?? blank.PaymentTermDays, CashDiscountPercent = contact.PaymentTermDays is null ? blank.CashDiscountPercent : term?.CashDiscountPercent ?? 0,
             CashDiscountDays = contact.PaymentTermDays is null ? blank.CashDiscountDays : term?.CashDiscountDays ?? 0,
         };
@@ -151,11 +189,15 @@ internal static class OfflineDrafts
 
     private static DocumentDto Draw(OutboxEntry entry, DocumentTypeInfo type, DocumentInput input, DocumentDto? before)
     {
+        // what the words leave open the server takes from the customer: what it said for the one before is no word about another one
+        var its = before is not null && input.ContactId == before.ContactId ? before : null;
+        var taxCase = string.IsNullOrWhiteSpace(input.TaxCase) ? its?.TaxCase : input.TaxCase;
+        var counted = input with { TaxCase = taxCase };
         var lines = new List<DocumentLineDto>();
         foreach (var line in input.Lines ?? [])
         {
             var isText = line.Kind == DocumentLineKind.Text;
-            var decision = isText ? null : DocumentService.DecisionOf(input, line);
+            var decision = isText ? null : DocumentService.DecisionOf(counted, line, type.IsPurchase);
             lines.Add(new DocumentLineDto
             {
                 Id = line.Id ?? Guid.Empty, Position = lines.Count + 1, Kind = line.Kind, ItemId = line.ItemId, ItemNumber = line.ItemNumber, Name = line.Name ?? "", Description = line.Description,
@@ -166,7 +208,7 @@ internal static class OfflineDrafts
             });
         }
 
-        var sums = DocumentService.TotalsOf(input, type.Type);
+        var sums = DocumentService.TotalsOf(counted, type.Type);
         var totals = sums.Totals;
         var day = input.DocumentDate ?? before?.DocumentDate ?? DateOnly.FromDateTime(entry.CreatedAt.LocalDateTime);
         var state = before?.State ?? type.States()[0].Key;
@@ -175,11 +217,11 @@ internal static class OfflineDrafts
             Id = entry.RecordId, TypeId = type.Type, Kind = before?.Kind ?? DocumentKind.Regular, Phase = DocumentPhase.Draft, State = state, StateLabel = before?.StateLabel, StateChangedAt = before?.StateChangedAt,
             Number = before?.Number, NumberRange = before?.NumberRange, DocumentDate = day, SupplyDate = input.SupplyDate, SupplyDateTo = input.SupplyDateTo,
             DueDate = input.DueDate ?? DocumentMath.DueDate(day, input.PaymentTermDays), ValidUntil = input.ValidUntil, ContactId = input.ContactId, Contact = input.Contact,
-            BillingAddress = input.BillingAddress, ShippingAddress = input.ShippingAddress, Seller = before?.Seller, Currency = input.Currency ?? before?.Currency ?? Lookups.NewDocument(type.Type)?.Currency ?? "EUR",
-            PriceMode = input.PriceMode, TaxCase = input.TaxCase ?? before?.TaxCase, ExemptionReason = input.ExemptionReason, EInvoiceFormat = input.EInvoiceFormat ?? before?.EInvoiceFormat ?? EInvoiceFormat.None,
+            BillingAddress = input.BillingAddress, ShippingAddress = input.ShippingAddress, Seller = before?.Seller, Currency = input.Currency ?? before?.Currency ?? Lookups.NewDocument(type.Type)?.Currency ?? Session.Company?.Currency ?? "EUR",
+            PriceMode = input.PriceMode, TaxCase = taxCase, ExemptionReason = input.ExemptionReason, EInvoiceFormat = input.EInvoiceFormat ?? its?.EInvoiceFormat ?? EInvoiceFormat.None,
             BuyerReference = input.BuyerReference, DiscountPercent = input.DiscountPercent, DiscountAmount = input.DiscountAmount, DiscountLabel = input.DiscountLabel, PaymentTermDays = input.PaymentTermDays,
             CashDiscountPercent = input.CashDiscountPercent, CashDiscountDays = input.CashDiscountDays, Reference = input.Reference, Subject = input.Subject, IntroText = input.IntroText,
-            ClosingText = input.ClosingText, Language = input.Language ?? before?.Language, Fields = input.Fields ?? new Dictionary<string, JsonElement>(), Stated = input.Stated, Lines = lines,
+            ClosingText = input.ClosingText, Language = input.Language ?? its?.Language, Fields = input.Fields ?? new Dictionary<string, JsonElement>(), Stated = input.Stated, Lines = lines,
             Totals = new DocumentTotalsDto(totals.LinesTotal, totals.Discount, totals.Net, totals.Tax, totals.Gross,
                 [.. totals.TaxLines.Select(line => new DocumentTaxLineDto(line.CaseKey, line.Percent, line.Category, line.Net, line.Tax, line.Gross, line.SelfAssessedTax, ""))],
                 sums.CashDiscount is { } early ? new DocumentCashDiscountDto(input.CashDiscountPercent, input.CashDiscountDays, early.Amount, early.Payable, early.Until) : null) { Payable = totals.Payable },
@@ -227,6 +269,9 @@ internal static class OfflineDrafts
             }
         }
     }
+
+    /// <summary>The entry a document was made from, and its words.</summary>
+    private sealed record Origin(Guid Entry, DocumentInput Words);
 
     private sealed record Drawn(DocumentDto? Before, DocumentDto? Document);
 }

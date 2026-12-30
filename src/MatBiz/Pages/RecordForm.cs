@@ -44,6 +44,9 @@ internal abstract class RecordForm<T> : FormPage
     /// <summary>The sentence below it.</summary>
     protected virtual string MissingReason => CoreLanguage.T("Gelöscht, oder noch nicht auf diesem Computer.", "Deleted, or not on this computer yet.");
 
+    /// <summary>A button below that sentence; null: none.</summary>
+    protected virtual Button? MissingAction => null;
+
     protected abstract (Guid Id, long Revision) StateOf(T record);
 
     protected abstract T? Find(Guid id);
@@ -191,7 +194,7 @@ internal abstract class RecordForm<T> : FormPage
 
         if (isMissing)
         {
-            _missing = new MatEmptyState("search", MissingText, MissingReason);
+            _missing = new MatEmptyState("search", MissingText, MissingReason, MissingAction);
             _body.Children.Add(_missing);
         }
 

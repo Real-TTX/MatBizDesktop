@@ -18,6 +18,9 @@ public static partial class Outbox
     /// <summary>The revision the server gave the documents whose entries arrived since the start: a form that still shows the entry goes on from there.</summary>
     private static readonly ConcurrentDictionary<Guid, long> Arrived = new();
 
+    /// <summary>"Erneut senden" gave these entries another key, and the words are the same: a page that shows the old one shows the new one too.</summary>
+    private static readonly ConcurrentDictionary<Guid, Guid> Renewed = new();
+
     /// <summary>Entries came, changed or went (any thread).</summary>
     public static event EventHandler? Changed;
 
@@ -39,8 +42,31 @@ public static partial class Outbox
     /// <summary>How many drafts wait in all companies of a connection. <c>IsUnclear</c>: there is a damaged file or one of a newer version, with drafts nobody can count here.</summary>
     public static (int Count, bool IsUnclear) CountOf(Guid connection) => OutboxStore.CountOf(connection);
 
-    /// <summary>How many drafts wait on this computer, whatever connection and company they are for.</summary>
-    public static int CountAll() => ConnectionService.List().Sum(connection => OutboxStore.CountOf(connection.Id).Count);
+    /// <summary>How many drafts wait on this computer, whatever connection and company they are for. Those nobody can send any more (<see cref="CountLeft"/>) do not wait.</summary>
+    public static int CountAll() => ConnectionService.List().Sum(connection => OutboxStore.CountOf(connection.Id).Count - CountLeft(connection.Id));
+
+    /// <summary>
+    /// How many drafts are for companies of the connection the person does not work in any more, as the server said since the start; 0 when it said nothing. No page shows them, for the company cannot
+    /// be opened. Nobody deletes them unasked: the person may come back to it.
+    /// </summary>
+    public static int CountLeft(Guid connection) => IsLeft(connection) is { } isLeft ? OutboxStore.CountOf(connection, isLeft).Count : 0;
+
+    /// <summary>"Verwerfen" for those of <see cref="CountLeft"/>.</summary>
+    /// <exception cref="BusinessException">A file is held by something else.</exception>
+    public static Task DiscardLeftAsync(Guid connection) => Task.Run(() =>
+    {
+        if (IsLeft(connection) is not { } isLeft)
+        {
+            return;
+        }
+
+        var isDone = OutboxStore.Delete(connection, isLeft);
+        TellAll();
+        if (!isDone)
+        {
+            throw new BusinessException(T("Die Entwürfe ließen sich gerade nicht löschen, versuch es noch einmal.", "The drafts could not be deleted right now, try again."));
+        }
+    });
 
     /// <summary>What is wrong with the files of the open connection, in a sentence; null: nothing.</summary>
     public static string? Trouble => Place is not { } place ? null : OutboxStore.Read(place).Trouble switch
@@ -67,6 +93,12 @@ public static partial class Outbox
         ArgumentNullException.ThrowIfNull(entry);
         return OfflineDrafts.DocumentOf(entry, BeforeOf(SyncService.Open, entry));
     }
+
+    /// <summary>The open company is this one, and its entries are known.</summary>
+    internal static bool IsOf(Guid? connection, Guid? company) => Place is { } place && place.ConnectionId == connection && place.CompanyId == company;
+
+    /// <summary>The words of the entry are those of a document of the server, but for what they leave to it.</summary>
+    internal static bool SaysTheSame(OutboxEntry entry, DocumentDto there) => OfflineDrafts.SaysTheSame(entry, there);
 
     /// <summary>The document the server has at a conflict; null: it has none.</summary>
     public static DocumentDto? ServerDocumentOf(OutboxEntry entry)
@@ -114,13 +146,18 @@ public static partial class Outbox
         }
 
         var place = run.Owner;
-        var origin = shown is null ? null : OfflineDrafts.EntryOf(shown);
+        var origin = shown is null ? null : OriginOf(shown);
         if (id is { } record && Replace(place, run, record, input, shown is not null, origin) is { } waiting)
         {
             Tell(place, known.Type);
             if (SyncService.CanWrite)
             {
                 await SyncService.SyncNowAsync(ct).ConfigureAwait(false);
+                if (Place == place && Find(waiting.Id) is { State: OutboxState.Conflict } conflict)
+                {
+                    // nothing was saved: the form keeps the revision it was filled with, so the next try cannot go over what somebody else wrote
+                    throw conflict.IsGone ? new BusinessException(DecideFirst) : new ConflictException(Records.ChangedMeanwhile, OfflineDrafts.ServerOf(conflict));
+                }
             }
 
             return (Place == place ? DocumentService.Find(record, type) : null) ?? OfflineDrafts.DocumentOf(waiting, BeforeOf(run, waiting)) ?? throw Unreadable;
@@ -245,7 +282,7 @@ public static partial class Outbox
             var made = new OutboxEntry
             {
                 Id = open is null ? Guid.NewGuid() : Guid.Parse(open.Key), Module = type.Module, Kind = type.Type, RecordId = record, Operation = id is null ? OutboxOperation.Create : OutboxOperation.Update,
-                BaseRevision = id is null ? 0 : revision, Json = json, State = open is null ? OutboxState.Pending : OutboxState.Sent, Attempts = open is null ? 0 : 1, ChangedAt = now,
+                BaseRevision = id is null ? 0 : revision, Json = json, State = open is null ? OutboxState.Pending : OutboxState.Sent, Attempts = attempt.WasSent ? 1 : 0, ChangedAt = now,
                 CreatedAt = entries is [.., var last] && last.CreatedAt >= now ? last.CreatedAt.AddTicks(1) : now, // the order in which they go
             };
             return ([.. entries, made], made);
@@ -267,24 +304,28 @@ public static partial class Outbox
     /// "Erneut senden": the server is asked at once. A draft it refused goes with another key, for under the old one the server would only say its no again; one whose end nobody knows keeps its key.
     /// </summary>
     /// <exception cref="BusinessException">The server is not there, or the entry is in conflict.</exception>
-    public static async Task RetryAsync(Guid id, CancellationToken ct = default)
+    public static Task RetryAsync(Guid id, CancellationToken ct = default) => Task.Run(() => SendAgainAsync(id, ct), CancellationToken.None);
+
+    private static async Task SendAgainAsync(Guid id, CancellationToken ct)
     {
         var place = Place ?? throw ApiErrors.NotReached();
-        var kind = Change<string?>(place, entries =>
+        var again = Change<OutboxEntry?>(place, entries =>
         {
             switch (entries.FirstOrDefault(entry => entry.Id == id))
             {
                 case { State: OutboxState.Conflict }:
                     throw new BusinessException(DecideFirst);
                 case { State: OutboxState.Refused } before:
-                    return (Swap(entries, before, Anew(before)), before.Kind);
+                    var now = Anew(before);
+                    return (Swap(entries, before, now), now);
                 default:
                     return (entries, null);
             }
         });
-        if (kind is not null)
+        if (again is not null)
         {
-            Tell(place, kind);
+            Renewed[id] = again.Id;
+            Tell(place, again.Kind);
         }
 
         if (!await SyncService.SyncNowAsync(ct).ConfigureAwait(false) && SyncService.Status.State == SyncState.Offline)
@@ -297,7 +338,9 @@ public static partial class Outbox
     /// "Als neuen Entwurf anlegen": the words of an entry the server did not take become a draft of their own, beside the one the server has. Returns its id; null: it was done already, there is no
     /// second one.
     /// </summary>
-    public static async Task<Guid?> CreateAsNewAsync(Guid id, CancellationToken ct = default)
+    public static Task<Guid?> CreateAsNewAsync(Guid id, CancellationToken ct = default) => Task.Run(() => MakeNewAsync(id, ct), CancellationToken.None);
+
+    private static async Task<Guid?> MakeNewAsync(Guid id, CancellationToken ct)
     {
         var place = Place ?? throw ApiErrors.NotReached();
         var made = Change<OutboxEntry?>(place, entries =>
@@ -328,29 +371,31 @@ public static partial class Outbox
         return made.RecordId;
     }
 
-    /// <summary>"Verwerfen": the words are gone. One whose call is on its way stays, for it may just arrive.</summary>
-    /// <exception cref="BusinessException">Its call is on its way.</exception>
-    public static Task DiscardAsync(Guid id) => Task.Run(() =>
+    /// <summary>
+    /// "Verwerfen": the words are gone. <paramref name="asked"/> is the entry as the person saw it in the question: when something else is true of it by now, they read that and nothing is deleted. One
+    /// whose call is on its way stays, for it may just arrive.
+    /// </summary>
+    /// <exception cref="BusinessException">Its call is on its way, or it is not the one of the question any more.</exception>
+    public static Task DiscardAsync(OutboxEntry asked)
     {
-        if (Place is not { } place)
+        ArgumentNullException.ThrowIfNull(asked);
+        return Task.Run(() =>
         {
-            return;
-        }
-
-        var kind = Change<string?>(place, entries =>
-        {
-            if (entries.FirstOrDefault(entry => entry.Id == id) is not { } gone)
+            var place = Place ?? throw new BusinessException(WaitsNoMore);
+            Change<bool>(place, entries =>
             {
-                return (entries, null);
-            }
+                if (OnTheWay.ContainsKey(asked.Id))
+                {
+                    throw new BusinessException(IsUnderway);
+                }
 
-            return OnTheWay.ContainsKey(id) ? throw new BusinessException(IsUnderway) : ([.. entries.Where(entry => entry != gone)], gone.Kind);
+                return entries.FirstOrDefault(entry => entry.RecordId == asked.RecordId) is not { } now ? throw new BusinessException(Arrived.ContainsKey(asked.Id) ? HasArrived : WaitsNoMore)
+                    : now.Id != asked.Id || now.State != asked.State ? throw new BusinessException(IsAnother)
+                    : ([.. entries.Where(entry => entry != now)], true);
+            });
+            Tell(place, asked.Kind);
         });
-        if (kind is not null)
-        {
-            Tell(place, kind);
-        }
-    });
+    }
 
     // ---------------------------------------------------------------------------------------------------------------- for the business layer
 
@@ -362,7 +407,23 @@ public static partial class Outbox
     internal static OutboxEntry? ShownOf(Guid record) => EntryOf(record) is { State: not OutboxState.Conflict } entry ? entry : null;
 
     /// <summary>A form shows the entry, and <paramref name="now"/> is that very draft at the server: what is typed goes onto it. False also when somebody changed it there since.</summary>
-    internal static bool HasBecome(DocumentDto shown, DocumentDto now) => OfflineDrafts.EntryOf(shown) is { } entry && Arrived.TryGetValue(entry, out var revision) && now.Revision == revision && now.Id == shown.Id;
+    internal static bool HasBecome(DocumentDto shown, DocumentDto now) => OriginOf(shown) is { } entry && Arrived.TryGetValue(entry, out var revision) && now.Revision == revision && now.Id == shown.Id;
+
+    /// <summary>The entry the document on a page stands for, with the key it has now; null: it is one of the server.</summary>
+    private static Guid? OriginOf(DocumentDto shown)
+    {
+        var entry = OfflineDrafts.EntryOf(shown);
+        while (entry is { } old && Renewed.TryGetValue(old, out var now))
+        {
+            entry = now;
+        }
+
+        return entry;
+    }
+
+    /// <summary>The companies of the open connection the person is not in any more; null: the server did not say which there are.</summary>
+    private static Func<Guid, bool>? IsLeft(Guid connection) =>
+        Session.Answer is { } answer && answer.Connection == connection ? company => answer.Me.Companies.All(known => known.Id != company) : null;
 
     /// <summary>What happens at the server alone needs the draft to be there.</summary>
     internal static void DemandArrived(Guid record)
@@ -403,6 +464,7 @@ public static partial class Outbox
     {
         OnTheWay.Clear();
         Arrived.Clear();
+        Renewed.Clear();
         OutboxStore.Reset();
     }
 
@@ -460,6 +522,12 @@ public static partial class Outbox
     internal static string IsSent => T("Dieser Entwurf ist schon gesendet. Ändern geht wieder, sobald der Server geantwortet hat.", "This draft was sent already. It can be changed again once the server has answered.");
 
     private static string IsUnderway => T("Dieser Entwurf ist gerade unterwegs, versuch es gleich noch einmal.", "This draft is on its way right now, try again in a moment.");
+
+    private static string HasArrived => T("Der Entwurf ist inzwischen am Server.", "The draft is at the server by now.");
+
+    private static string WaitsNoMore => T("Dieser Entwurf wartet hier nicht mehr.", "This draft is not waiting here any more.");
+
+    private static string IsAnother => T("Der Entwurf hat sich inzwischen geändert, versuch es noch einmal.", "The draft has changed meanwhile, try again.");
 
     internal static string DecideFirst => T("Entscheide zuerst unter „Nicht übertragen“, was mit deiner Änderung geschieht.", "First decide under “Not transferred” what happens to your change.");
 
