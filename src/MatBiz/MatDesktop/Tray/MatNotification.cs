@@ -1,4 +1,4 @@
-// MatDesktop 0.8.2 – a copy from MatDesign, do not edit here
+// MatDesktop 0.10.0 – a copy from MatDesign, do not edit here
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -56,7 +56,14 @@ public sealed class MatNotification : MatWindow
                 onClick?.Invoke();
             }
         };
-        Opened += (_, _) => PlaceInCorner();
+        Opened += (_, _) =>
+        {
+            PlaceInCorner();
+            if (OperatingSystem.IsLinux())
+            {
+                DispatcherTimer.RunOnce(PlaceInCorner, TimeSpan.FromMilliseconds(200)); // a window manager may put a new window where it likes, only a moment after it has opened
+            }
+        };
         Closed += (_, _) =>
         {
             Open.Remove(this);

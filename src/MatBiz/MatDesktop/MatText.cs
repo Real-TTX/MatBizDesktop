@@ -1,4 +1,4 @@
-// MatDesktop 0.8.2 – a copy from MatDesign, do not edit here
+// MatDesktop 0.10.0 – a copy from MatDesign, do not edit here
 // Plain C#, only System: a WinForms tray can take it too.
 using System.Globalization;
 
@@ -106,6 +106,8 @@ public static class MatText
         ["copy"] = "Copy",
         ["copy.named"] = "Copy {0}",
         ["copied"] = "Copied",
+        ["month.previous"] = "Previous month",
+        ["month.next"] = "Next month",
 
         // the ribbon, the backstage and the status bar of a document program
         ["ribbon.name"] = "Ribbon",
@@ -148,6 +150,33 @@ public static class MatText
         ["language.system"] = "Like the system ({0})",
         ["language.restart"] = "Takes effect after a restart.",
         ["language.restartNow"] = "Restart now",
+        // fields and colours (Forms/)
+        ["form.color"] = "Colour",
+        ["form.gradient"] = "Gradient",
+        ["form.fill"] = "Fill",
+        ["form.wheel"] = "Hue and saturation",
+        ["form.light"] = "Brightness",
+        ["form.hex"] = "Colour in digits",
+        ["form.take"] = "Take from the screen",
+        ["form.stops"] = "Colours of the gradient",
+        ["form.stop"] = "Chosen colour",
+        ["form.stopPlace"] = "Position",
+        ["form.stopRemove"] = "Remove colour",
+        ["form.angle"] = "Direction",
+        ["form.gradientHint"] = "Click the bar to add a colour.",
+        ["form.ready"] = "Templates",
+        ["form.nothing"] = "Nothing found.",
+
+        // a chart (MatChart)
+        ["chart.table"] = "Show as table",
+        ["chart.chart"] = "Show as chart",
+        ["chart.partial"] = "in progress",
+        ["chart.empty"] = "No values",
+        ["chart.category"] = "Category",
+        ["chart.keys"] = "The arrow keys go through the values.",
+        ["chart.thousand"] = "{0} k",
+        ["chart.million"] = "{0} m",
+        ["chart.billion"] = "{0} bn",
     };
 
     private static readonly Dictionary<string, string> De = new(StringComparer.Ordinal)
@@ -237,6 +266,8 @@ public static class MatText
         ["copy"] = "Kopieren",
         ["copy.named"] = "{0} kopieren",
         ["copied"] = "Kopiert",
+        ["month.previous"] = "Voriger Monat",
+        ["month.next"] = "Nächster Monat",
 
         ["ribbon.name"] = "Menüband",
         ["ribbon.tabs"] = "Registerkarten des Menübands",
@@ -275,6 +306,32 @@ public static class MatText
         ["language.system"] = "Wie das System ({0})",
         ["language.restart"] = "Gilt nach einem Neustart.",
         ["language.restartNow"] = "Jetzt neu starten",
+        // fields and colours (Forms/)
+        ["form.color"] = "Farbe",
+        ["form.gradient"] = "Verlauf",
+        ["form.fill"] = "Füllung",
+        ["form.wheel"] = "Farbton und Sättigung",
+        ["form.light"] = "Helligkeit",
+        ["form.hex"] = "Farbe in Ziffern",
+        ["form.take"] = "Vom Bildschirm aufnehmen",
+        ["form.stops"] = "Farben des Verlaufs",
+        ["form.stop"] = "Gewählte Farbe",
+        ["form.stopPlace"] = "Position",
+        ["form.stopRemove"] = "Farbe entfernen",
+        ["form.angle"] = "Richtung",
+        ["form.gradientHint"] = "Klick auf den Balken fügt eine Farbe hinzu.",
+        ["form.ready"] = "Vorlagen",
+        ["form.nothing"] = "Nichts gefunden.",
+
+        ["chart.table"] = "Als Tabelle zeigen",
+        ["chart.chart"] = "Als Diagramm zeigen",
+        ["chart.partial"] = "laufend",
+        ["chart.empty"] = "Keine Werte",
+        ["chart.category"] = "Kategorie",
+        ["chart.keys"] = "Die Pfeiltasten gehen durch die Werte.",
+        ["chart.thousand"] = "{0} Tsd.",
+        ["chart.million"] = "{0} Mio.",
+        ["chart.billion"] = "{0} Mrd.",
     };
 
     /// <summary>The texts in English, by key.</summary>
