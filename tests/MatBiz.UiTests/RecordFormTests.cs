@@ -79,7 +79,7 @@ public sealed class RecordFormTests : RecordWorld
         await SaveAsync(form);
         var made = Biz.Records().Items.Single(item => item.Name == "Beratung");
         Assert.Equal((119m, PriceMode.Gross, "reduced", "pauschale"), (made.SalesPrice, made.PriceMode, made.RateClass, made.Unit));
-        WindowTests.Close(Ui.MainOf(form)!);
+        WindowTests.Close(Ui.MainOf(form)!.Main);
     }
 
     [AvaloniaFact]

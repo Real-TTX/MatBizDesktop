@@ -67,6 +67,8 @@ internal sealed class ContactsPage : RecordListPage<ContactDto>
 
     protected override string EmptyText => T("Noch keine Kontakte", "No contacts yet");
 
+    protected override PageSubject SubjectOf(ContactDto record) => new(ContactService.Type, record.Id);
+
     protected override void Open(ContactDto? record) => Ui.MainOf(this)?.Show(ContactPages.Key, new ContactForm(record?.Id, _kind.SelectedIndex == 2 ? ContactKind.Person : ContactKind.Company, Filter.Role)
     {
         Saved = Choose,
@@ -294,6 +296,8 @@ internal sealed class ContactForm : RecordForm<ContactDto>
 
     internal TextBox CityBox => _city;
 
+    protected override string RecordType => ContactService.Type;
+
     protected override string MissingText => T("Dieser Kontakt ist nicht hier", "This contact is not here");
 
     protected override string? WebUrl => Record is { } contact ? ContactService.WebUrlOf(contact.Id) : null;
@@ -505,6 +509,8 @@ internal sealed class AddressForm : FormPage
 
     internal TextBox CityBox => _city;
 
+    public override PageSubject? Subject => new(ContactService.Type, _contact.Id);
+
     protected override bool IsThere => false; // it has no page of its own in the browser, and the list deletes it
 
     protected override Task SaveAsync() => ContactService.SaveAddressAsync(_contact.Id, _address?.Id, new AddressInput
@@ -590,6 +596,8 @@ internal sealed class PersonForm : FormPage
 
     internal ComboBox PersonChoice => _person;
 
+    public override PageSubject? Subject => new(ContactService.Type, _company.Id);
+
     protected override bool IsThere => false;
 
     protected override Task SaveAsync() => ContactService.SavePersonAsync(_company.Id, new LinkInput
@@ -622,6 +630,8 @@ internal sealed class NoteForm : FormPage
     }
 
     internal TextBox TextBox => _text;
+
+    public override PageSubject? Subject => new(ContactService.Type, _contact.Id);
 
     protected override bool IsThere => false;
 

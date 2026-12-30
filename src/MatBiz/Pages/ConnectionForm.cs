@@ -31,7 +31,7 @@ public sealed class ConnectionForm : UserControl, ISignInPage
         (_id, _address) = (id, address);
         SignInButton.Click += async (_, _) => await SignInAsync();
         CheckButton.Click += async (_, _) => await CheckAsync();
-        BackButton.Click += (_, _) => Ui.MainOf(this)?.ShowConnections();
+        BackButton.Click += (_, _) => Ui.MainOf(this)?.Main.ShowConnections();
         DisconnectButton.Click += async (_, _) => await DisconnectAsync();
         DisconnectButton.Themed("MatButton.Danger");
         _card = new SignInCard(() => _signingIn?.Cancel());
@@ -264,7 +264,7 @@ public sealed class ConnectionForm : UserControl, ISignInPage
             && await PageActions.RunAsync(_page, () => ConnectionViews.DisconnectAsync(Ui.WindowOf(this), connection), button: DisconnectButton)
             && ConnectionService.Find(id) is null)
         {
-            Ui.MainOf(this)?.ShowConnections();
+            Ui.MainOf(this)?.Main.ShowConnections();
         }
     }
 }

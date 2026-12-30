@@ -16,7 +16,7 @@ namespace MatBiz.Pages;
 /// The list of a type of documents, the same for quotes, orders and invoices (<see cref="DocumentTypeInfo"/> says what differs), with the chosen one beside it in a wide window. A narrow window has the
 /// list alone, and the document opens on its own page.
 /// </summary>
-internal sealed class DocumentListPage : UserControl, ITakesFocus
+internal sealed class DocumentListPage : UserControl, ITakesFocus, IListsRecords
 {
     /// <summary>From this width of the window on the details stand beside the list.</summary>
     internal const double WindowForDetail = 1180;
@@ -56,6 +56,7 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         List.Table.AddColumn(T("Status", "Status"), "166", row => BizCells.InCell(DocumentParts.Pill(DocumentService.LookOf(row))));
         List.Table.ItemActivated += (_, _) => OpenChosen();
         List.Table.SelectionChanged += (_, _) => OnChosen();
+        NewWindow.OfferFor(this, List.Table, SubjectOf);
 
         Page = new MatPage(Type.Plural());
         NewButton = Ui.Button("plus", Type.NewText?.Invoke() ?? "", "MatButton.Primary");
@@ -159,6 +160,10 @@ internal sealed class DocumentListPage : UserControl, ITakesFocus
         (DocumentOrder)Math.Max(0, _order.SelectedIndex));
 
     private DocumentTypeInfo Type => _types[0];
+
+    public PageSubject? ChosenWithKeyboard => NewWindow.ChosenWithKeyboard(List.Table, SubjectOf);
+
+    private static PageSubject SubjectOf(InvoiceListItem row) => new(row.TypeId, row.Id);
 
     /// <summary>The keyboard goes on at the chosen row.</summary>
     public void TakeFocus(NavigationMethod method) => List.Table.FocusChosen(method);

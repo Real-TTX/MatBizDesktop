@@ -19,7 +19,7 @@ namespace MatBiz.Pages;
 /// "Suche": one field, and below it the records with these words by kind. Enter opens the first, the arrow keys go to the others. It finds records, no commands. Without an answer of the server it
 /// shows what this computer knows and says so; Enter and the server that is back ask again.
 /// </summary>
-public sealed class SearchPage : UserControl
+public sealed class SearchPage : UserControl, IListsRecords
 {
     /// <summary>How long the person has to pause before the server is asked.</summary>
     private static readonly TimeSpan Typing = TimeSpan.FromMilliseconds(250);
@@ -202,7 +202,9 @@ public sealed class SearchPage : UserControl
         }
     }
 
-    private static void Open(MainWindow window, RecordSummaryDto record) => window.OpenRecord(record.Record.Type, record.Record.Id);
+    PageSubject? IListsRecords.ChosenWithKeyboard => _rows.Find(row => row.IsFocused)?.Tag is RecordRef { } record && PageRegistry.FindRecord(record.Type) is not null ? new PageSubject(record.Type, record.Id) : null;
+
+    private static void Open(PageWindow window, RecordSummaryDto record) => window.OpenRecord(record.Record.Type, record.Record.Id);
 
     private void Show()
     {
@@ -297,6 +299,11 @@ public sealed class SearchPage : UserControl
         }
 
         button.Tag = item.Record;
+        if (!isInBrowser)
+        {
+            NewWindow.OfferFor(button, new PageSubject(item.Record.Type, item.Record.Id));
+        }
+
         button.KeyDown += OnRowKeyDown;
         _rows.Add(button);
         return row;

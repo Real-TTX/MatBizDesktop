@@ -108,6 +108,8 @@ internal sealed class DeliveryForm : RecordForm<DeliveryDto>
 
     internal DeliveryDto? Delivery => Record;
 
+    protected override string RecordType => DocumentKinds.Delivery;
+
     protected override string MissingText => _isAnswered ? T("Dieser Beleg ist nicht hier", "This document is not here") : T("Wird geladen …", "Loading …");
 
     protected override string MissingReason => !_isAnswered ? "" : SyncService.Status.CanWrite ? T("Er ist gelöscht.", "It is deleted.")
@@ -168,7 +170,7 @@ internal sealed class DeliveryForm : RecordForm<DeliveryDto>
         DeleteButton.IsVisible = DeleteButton.IsVisible && IsDraft;
         bool Offers(string action) => Record?.Actions.Any(known => known.Action == action) == true;
         (IssueButton.IsVisible, CancelButton.IsVisible) = (Offers(DeliveryActions.Issue), Offers(DeliveryActions.Cancel));
-        IssueButton.IsEnabled = CancelButton.IsEnabled = !IsBusy && IsAtHome && SyncService.CanWrite;
+        IssueButton.IsEnabled = CancelButton.IsEnabled = !IsBusy && IsAtHome && !IsHeldElsewhere && SyncService.CanWrite;
         PrintButton.IsEnabled = PdfButton.IsEnabled = !IsBusy && IsAtHome && Record is not null;
         OrderButton.IsVisible = Record?.OrderId is not null && DocumentKinds.Of(DocumentKinds.Order).IsReadable;
     }

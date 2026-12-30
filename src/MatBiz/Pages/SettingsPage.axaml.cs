@@ -44,7 +44,7 @@ public partial class SettingsPage : UserControl
         TrayRow.Description = TrayBehavior.Description;
         TraySwitch.IsCheckedChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { MinimizeToTray = TraySwitch.IsChecked == true }));
         LanguageRow.LanguageChanged += (_, language) => Apply(() => SettingsService.Update(settings => settings with { Language = language }));
-        LanguageRow.RestartRequested += (_, _) => Ui.MainOf(this)?.Restart();
+        LanguageRow.RestartRequested += (_, _) => Ui.MainOf(this)?.Main.Restart();
         NoticeSwitch.IsCheckedChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { ShowNotices = NoticeSwitch.IsChecked == true }));
         OfflineDraftsSwitch.IsCheckedChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { AllowOfflineDrafts = OfflineDraftsSwitch.IsChecked == true }));
         ScanGapChoice.SelectionChanged += (_, _) => Apply(() => SettingsService.Update(settings => settings with { ScanGapMilliseconds = NumberOf(ScanGapChoice, settings.ScanGapMilliseconds) }));

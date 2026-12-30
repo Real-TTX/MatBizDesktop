@@ -84,7 +84,7 @@ internal sealed class DocumentComparePage : UserControl
     }
 
     /// <summary>The page is no place to come back to once its entry is decided.</summary>
-    private MainWindow? Leave()
+    private PageWindow? Leave()
     {
         var window = Ui.MainOf(this);
         if (window?.CurrentPage == this)

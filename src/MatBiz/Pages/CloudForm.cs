@@ -22,7 +22,7 @@ public sealed class CloudForm : UserControl, ISignInPage
     {
         SignInButton.Click += async (_, _) => await SignInAsync();
         CheckButton.Click += async (_, _) => await CheckAsync();
-        BackButton.Click += (_, _) => Ui.MainOf(this)?.ShowConnections();
+        BackButton.Click += (_, _) => Ui.MainOf(this)?.Main.ShowConnections();
         DisconnectButton.Click += async (_, _) => await DisconnectAsync();
         DisconnectButton.Themed("MatButton.Danger");
         _card = new SignInCard(() => _signingIn?.Cancel());
@@ -167,7 +167,7 @@ public sealed class CloudForm : UserControl, ISignInPage
             && await PageActions.RunAsync(_page, () => CloudViews.DisconnectAsync(Ui.WindowOf(this), account), button: DisconnectButton)
             && CloudService.Account is null)
         {
-            Ui.MainOf(this)?.ShowConnections();
+            Ui.MainOf(this)?.Main.ShowConnections();
         }
     }
 }

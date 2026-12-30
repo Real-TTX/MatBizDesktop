@@ -34,7 +34,7 @@ public sealed class CloudSection : UserControl
         _sentence.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetLiveSetting(_sentence, AutomationLiveSetting.Polite);
         ActionButton = new Button { Content = _action, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
-        ActionButton.Click += (_, _) => Ui.MainOf(this)?.ShowCloud();
+        ActionButton.Click += (_, _) => Ui.MainOf(this)?.Main.ShowCloud();
         AutomationProperties.SetHelpText(ActionButton, "MatCloud"); // the page has another "Bearbeiten"
         var head = Row("cloud", new StackPanel { Children = { Ui.Text("MatCloud", weight: FontWeight.SemiBold), _sentence } }, ActionButton);
 
@@ -109,7 +109,7 @@ public sealed class CloudSection : UserControl
             name.TextWrapping = host.TextWrapping = TextWrapping.NoWrap;
             var button = new Button { Tag = server, Content = new MatIconLabel("globe", T("Anmelden im Browser", "Sign in in the browser")), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
             AutomationProperties.SetHelpText(button, server.Host);
-            button.Click += (_, _) => Ui.MainOf(this)?.SignInAt(server.ServerUrl);
+            button.Click += (_, _) => Ui.MainOf(this)?.Main.SignInAt(server.ServerUrl);
             buttons.Add(button);
             var row = Row("server", new StackPanel { Children = { name, host } }, button);
             row.Margin = new Thickness(0, 8, 0, 0);

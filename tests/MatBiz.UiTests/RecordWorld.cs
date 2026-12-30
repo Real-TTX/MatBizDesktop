@@ -51,7 +51,7 @@ public abstract class RecordWorld : IDisposable
         return Assert.IsType<T>(window.CurrentPage);
     }
 
-    private protected static async Task SettledAsync(MainWindow window)
+    private protected static async Task SettledAsync(PageWindow window)
     {
         await TestData.SettleAsync(3);
         await TestData.UntilAsync(() => !window.IsLoading);

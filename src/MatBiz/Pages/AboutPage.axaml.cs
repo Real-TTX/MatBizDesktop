@@ -54,7 +54,7 @@ public partial class AboutPage : UserControl
         UpdateIcon.Use(MatIcon.ForegroundProperty, available ? "Mat.AccentText" : "Mat.TextMuted");
     }
 
-    private void OnUpdateClick(object? sender, RoutedEventArgs e) => Ui.MainOf(this)?.ShowSettings(SettingsPage.UpdatesTab);
+    private void OnUpdateClick(object? sender, RoutedEventArgs e) => Ui.MainOf(this)?.Main.ShowSettings(SettingsPage.UpdatesTab);
 
     private void OnGitHubClick(object? sender, RoutedEventArgs e) => Ui.OpenExternal($"https://github.com/{AppInfo.Repository}");
 

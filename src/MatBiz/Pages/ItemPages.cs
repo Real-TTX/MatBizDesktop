@@ -115,6 +115,8 @@ internal sealed class ItemsPage : RecordListPage<ItemDto>
         base.Refresh();
     }
 
+    protected override PageSubject SubjectOf(ItemDto record) => new(ItemService.Type, record.Id);
+
     protected override void Open(ItemDto? record) =>
         Ui.MainOf(this)?.Show(ItemPages.Key, new ItemForm(record?.Id, Filter.Kind ?? ItemKind.Goods, _chosenCategory) { Saved = Choose });
 
@@ -305,6 +307,8 @@ internal sealed class ItemForm : RecordForm<ItemDto>
     internal bool ShowsPurchasePrice => _purchase.IsVisible;
 
     internal bool ShowsPicture => _pictureFrame.IsVisible;
+
+    protected override string RecordType => ItemService.Type;
 
     protected override string MissingText => T("Dieser Artikel ist nicht hier", "This item is not here");
 
@@ -524,6 +528,8 @@ internal sealed class PriceForm : FormPage
     internal TextBox PriceBox => _price;
 
     internal CalendarDatePicker FromPicker => _from;
+
+    public override PageSubject? Subject => new(ItemService.Type, _item.Id);
 
     protected override bool IsThere => false; // the list removes it
 

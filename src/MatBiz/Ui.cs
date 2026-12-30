@@ -44,8 +44,8 @@ internal static class Ui
     /// <summary>The window that hosts a control (null while it is not shown).</summary>
     public static Window? WindowOf(Control control) => TopLevel.GetTopLevel(control) as Window;
 
-    /// <summary>The main window that hosts a control (null while it is not shown).</summary>
-    public static MainWindow? MainOf(Control control) => TopLevel.GetTopLevel(control) as MainWindow;
+    /// <summary>The window whose page a control is, the main one or one beside it (null while it is not shown): what a page opens, it opens there.</summary>
+    public static PageWindow? MainOf(Control control) => TopLevel.GetTopLevel(control) as PageWindow;
 
     /// <summary>Ctrl on Windows, Cmd on macOS: the modifier of the app's own shortcuts.</summary>
     public static KeyModifiersName CommandKey => OperatingSystem.IsMacOS() ? new("⌘", KeyModifiers.Meta) : new(T("Strg", "Ctrl"), KeyModifiers.Control);

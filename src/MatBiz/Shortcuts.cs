@@ -2,7 +2,7 @@ using Avalonia.Input;
 
 namespace MatBiz;
 
-/// <summary>What a key of the main window does.</summary>
+/// <summary>What a key of a window with pages does.</summary>
 internal enum ShellCommand
 {
     None,
@@ -11,10 +11,12 @@ internal enum ShellCommand
     Settings,
     FoldMenu,
     Back,
+    NewWindow,
+    CloseWindow,
 }
 
 /// <summary>
-/// The keys of the main window: Ctrl on Windows, ⌘ on macOS. The modifiers must be these and no others: AltGr is Ctrl+Alt on Windows and types letters.
+/// The keys of the windows with pages: Ctrl on Windows, ⌘ on macOS. The modifiers must be these and no others: AltGr is Ctrl+Alt on Windows and types letters.
 /// </summary>
 internal static class Shortcuts
 {
@@ -28,10 +30,16 @@ internal static class Shortcuts
                 Key.F => ShellCommand.Search,
                 Key.OemComma => ShellCommand.Settings,
                 Key.B => ShellCommand.FoldMenu,
+                Key.W => ShellCommand.CloseWindow,
                 Key.OemOpenBrackets when isMac => ShellCommand.Back,
                 _ when isMac && physical == PhysicalKey.BracketLeft => ShellCommand.Back, // a German keyboard has another letter on this key
                 _ => ShellCommand.None,
             };
+        }
+
+        if (modifiers == ((isMac ? KeyModifiers.Meta : KeyModifiers.Control) | KeyModifiers.Shift))
+        {
+            return key == Key.O ? ShellCommand.NewWindow : ShellCommand.None;
         }
 
         return !isMac && modifiers == KeyModifiers.Alt && key == Key.Left ? ShellCommand.Back : ShellCommand.None;

@@ -44,7 +44,7 @@ internal static class ReceiptParts
     public static string MoreThan(decimal open, TextBox box) => Formats.ReadNumber(box.Text) is { } typed && typed > open ? F(", {0} mehr als offen", ", {0} more than open", Formats.Quantity(typed - open)) : "";
 
     /// <summary>Says on the page a person came back to what was done.</summary>
-    public static void SayAt(MainWindow? window, string text) => (window?.CurrentPage switch
+    public static void SayAt(PageWindow? window, string text) => (window?.CurrentPage switch
     {
         FormPage form => form.Page,
         DocumentListPage list => list.Page,
@@ -130,6 +130,8 @@ internal sealed class ReceiptForm : FormPage
 
     /// <summary>What of the order is still open.</summary>
     internal IReadOnlyList<OpenLineDto> Lines { get; private set; } = [];
+
+    public override PageSubject? Subject => new(DocumentKinds.PurchaseOrder, _order);
 
     protected override bool IsThere => false;
 
@@ -300,6 +302,8 @@ internal sealed class ReceiptLineForm : FormPage
 
     internal Button NextButton { get; } = Ui.Button("arrow-right", T("Übernehmen und nächste", "Apply and next"));
 
+    public override PageSubject? Subject => _receipt.Subject;
+
     protected override bool IsThere => false;
 
     private OpenLineDto? Line => _receipt.Lines.FirstOrDefault(line => line.OrderLineId == _line);
@@ -427,6 +431,10 @@ internal sealed class ReceiptPage : FormPage
     internal Button OrderButton { get; } = Ui.Button("export", T("Bestellung öffnen", "Open order"));
 
     internal Button ReverseButton { get; } = Ui.Button("x-circle", T("Zurücknehmen", "Reverse"), "MatButton.Danger");
+
+    public override PageSubject? Subject => new(PurchasingDocuments.Receipt, _id);
+
+    public override bool IsWholeRecord => true;
 
     protected override bool IsThere => false;
 

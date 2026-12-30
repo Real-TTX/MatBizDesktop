@@ -144,6 +144,8 @@ internal sealed class DocumentLineForm : FormPage, IScanTarget
 
     internal string PriceNote => _priceNote.Text ?? "";
 
+    public override PageSubject? Subject => new(_document.TypeId, _document.Id);
+
     protected override bool IsThere => _document.Lines.Any(line => line.Id == _line.Id);
 
     protected override bool CanWait => SyncService.CanSaveDraft(_type.Type) && _document.Phase == DocumentPhase.Draft && Outbox.EntryOf(_document.Id) is not { State: OutboxState.Conflict };

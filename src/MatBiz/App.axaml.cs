@@ -118,6 +118,11 @@ public partial class App : Application
         _mainWindow = new MainWindow();
         _mainWindow.ExitRequested += (_, _) => Dispatcher.UIThread.Post(() => EndingHint.End(_mainWindow, ExitApplication));
         _mainWindow.RestartRequested += (_, _) => Restart();
+        if (OperatingSystem.IsMacOS())
+        {
+            WindowMenu.Install(_mainWindow);
+        }
+
         _trayIcon = new TrayIcon(this);
         // "Anwendung ins Tray minimieren": the icon only while it is on (Einstellungen › Allgemein changes it at once)
         TrayBehavior.ApplyTrayIcon();

@@ -524,7 +524,7 @@ public sealed class TodayPage : UserControl
         {
             if (Ui.MainOf(this) is { } window)
             {
-                action(window);
+                action(window.Main);
             }
         };
         return ActionButton;

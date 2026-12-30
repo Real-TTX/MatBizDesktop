@@ -42,7 +42,7 @@ internal static class NoticeWindows
     {
         if (target is { Type: { } type, Id: { } id })
         {
-            window.OpenRecord(type, id);
+            window.Sides.Show(type, id); // where it stands already, or here
         }
         else if (target?.Href is { } href)
         {

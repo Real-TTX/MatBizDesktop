@@ -24,7 +24,7 @@ internal enum ScanMeaning
 /// <summary>
 /// The keys of a window on their way through the <see cref="ScanDetector"/>, before anything else sees them. What it holds back and gives back goes into the field it was typed in, in the same order,
 /// a few hundredths of a second later. A scan goes to the page that was open at its first letter, and to no other: when the page changes in the middle of it, the rest is nobody's.
-/// <para>In every window but the main one a scan does nothing at all (<see cref="GuardOtherWindows"/>): its Enter would press the button of a question nobody has read.</para>
+/// <para>In every window without pages a scan does nothing at all (<see cref="GuardOtherWindows"/>): its Enter would press the button of a question nobody has read.</para>
 /// </summary>
 internal sealed class ScanInput
 {
@@ -72,7 +72,7 @@ internal sealed class ScanInput
     private Action<object, string> Scanned { get; }
 
     /// <summary>
-    /// From now on every window of the program that opens takes the scans away from its fields and buttons: the questions, the setup, and those MatDesktop brings. The main window has its own way.
+    /// From now on every window of the program that opens takes the scans away from its fields and buttons: the questions, the setup, and those MatDesktop brings. The main window and the ones beside it have their own way: the keys come to the one in front.
     /// </summary>
     public static void GuardOtherWindows()
     {
@@ -84,7 +84,7 @@ internal sealed class ScanInput
         _isGuarding = true;
         Window.WindowOpenedEvent.AddClassHandler<Window>((window, _) =>
         {
-            if (window is not MainWindow)
+            if (window is not PageWindow)
             {
                 Guard(window);
             }

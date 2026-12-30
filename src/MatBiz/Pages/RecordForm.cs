@@ -32,6 +32,13 @@ internal abstract class RecordForm<T> : FormPage
 
     protected override bool IsThere => Record is not null;
 
+    /// <summary>The kind of the record.</summary>
+    protected abstract string RecordType { get; }
+
+    public sealed override PageSubject? Subject => _id is { } id ? new PageSubject(RecordType, id) : null;
+
+    public sealed override bool IsWholeRecord => true;
+
     /// <summary>The id of the record; null: a new one that nobody saved yet.</summary>
     protected Guid? RecordId => _id;
 
@@ -76,6 +83,7 @@ internal abstract class RecordForm<T> : FormPage
         var state = Record is { } record ? StateOf(record) : default;
         Record = await SendAsync(_id, state.Revision);
         _id = StateOf(Record).Id;
+        Ui.MainOf(this)?.Main.Sides.FollowHolders(); // a new record is one now that another window can open
     }
 
     protected sealed override void OnSaved(bool isUntouched)
@@ -143,6 +151,14 @@ internal abstract class RecordForm<T> : FormPage
 
     /// <summary>Shows the record of the cache once more, or an empty form anew: what the form said while it waited for the server is another thing now.</summary>
     protected void ShowAgain() => Take(_id is { } id ? Find(id) : null);
+
+    protected sealed override void OnHoldChanged()
+    {
+        if (!HasUnsavedInput)
+        {
+            ShowAgain();
+        }
+    }
 
     protected override void OnLookupsChanged() => Take(_id is { } id ? Find(id) ?? Record : null);
 

@@ -41,6 +41,8 @@ internal sealed class StocktakesPage : RecordListPage<StocktakeDto>
         FollowState();
     }
 
+    protected override PageSubject SubjectOf(StocktakeDto record) => new(StocktakeService.Type, record.Id);
+
     protected override void Open(StocktakeDto? record) => Ui.MainOf(this)?.Show(StockService.MenuKey, record is null ? new StocktakeStartForm() : new StocktakeForm(record.Id));
 
     protected override (string Title, string Message) QuestionBeforeDeleting(StocktakeDto record) => StocktakeForm.QuestionBeforeDiscarding(record);
@@ -162,6 +164,10 @@ internal sealed class StocktakeForm : FormPage, IScanTarget
     internal Button PostButton { get; } = Ui.Button("lock", T("Abschließen", "Close"));
 
     internal Button DiscardButton { get; } = Ui.Button("trash", T("Verwerfen", "Discard"), "MatButton.Danger");
+
+    public override PageSubject? Subject => new(StocktakeService.Type, _id);
+
+    public override bool IsWholeRecord => true;
 
     protected override bool IsThere => _stocktake is not null;
 
@@ -389,6 +395,8 @@ internal sealed class StocktakeCountForm : FormPage
     internal Button NextButton { get; } = Ui.Button("arrow-right", T("Speichern und nächste", "Save and next"));
 
     internal string? DifferenceLine => _countedField.Hint;
+
+    public override PageSubject? Subject => new(StocktakeService.Type, _stocktake);
 
     protected override bool IsThere => false;
 

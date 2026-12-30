@@ -7,6 +7,9 @@ public enum ThemeChoice
     Dark = 2,
 }
 
+/// <summary>Where a window stood the last time: its corner in pixels of the screen, its size without them, and <c>Normal</c>, <c>Maximized</c> or <c>FullScreen</c>.</summary>
+public sealed record WindowPlace(int? X, int? Y, double Width, double Height, string Mode);
+
 /// <summary>The settings of this computer (settings.json). Only <see cref="Business.SettingsService"/> writes them.</summary>
 public sealed record AppSettings
 {
@@ -78,6 +81,9 @@ public sealed record AppSettings
 
     /// <summary>The menu at the left of the main window is folded to its icons.</summary>
     public bool IsSidebarCollapsed { get; init; }
+
+    /// <summary>Where the windows beside the main one stand, by their kind (a document, a contact, an item, a list).</summary>
+    public IReadOnlyDictionary<string, WindowPlace> WindowPlaces { get; init; } = new Dictionary<string, WindowPlace>();
 
     public bool FirstStartDone { get; init; }
 

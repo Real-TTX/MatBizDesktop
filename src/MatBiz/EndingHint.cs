@@ -5,7 +5,7 @@ using MatBiz.Pages;
 namespace MatBiz;
 
 /// <summary>
-/// "Beenden" while drafts wait for the server: nobody is asked, for they stay on this computer. The window goes, a notice says it, and MatBiz ends a moment later. Whoever starts MatBiz again in that
+/// "Beenden" while drafts wait for the server: nobody is asked, for they stay on this computer. The windows go, a notice says it, and MatBiz ends a moment later. Whoever starts MatBiz again in that
 /// moment has it back.
 /// </summary>
 internal static class EndingHint
@@ -37,7 +37,7 @@ internal static class EndingHint
         }
 
         _end = end;
-        window.Hide();
+        window.HideAll();
         Notices.Show(new Notice(OutboxViews.CountText(count), count == 1 ? T("Er bleibt auf diesem Computer.", "It stays on this computer.") : T("Sie bleiben auf diesem Computer.", "They stay on this computer.")));
         if (!WaitsForTests)
         {

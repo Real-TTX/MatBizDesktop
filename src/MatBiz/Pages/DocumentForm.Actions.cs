@@ -141,7 +141,7 @@ internal sealed partial class DocumentForm
         var isPossible = !IsBusy && IsAtHome && Record is not null && Waiting is null;
         foreach (var button in _actionButtons.Values)
         {
-            button.IsEnabled = isPossible && SyncService.CanWrite;
+            button.IsEnabled = isPossible && !IsHeldElsewhere && SyncService.CanWrite;
         }
 
         PdfButton.IsEnabled = PrintButton.IsEnabled = isPossible;

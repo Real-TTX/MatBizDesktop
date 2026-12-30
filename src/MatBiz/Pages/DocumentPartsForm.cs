@@ -51,6 +51,8 @@ internal sealed class DocumentPartsForm : FormPage
 
     internal TextBox ReasonBox => _reason;
 
+    public override PageSubject? Subject => new(_document.TypeId, _document.Id);
+
     protected override bool IsThere => false;
 
     protected override string? ReasonNotToSave => _target is null && !DocumentService.CanCredit(_document.TypeId) ? WriteAccess.NoRight

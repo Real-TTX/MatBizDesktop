@@ -14,7 +14,7 @@ namespace MatBiz.Pages;
 /// and draws itself again when a record of its kind changes; the chosen row stays the chosen one. Without the server or the right the buttons that change something are off and a sentence says why.
 /// </summary>
 /// <typeparam name="T">The DTO of the records.</typeparam>
-internal abstract class RecordListPage<T> : UserControl, ITakesFocus
+internal abstract class RecordListPage<T> : UserControl, ITakesFocus, IListsRecords
     where T : class
 {
     private readonly string _writeRight;
@@ -37,6 +37,7 @@ internal abstract class RecordListPage<T> : UserControl, ITakesFocus
         DeleteButton.Click += async (_, _) => await DeleteChosenAsync();
         list.Table.ItemActivated += (_, _) => OpenChosen();
         list.Table.SelectionChanged += (_, _) => UpdateActions();
+        NewWindow.OfferFor(this, list.Table, SubjectOf);
         MatActionBar.SetSeparated(DeleteButton, true);
         Note = new OfflineNote(writeRight);
         Page.SetToolbar(list.Toolbar);
@@ -57,6 +58,11 @@ internal abstract class RecordListPage<T> : UserControl, ITakesFocus
     internal Button EditButton { get; } = Ui.Button("edit", CoreLanguage.T("Bearbeiten", "Edit"));
 
     internal Button DeleteButton { get; } = Ui.Button("trash", CoreLanguage.T("Löschen", "Delete"), "MatButton.Danger");
+
+    public PageSubject? ChosenWithKeyboard => NewWindow.ChosenWithKeyboard(List.Table, SubjectOf);
+
+    /// <summary>What a window of its own is opened for.</summary>
+    protected abstract PageSubject SubjectOf(T record);
 
     /// <summary>The keyboard goes on at the chosen row.</summary>
     public void TakeFocus(NavigationMethod method) => List.Table.FocusChosen(method);

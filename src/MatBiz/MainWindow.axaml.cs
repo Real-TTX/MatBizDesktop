@@ -16,14 +16,11 @@ namespace MatBiz;
 
 /// <summary>
 /// The main window: the menu of the open company (<see cref="NavModel"/>), "Heute", the search, the pages of the modules (<see cref="PageRegistry"/>), the connections, the settings and About in one
-/// window. An entry this client has no page for opens in the browser. Closing it ends MatBiz, or only hides it while "Anwendung ins Tray minimieren" is on.
+/// window. An entry this client has no page for opens in the browser. A document, a contact, an item or a list can stand in a window of its own beside it (<see cref="Sides"/>). Closing it ends MatBiz, or only hides it while "Anwendung ins Tray minimieren" is on.
 /// Keys: <see cref="Shortcuts"/>, and Esc back.
 /// </summary>
-public partial class MainWindow : MatWindow
+public partial class MainWindow : PageWindow
 {
-    /// <summary>So many pages "Zurück" knows.</summary>
-    private const int LongestHistory = 50;
-
     private readonly TodayPage _today = new();
     private readonly Lazy<SearchPage> _search = new(() => new SearchPage());
     private readonly Lazy<ConnectionsPage> _connections = new(() => new ConnectionsPage());
@@ -34,21 +31,14 @@ public partial class MainWindow : MatWindow
     private readonly Controls.SyncStateRows _syncState = new();
     private readonly Controls.FreshAnswer _menu;
     private readonly Dictionary<string, Control> _pages = new(StringComparer.Ordinal); // of the modules, for the company that is open
-    private readonly List<Place> _history = [];
-    private Place _place;
     private NavEntry? _left; // its page was open when the company changed; the menu of the new one has not said yet whether it is there
-    private bool _isAsked; // whether what was typed may go
-    private NavigationMethod? _askedFrom; // the keyboard was in the page before the question took it
-    private readonly Platform.ScanInput _scanner;
-    private Control? _installing; // stands over the window while an update is started
-    private bool _isEnterHeld;
+    private NavModel _model = NavModel.Build(null, null);
     private object? _client; // the connection and company the pages belong to
     private string _drawnMenu = "";
 
     public MainWindow()
     {
         InitializeComponent();
-        UseOwnTitleBar();
         var settings = SettingsService.Get();
         Width = settings.WindowWidth;
         Height = settings.WindowHeight;
@@ -60,7 +50,7 @@ public partial class MainWindow : MatWindow
             CloseToTrayOrExit();
         };
 
-        _place = new Place(NavKeys.Today, _today, null);
+        Sides = new SideWindows(this);
         Sidebar.Version = AppInfo.Version;
         Sidebar.Channel = AppInfo.Channel;
         Sidebar.TitleBar = TitleBar;
@@ -68,6 +58,7 @@ public partial class MainWindow : MatWindow
         Sidebar.IsFolded = _syncState.IsFolded = settings.IsSidebarCollapsed;
         Sidebar.Foot = _syncState;
         Sidebar.EntryInvoked += (_, key) => Show(key);
+        NewWindow.OfferFor(Sidebar, this);
         Sidebar.AboutRequested += (_, _) => ShowAbout();
         Sidebar.UpdateRequested += (_, _) => ShowSettings(SettingsPage.UpdatesTab);
         Sidebar.FoldChanged += (_, folded) =>
@@ -77,7 +68,7 @@ public partial class MainWindow : MatWindow
         };
         _client = Session.Client;
         BuildMenu();
-        Display(_place);
+        Begin(PageHost, new Place(NavKeys.Today, _today, null));
         _menu = new Controls.FreshAnswer(Sidebar, LoadMenuAsync);
 
         _sizeTimer.Tick += (_, _) =>
@@ -94,25 +85,14 @@ public partial class MainWindow : MatWindow
             _sizeTimer.Start();
         };
 
-        _scanner = new Platform.ScanInput(this, () => ScanPage, OnScanned, Scans.MeaningOf);
-        AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
-        AddHandler(KeyUpEvent, (_, e) => _isEnterHeld &= e.Key != Key.Enter, RoutingStrategies.Tunnel, handledEventsToo: true);
-        Deactivated += (_, _) =>
-        {
-            _isEnterHeld = false; // it is released in another window
-            _scanner.Leave();
-        };
-        // Esc last: an open list or menu closes first
-        AddHandler(KeyDownEvent, OnKeyDownLast, RoutingStrategies.Bubble);
         UpdateCoordinator.Watch(this);
         UpdateCoordinator.Checked += OnUpdateChecked;
         Session.Changed += OnSessionChanged;
         Cache.Changed += OnCacheChanged;
-        SettingsService.Changed += OnSettingsChanged;
         PrintFailures.Follow();
         Closed += (_, _) =>
         {
-            SettingsService.Changed -= OnSettingsChanged;
+            Sides.CloseAll();
             PrintFailures.Unfollow();
             _sizeTimer.Stop();
             UpdateCoordinator.Unwatch(this);
@@ -146,69 +126,37 @@ public partial class MainWindow : MatWindow
     public SettingsPage SettingsPage => _settings.Value;
 
     /// <summary>The menu of the open company as data: which pages there are and which of them open in the browser.</summary>
-    public NavModel Model { get; private set; } = NavModel.Build(null, null);
+    public override NavModel Model => _model;
 
-    /// <summary>The key of the entry the open page belongs to.</summary>
-    public string CurrentKey => _place.Key;
+    /// <summary>The windows beside this one.</summary>
+    internal SideWindows Sides { get; }
+
+    internal override MainWindow Main => this;
 
     /// <summary>The menu or the open page waits for the server (the pictures and the tests wait for them).</summary>
-    internal bool IsLoading => _menu.IsAsking || _place.Page is TodayPage { IsLoading: true } or SearchPage { IsLoading: true } or FormPage { IsLoading: true } or DocumentListPage { IsLoading: true } or OutboxPage { IsLoading: true } or DocumentComparePage { IsLoading: true };
+    internal override bool IsLoading => _menu.IsAsking || base.IsLoading;
 
-    /// <summary>Something is typed that nobody saved, on the open page or on one "Zurück" leads to. Whatever ends MatBiz asks here first.</summary>
-    internal bool HasUnsavedInput => PlaceWithInput is not null;
+    /// <summary>Something is typed that nobody saved, on a page of this window or of one beside it. Whatever ends MatBiz asks here first.</summary>
+    internal bool HasUnsavedInput => HasOwnInput || Sides.Open.Any(side => side.HasOwnInput);
 
     /// <summary>Somebody is in the middle of something an update by itself must wait for: input that nobody saved, or the sign-in at a server. Nobody is asked about the latter.</summary>
     internal bool IsInUse => HasUnsavedInput || IsSigningIn;
 
     /// <summary>Somebody signs in at a server.</summary>
-    internal bool IsSigningIn => _place.Page is ISignInPage { IsInUse: true };
-
-    /// <summary>
-    /// The page that takes a scan; null: the letters of a scanner are letters like any others there. The window's own pages have fields for addresses and names and nothing to scan, "Heute" and the
-    /// pages of the modules have.
-    /// </summary>
-    private object? ScanPage => _installing is null && Session.Company is not null && (_place.Entry is not null || _place.Page is TodayPage) ? _place.Page : null;
+    internal bool IsSigningIn => Current.Page is ISignInPage { IsInUse: true };
 
     /// <summary>What was not printed (tests).</summary>
     internal Controls.PrintFailureBar PrintFailureBar => PrintFailures;
 
-    private Place? PlaceWithInput => HasInput(_place) ? _place : _history.FindLast(HasInput);
+    private protected override (Grid Root, Control[] Parts) Frame => (Root, [Body, Company]);
 
-    /// <summary>
-    /// The installation of an update starts, which can take many seconds and ends MatBiz: nobody types anything any more that would be lost then. Disposed when it did not start: the window goes on
-    /// where it was.
-    /// </summary>
+    private protected override bool GoesBackByEsc => Current.Page != _today;
+
+    /// <summary>The same in every window: an update ends them all (<see cref="PageWindow.HoldAlone"/>).</summary>
     internal IDisposable HoldForUpdate()
     {
-        var focused = FocusManager?.GetFocusedElement() as Control;
-        var method = focused?.FocusWithin();
-        var sentence = new TextBlock { Text = T("Update wird installiert …", "Installing the update …"), VerticalAlignment = VerticalAlignment.Center };
-        var held = new Border
-        {
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Padding = new Thickness(24, 20),
-            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { new Controls.Spinner { Width = 18, Height = 18 }, sentence } },
-        }.Themed("MatCard");
-        AutomationProperties.SetLiveSetting(sentence, AutomationLiveSetting.Polite);
-        Grid.SetRow(held, 1);
-        Root.Children.Add(_installing = held);
-        Body.IsEnabled = Company.IsEnabled = false;
-        return new Held(() =>
-        {
-            Root.Children.Remove(held);
-            _installing = null;
-            Body.IsEnabled = Company.IsEnabled = true;
-            if (method is { } how)
-            {
-                focused!.Focus(how);
-            }
-        });
-    }
-
-    private sealed class Held(Action release) : IDisposable
-    {
-        public void Dispose() => release();
+        List<IDisposable> held = [HoldAlone(), .. Sides.Open.Select(side => side.HoldAlone())];
+        return new Release(() => held.ForEach(one => one.Dispose()));
     }
 
     /// <summary>The company in the middle of the title bar.</summary>
@@ -216,8 +164,6 @@ public partial class MainWindow : MatWindow
 
     /// <summary>The state of the connection at the foot of the menu.</summary>
     public Controls.SyncStateRows SyncState => _syncState;
-
-    public object? CurrentPage => PageHost.Content;
 
     public void ToggleSidebar() => Sidebar.IsFolded = !Sidebar.IsFolded;
 
@@ -233,7 +179,10 @@ public partial class MainWindow : MatWindow
 
         Activate();
         WindowActivation.BringToFront(TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
+        Sides.ShowAgain();
     }
+
+    internal override void BringForward() => ShowFromTray();
 
     // ---------------------------------------------------------------------------------------------------------------- pages
 
@@ -241,7 +190,7 @@ public partial class MainWindow : MatWindow
     /// Opens the page of an entry of the menu (<see cref="NavKeys"/>, or the key of a module's entry): the one of this client, or the server's in the browser. A key the menu does not have changes
     /// nothing: the module is off, or the person may not use it.
     /// </summary>
-    public void Show(string key)
+    public override void Show(string key)
     {
         switch (key)
         {
@@ -270,55 +219,15 @@ public partial class MainWindow : MatWindow
         }
     }
 
-    /// <summary>Opens a page below an entry of the menu: the form or the view of one record. "Zurück" leads to the page before it, also to a form with input that nobody saved yet.</summary>
-    public void Show(string key, Control page)
-    {
-        ArgumentNullException.ThrowIfNull(page);
-        if (Model.Find(key) is { } entry)
-        {
-            GoTo(new Place(key, page, entry), isRemembered: true);
-        }
-    }
-
-    /// <summary>Opens a record: its page in this client (<see cref="PageRegistry.RegisterRecord"/>), or the one of the server in the browser.</summary>
-    public void OpenRecord(string type, Guid id)
-    {
-        if (PageRegistry.FindRecord(type) is { } record && Model.Find(record.Key) is not null)
-        {
-            Show(record.Key, record.Page(id));
-        }
-        else
-        {
-            Browse(ShellService.WebUrlOf(type, id));
-        }
-    }
-
-    /// <summary>Opens what an address of the server stands for (a tile, a point): the page of this client, or the server's in the browser.</summary>
-    public void OpenHref(string href)
-    {
-        if (href.Split('/') is ["", "Open", var type, var id] && Guid.TryParse(id, out var record))
-        {
-            OpenRecord(Uri.UnescapeDataString(type), record);
-        }
-        else if (Model.EntryOf(href) is { OpensInBrowser: false } entry)
-        {
-            Show(entry.Key);
-        }
-        else
-        {
-            Browse(ShellService.WebUrlOf(href));
-        }
-    }
-
     public void ShowToday() => Show(NavKeys.Today);
 
     public void ShowConnections() => Show(NavKeys.Connections);
 
     /// <summary>The drafts that wait for the server; with an <paramref name="entry"/> in conflict both versions of it. "Zurück" leads to the page before, also to a form with input.</summary>
-    public void ShowOutbox(Guid? entry = null) => GoTo(new Place(NavKeys.Outbox, entry is { } known ? new DocumentComparePage(known) : _outbox.Value, null), isRemembered: true);
+    public override void ShowOutbox(Guid? entry = null) => GoTo(new Place(NavKeys.Outbox, entry is { } known ? new DocumentComparePage(known) : _outbox.Value, null), isRemembered: true);
 
     /// <summary>The form of a connection; null connects a server.</summary>
-    public void ShowConnection(Guid? id) => Go(new Place(NavKeys.Connections, new ConnectionForm(id), null));
+    public override void ShowConnection(Guid? id) => Go(new Place(NavKeys.Connections, new ConnectionForm(id), null));
 
     /// <summary>Signs in at a server MatCloud knows: its address stands in the form, and the browser opens at once.</summary>
     public void SignInAt(string serverUrl)
@@ -348,31 +257,31 @@ public partial class MainWindow : MatWindow
     /// <summary>The search with the keyboard in its field; nothing without a company, there is nothing to find then.</summary>
     public void ShowSearch() => Show(NavKeys.Search);
 
-    /// <summary>Back to the page before this one ("Heute" when there is none). A form with input that nobody saved asks first.</summary>
-    public void GoBack() => Leave(_ => ShowPlaceBefore());
+    /// <summary>"Heute" when there is no page to go back to.</summary>
+    private protected override void ShowLast() => Display(new Place(NavKeys.Today, _today, null));
 
-    private void ShowPlaceBefore()
+    private protected override void OnPlaceShown() => Sidebar.CurrentKey = Current.Key;
+
+    private protected override void GoTo(Place place, bool isRemembered)
+    {
+        _left = null; // the person chose where to go
+        base.GoTo(place, isRemembered);
+    }
+
+    private protected override void ShowPlaceBefore()
     {
         _left = null;
-        while (_history.Count > 0)
-        {
-            var place = _history[^1];
-            _history.RemoveAt(_history.Count - 1);
-            if (place.Page != _place.Page && IsThere(place))
-            {
-                Display(place);
-                return;
-            }
-        }
-
-        Display(new Place(NavKeys.Today, _today, null));
+        base.ShowPlaceBefore();
     }
+
+    /// <summary>The menu goes back to the page that stays.</summary>
+    private protected override void OnStays() => Sidebar.Select(Sidebar.Find(Current.Key));
 
     private void Open(NavEntry entry)
     {
         if (entry.OpensInBrowser)
         {
-            Sidebar.Select(Sidebar.Find(_place.Key)); // the page that is open stays the current one, and the menu stays where it is
+            Sidebar.Select(Sidebar.Find(Current.Key)); // the page that is open stays the current one, and the menu stays where it is
             Browse(ShellService.WebUrlOf(entry));
             return;
         }
@@ -396,115 +305,23 @@ public partial class MainWindow : MatWindow
         return page;
     }
 
-    private static void Browse(string? address)
-    {
-        if (address is not null)
-        {
-            Ui.OpenExternal(address);
-        }
-    }
-
-    /// <summary>The page the person chose in the menu or by a key. A form whose input they let go is no place to come back to.</summary>
-    private void Go(Place place)
-    {
-        if (_place.Page != place.Page)
-        {
-            Leave(isDiscarded => GoTo(place, isRemembered: !isDiscarded));
-        }
-        else
-        {
-            GoTo(place, isRemembered: true);
-        }
-    }
-
-    /// <summary>Leaves the open page: at once, or when the person says that what they typed may go.</summary>
-    private async void Leave(Action<bool> go)
-    {
-        if (!HasInput(_place))
-        {
-            go(false);
-            return;
-        }
-
-        if (_isAsked)
-        {
-            return;
-        }
-
-        _isAsked = true;
-        _askedFrom = PageHost.FocusWithin();
-        var asked = _place;
-        try
-        {
-            if (!await FormPage.AskToDiscardAsync(this))
-            {
-                Sidebar.Select(Sidebar.Find(_place.Key)); // the menu goes back to the page that stays
-                _askedFrom = null;
-                return;
-            }
-        }
-        finally
-        {
-            _isAsked = false;
-        }
-
-        if (_place == asked)
-        {
-            go(true);
-        }
-    }
-
-    /// <summary>
-    /// Asks for every form with input that nobody saved, one after the other, each one on the screen while its question stands. True: there is none, or the person let them all go, and is where they
-    /// were. False: they keep one and look at it, or a question stands there already.
-    /// </summary>
+    /// <summary>Asks for the input that nobody saved in every window, one after the other (<see cref="PageWindow.LetOwnInputGoAsync"/>). False: the person keeps some, and looks at it.</summary>
     internal async Task<bool> LetInputGoAsync()
     {
-        var from = _place;
-        while (PlaceWithInput is { } waiting)
+        if (!await LetOwnInputGoAsync())
         {
-            if (!IsVisible || WindowState == WindowState.Minimized)
-            {
-                ShowFromTray();
-            }
+            return false;
+        }
 
-            if (_isAsked)
+        foreach (var side in Sides.Open.ToList())
+        {
+            if (!await side.LetOwnInputGoAsync())
             {
                 return false;
             }
-
-            _isAsked = true;
-            _history.RemoveAll(place => place.Page == waiting.Page);
-            Display(waiting); // the person sees what the question is about
-            try
-            {
-                if (!await FormPage.AskToDiscardAsync(this))
-                {
-                    return false;
-                }
-            }
-            finally
-            {
-                _isAsked = false;
-            }
-
-            if (_place.Page != waiting.Page)
-            {
-                continue; // the company changed meanwhile, and the window with it
-            }
-
-            if (from.Page != waiting.Page)
-            {
-                Display(from);
-            }
-            else
-            {
-                ShowPlaceBefore();
-                from = _place;
-            }
         }
 
-        return true;
+        return !HasUnsavedInput || await LetInputGoAsync(); // typed in one window while the question of another stood
     }
 
     /// <summary>
@@ -518,12 +335,12 @@ public partial class MainWindow : MatWindow
             return false;
         }
 
-        if (_isAsked)
+        if (IsAsked)
         {
             return PrintQueue.Jobs.Count == 0 && !InboxFolderService.IsSending;
         }
 
-        _isAsked = true;
+        IsAsked = true;
         try
         {
             return await MayEndPrintingAsync() && (!InboxFolderService.IsSending || await Dialogs.ConfirmDialog.AskAsync(this, T("Es werden noch Dateien hochgeladen", "Files are still uploading"),
@@ -531,7 +348,7 @@ public partial class MainWindow : MatWindow
         }
         finally
         {
-            _isAsked = false;
+            IsAsked = false;
         }
 
         async Task<bool> MayEndPrintingAsync()
@@ -549,64 +366,7 @@ public partial class MainWindow : MatWindow
         }
     }
 
-    private static bool HasInput(Place place) => place.Page is IKeepsInput { HasUnsavedInput: true };
-
-    private void GoTo(Place place, bool isRemembered)
-    {
-        _left = null; // the person chose where to go
-        if (_place.Page != place.Page && isRemembered && _place.Page is not ISignInPage) // a sign-in that was left is no place to come back to
-        {
-            _history.Add(_place);
-            if (_history.Count > LongestHistory && _history.FindIndex(old => !HasInput(old)) is >= 0 and var oldest)
-            {
-                _history.RemoveAt(oldest); // what somebody typed stays, however long ago
-            }
-        }
-
-        Display(place);
-        if (place.Page is SearchPage search)
-        {
-            Dispatcher.UIThread.Post(search.FocusField, DispatcherPriority.Loaded); // once it is laid out
-        }
-    }
-
-    private void Display(Place place)
-    {
-        _place = place;
-        Sidebar.CurrentKey = place.Key;
-        if (PageHost.Content == place.Page)
-        {
-            return;
-        }
-
-        var focus = PageHost.FocusWithin() ?? _askedFrom;
-        _askedFrom = null;
-        PageHost.Content = place.Page;
-        if (focus is { } method)
-        {
-            HandFocusOn(place.Page, method);
-        }
-    }
-
-    /// <summary>The keyboard was in the page that went: it goes on in the one that came, once that is laid out, unless the person put it somewhere else by then. Else Tab would start at the top.</summary>
-    private void HandFocusOn(Control page, NavigationMethod method)
-    {
-        if (page is ITakesFocus next)
-        {
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (PageHost.Content == page && FocusManager?.GetFocusedElement() is null or TopLevel)
-                {
-                    next.TakeFocus(method);
-                }
-            }, DispatcherPriority.Loaded);
-        }
-    }
-
     // ---------------------------------------------------------------------------------------------------------------- the menu of the open company
-
-    /// <summary>A page the window shows, and the entry of the menu it belongs to (null: one of the window itself).</summary>
-    private sealed record Place(string Key, Control Page, NavEntry? Entry);
 
     private async Task LoadMenuAsync(CancellationToken ct)
     {
@@ -635,16 +395,33 @@ public partial class MainWindow : MatWindow
             // the pages of the company before hold its records: every one is made anew. Only a form with input that nobody saved stays; it knows where it belongs
             _client = Session.Client;
             _pages.Clear();
-            _history.RemoveAll(place => place.Entry is not null && place.Page is not SearchPage && !HasInput(place));
-            if (_place is { Entry: { } open, Page: not SearchPage } && !HasInput(_place))
+            Forget(place => place.Entry is not null && place.Page is not SearchPage && !HasInput(place));
+            if (Current is { Entry: { } open, Page: not SearchPage } && !HasInput(Current))
             {
                 _left = open;
             }
         }
 
+        var kept = Sides.FollowCompany();
         BuildMenu();
         Follow(isKnown: false); // the menu that stands there is the one of the last time: the new one is on its way
+        TakeOver(kept);
     });
+
+    /// <summary>What was typed in a window that closed with its company goes on here, as a form of this window does: it stays until it is saved or let go.</summary>
+    private void TakeOver(IReadOnlyList<Place> kept)
+    {
+        foreach (var place in kept)
+        {
+            Remember(place);
+        }
+
+        if (kept.Count > 0 && !HasInput(Current))
+        {
+            Forget(place => place == kept[^1]);
+            GoTo(kept[^1], isRemembered: true);
+        }
+    }
 
     /// <summary>The counts of the client's own pages come from the cache.</summary>
     private void OnCacheChanged(object? sender, CacheChangedEventArgs e) => Ui.Post(ShowCounts);
@@ -654,7 +431,7 @@ public partial class MainWindow : MatWindow
     /// </summary>
     private void BuildMenu()
     {
-        Model = NavModel.Build(Session.Me, ShellService.LastMenu(), PageRegistry.Has);
+        _model = NavModel.Build(Session.Me, ShellService.LastMenu(), PageRegistry.Has);
         var model = Controls.NavViews.Of(Counted(Model));
         var drawn = string.Join('\n', model.Sections.SelectMany(section => section.Items.Select(entry => $"{section.Title}|{entry.Key}|{entry.Icon}|{entry.Label}|{Model.Find(entry.Key)?.OpensInBrowser}")));
         if (drawn != _drawnMenu)
@@ -701,15 +478,18 @@ public partial class MainWindow : MatWindow
         return entry with { Badge = () => count, BadgeTone = registered.Tone, BadgeName = count is { } number ? registered.BadgeName?.Invoke(number) : null };
     }
 
-    private bool IsThere(Place place) => place.Entry is null || HasInput(place) || Model.Find(place.Key) is { OpensInBrowser: false };
-
     /// <summary>
     /// The open page follows the menu. Another company: its own page of the same entry. An entry that is gone (its module is off, the person may not use it any more, the company is gone): "Heute", with
     /// a sentence. <paramref name="isKnown"/>: the menu is an answer of the server, or the last one of a server that does not answer; before that an entry may only be missing because it is not known yet, and "Heute" waits for it.
     /// </summary>
     private void Follow(bool isKnown)
     {
-        if ((_left ?? _place.Entry) is not { } entry || (_left is null && IsThere(_place)))
+        if (isKnown)
+        {
+            Sides.FollowMenu();
+        }
+
+        if ((_left ?? Current.Entry) is not { } entry || (_left is null && IsThere(Current)))
         {
             return;
         }
@@ -723,7 +503,7 @@ public partial class MainWindow : MatWindow
         {
             _left = null;
             _pages.Remove(entry.Key);
-            _history.RemoveAll(place => !IsThere(place));
+            Forget(place => !IsThere(place));
             Display(new Place(NavKeys.Today, _today, null));
             if (Session.Company is { } company)
             {
@@ -749,7 +529,17 @@ public partial class MainWindow : MatWindow
         }
 
         Hide();
-        TrayBehavior.ApplyDock(windowShown: false);
+        ApplyDock();
+    }
+
+    /// <summary>macOS: MatBiz stays in the Dock as long as one of its windows is open.</summary>
+    internal void ApplyDock() => TrayBehavior.ApplyDock(windowShown: IsVisible || Sides.Open.Any(side => side.IsVisible));
+
+    /// <summary>MatBiz ends in a moment: every window goes, and all of them come back with <see cref="ShowFromTray"/>.</summary>
+    internal void HideAll()
+    {
+        Hide();
+        Sides.Hide();
     }
 
     /// <summary>"Beenden" of the tray and of the menu of macOS (⌘Q), also from a window that is hidden: MatBiz ends, once every input that nobody saved may go and nothing is being printed.</summary>
@@ -783,74 +573,24 @@ public partial class MainWindow : MatWindow
         base.OnClosing(e);
     }
 
-    private void OnSettingsChanged(object? sender, AppSettings settings) => Ui.Post(_scanner.Configure);
-
-    private void OnScanned(object page, string code)
+    private protected override bool Run(ShellCommand command)
     {
-        if (page is IScanTarget target)
-        {
-            target.TakeScan(code);
-        }
-        else
-        {
-            Scans.Open(this, page, code);
-        }
-    }
-
-    private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
-    {
-        if (_installing is not null || _scanner.TakesKey(e) || IsHeldEnter(e))
-        {
-            e.Handled = true;
-            return;
-        }
-
-        switch (Shortcuts.Of(e.Key, e.PhysicalKey, e.KeyModifiers, OperatingSystem.IsMacOS()))
+        switch (command)
         {
             case ShellCommand.Today:
                 ShowToday();
-                break;
+                return true;
             case ShellCommand.Search:
                 ShowSearch();
-                break;
+                return true;
             case ShellCommand.Settings:
                 ShowSettings();
-                break;
+                return true;
             case ShellCommand.FoldMenu:
                 ToggleSidebar();
-                break;
-            case ShellCommand.Back:
-                GoBack();
-                break;
+                return true;
             default:
-                return;
-        }
-
-        e.Handled = true;
-    }
-
-    /// <summary>
-    /// Enter that is held down is one press: the keyboard repeats it, and a button clicks every time, also the one that has the focus by then (the next point of "Heute"). A text of several lines
-    /// takes them all.
-    /// </summary>
-    private bool IsHeldEnter(KeyEventArgs e)
-    {
-        if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.None)
-        {
-            return false;
-        }
-
-        var isHeld = _isEnterHeld && e.Source is not TextBox { AcceptsReturn: true };
-        _isEnterHeld = true;
-        return isHeld;
-    }
-
-    private void OnKeyDownLast(object? sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Escape && OwnedWindows.Count == 0 && _place.Page != _today)
-        {
-            e.Handled = true;
-            GoBack();
+                return base.Run(command);
         }
     }
 

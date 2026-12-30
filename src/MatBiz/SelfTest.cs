@@ -341,6 +341,12 @@ internal static class SelfTest
             window.OpenRecord(DocumentKinds.Order, SampleCompany.IdOf(SampleCompany.OpenOrder));
             await Settle(20);
             Ensure(window.CurrentPage is Pages.DocumentForm { Lines.Table.ItemCount: 4 }, "the order does not have its lines");
+            window.ShowToday();
+            window.Sides.OpenRecord(DocumentKinds.Order, SampleCompany.IdOf(SampleCompany.OpenOrder));
+            window.Sides.OpenRecord(DocumentKinds.Order, SampleCompany.IdOf(SampleCompany.OpenOrder));
+            await Settle(20);
+            Ensure(window.Sides.Open is [{ CurrentPage: Pages.DocumentForm { Lines.Table.ItemCount: 4 } }], "the order does not open in a window of its own");
+            window.Sides.CloseAll();
             Session.CloseSample();
             if (OperatingSystem.IsWindows())
             {

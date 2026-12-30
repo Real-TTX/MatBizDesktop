@@ -1,12 +1,13 @@
-<mat:MatWindow xmlns="https://github.com/avaloniaui"
+<local:PageWindow xmlns="https://github.com/avaloniaui"
                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                xmlns:mat="using:MatDesktop"
+               xmlns:local="using:MatBiz"
                xmlns:controls="using:MatBiz.Controls"
                x:Class="MatBiz.MainWindow"
                Title="MatBiz" Width="1320" Height="860" MinWidth="860" MinHeight="600"
                WindowStartupLocation="CenterScreen">
   <!--
-    The one window of MatBiz in MatDesktop's chrome: the title bar (logo and word mark, in the middle the company with the state of the connection, the caption
+    The main window of MatBiz in MatDesktop's chrome: the title bar (logo and word mark, in the middle the company with the state of the connection, the caption
     buttons on Windows, the traffic lights on macOS), the menu of the open company (at its foot Verbindungen and Einstellungen, the version = About, and the fold to a rail) and the page.
   -->
   <Grid x:Name="Root" RowDefinitions="Auto,*">
@@ -28,4 +29,4 @@
       </DockPanel>
     </Grid>
   </Grid>
-</mat:MatWindow>
+</local:PageWindow>

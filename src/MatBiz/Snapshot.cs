@@ -50,7 +50,7 @@ internal static class Snapshot
         .. new[]
         {
             "setup-welcome", "setup-options", "setup-progress", "setup-finish", "setup-update", "setup-uninstall",
-            "main-start", "main-start-cloud", "connection-sign-in", "cloud-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "quotes-waiting", "quote-waiting", "outbox", "outbox-compare", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "stock", "stock-booking", "stocktake", "stocktake-count", "movements", "item-stock", "purchase-orders", "purchase-order", "receipt", "reorder", "order-stock", "delivery", "connections", "connections-cloud", "connection", "cloud", "labels", "label-57x32", "label-62x29", "label-100x50", "notice", "print-failed", "settings-general", "settings-printing", "settings-inbox", "settings-updates", "settings-advanced", "about",
+            "main-start", "main-start-cloud", "connection-sign-in", "cloud-sign-in", "main-today", "main-rail", "main-two-modules", "main-without-home", "main-offline", "quotes-waiting", "quote-waiting", "outbox", "outbox-compare", "search", "search-nothing", "contacts", "contact-form", "items", "item-form", "quotes", "orders", "order-form", "order-head", "order-line", "order-parts", "invoices", "invoice-draft", "invoice-form", "invoice-preview", "stock", "stock-booking", "stocktake", "stocktake-count", "movements", "item-stock", "purchase-orders", "purchase-order", "receipt", "reorder", "order-stock", "delivery", "side-window", "connections", "connections-cloud", "connection", "cloud", "labels", "label-57x32", "label-62x29", "label-100x50", "notice", "print-failed", "settings-general", "settings-printing", "settings-inbox", "settings-updates", "settings-advanced", "about",
         }.SelectMany(name => Themes.Select(theme => $"{name}-{theme}.png")),
     ];
 
@@ -336,6 +336,19 @@ internal static class Snapshot
         window.OpenRecord(DocumentKinds.Delivery, SampleStock.DraftDelivery);
         Shot("delivery");
         window.ShowToday();
+
+        // an order in a window of its own
+        window.Sides.OpenRecord(DocumentKinds.Order, SampleCompany.IdOf(SampleCompany.OpenOrder));
+        var side = window.Sides.Open[0];
+        Settle(side, waitLonger: true);
+        for (var round = 0; side.IsLoading && round < 200; round++)
+        {
+            Settle(side);
+        }
+
+        Settle(side);
+        Save(side, folder, $"side-window-{theme}.png", report);
+        window.Sides.CloseAll();
 
         // the labels, and what is said about a print that failed
         window.Show(ItemPages.Key, new LabelPage(ItemService.Find(SampleCompany.IdOf(SampleCompany.Turntable))));

@@ -275,6 +275,8 @@ internal sealed partial class DocumentForm : RecordForm<DocumentDto>, IScanTarge
     /// <summary>The words of the person when the server has the document no more; null: it has it, or nothing of theirs waits.</summary>
     private OutboxEntry? Deleted => IsAtHome && RecordId is { } id && Outbox.EntryOf(id) is { IsGone: true } entry ? entry : null;
 
+    protected override string RecordType => _type.Type;
+
     protected override string MissingText => _isAnswered || Deleted is not null ? T("Dieser Beleg ist nicht hier", "This document is not here") : T("Wird geladen …", "Loading …");
 
     protected override string MissingReason => Deleted is not null ? T("Er ist am Server gelöscht, deine Fassung wartet unter „Nicht übertragen“.", "It was deleted at the server, your version is waiting under “Not transferred”.")

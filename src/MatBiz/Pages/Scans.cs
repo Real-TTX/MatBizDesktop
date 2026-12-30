@@ -42,7 +42,7 @@ internal static class Scans
     }
 
     /// <summary>The page of the item; what stands on the open page stays, "Zurück" leads to it.</summary>
-    public static void Open(MainWindow window, object page, string code)
+    public static void Open(PageWindow window, object page, string code)
     {
         ArgumentNullException.ThrowIfNull(window);
         if (page is FormPage and not ItemForm || window.Model.Find(ItemPages.Key) is null)

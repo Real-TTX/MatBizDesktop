@@ -39,7 +39,7 @@ public static class SettingsService
             : throw new BusinessException(T("Diese Auswahl gibt es nicht.", "This choice doesn’t exist."), nameof(AppSettings.Theme));
     });
 
-    /// <summary>Things the app remembers by itself (window size, folded menu, first start, the last update it tried); everything else stays as it is.</summary>
+    /// <summary>Things the app remembers by itself (window size, the places of the windows beside it, folded menu, first start, the last update it tried); everything else stays as it is.</summary>
     public static AppSettings Remember(Func<AppSettings, AppSettings> change) => Save(current =>
     {
         var next = change(current);
@@ -48,6 +48,7 @@ public static class SettingsService
             WindowWidth = Math.Clamp(next.WindowWidth, 860, 4000),
             WindowHeight = Math.Clamp(next.WindowHeight, 600, 3000),
             IsSidebarCollapsed = next.IsSidebarCollapsed,
+            WindowPlaces = next.WindowPlaces ?? new Dictionary<string, WindowPlace>(),
             FirstStartDone = next.FirstStartDone,
             AttemptedUpdateBuild = next.AttemptedUpdateBuild,
         };

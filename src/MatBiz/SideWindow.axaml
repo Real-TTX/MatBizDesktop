@@ -1,0 +1,24 @@
+<local:PageWindow xmlns="https://github.com/avaloniaui"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                  xmlns:mat="using:MatDesktop"
+                  xmlns:local="using:MatBiz"
+                  xmlns:controls="using:MatBiz.Controls"
+                  x:Class="MatBiz.SideWindow"
+                  Title="MatBiz" MinWidth="640" MinHeight="480">
+  <!-- A page of MatBiz in a window of its own: the title bar as in the main window, with the company in its middle, and the page without the menu. -->
+  <Grid x:Name="Root" RowDefinitions="Auto,*">
+    <mat:MatTitleBar x:Name="TitleBar" AppName="MatBiz">
+      <mat:MatTitleBar.WordMark>
+        <TextBlock VerticalAlignment="Center" FontSize="{DynamicResource Mat.FontSizeXl}" FontWeight="SemiBold">
+          <Run Text="Mat" /><Run Text="Biz" Foreground="{DynamicResource Mat.AccentText}" />
+        </TextBlock>
+      </mat:MatTitleBar.WordMark>
+    </mat:MatTitleBar>
+    <TextBlock x:Name="Company" MaxWidth="320" HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" IsHitTestVisible="False" Foreground="{DynamicResource Mat.TextMuted}" />
+
+    <DockPanel x:Name="Body" Grid.Row="1" Background="{DynamicResource Mat.Surface}">
+      <controls:PrintFailureBar x:Name="PrintFailures" DockPanel.Dock="Top" />
+      <ContentControl x:Name="PageHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+    </DockPanel>
+  </Grid>
+</local:PageWindow>

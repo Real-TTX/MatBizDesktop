@@ -24,11 +24,11 @@ internal interface ITakesFocus
 /// <summary>
 /// The frame of every form that saves something at the server: "Speichern", "Zurück", "Im Browser öffnen" and, away from them, "Löschen"; the error at its field, the bar for a record somebody else
 /// changed, the sentence that says why nothing can be saved. It belongs to the company that was open when it was made. What a person typed stays until they save it or say that it may go, also when
-/// the company changes or the connection is lost meanwhile.
+/// the company changes or the connection is lost meanwhile. A record that is open in another window already can only be read here until that one lets it go (<see cref="Subject"/>).
 /// <para>A form registers its fields with <see cref="Fields"/> and its inputs with <see cref="Input{T}"/>, calls <see cref="Show"/> once in its constructor and <see cref="MarkClean"/> whenever it
 /// was filled. The form of a record of the cache is a <see cref="RecordForm{T}"/>; this one alone is the frame for a part of a record (an address, a price).</para>
 /// </summary>
-internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
+internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus, IShowsRecord
 {
     private readonly string _writeRight;
     private readonly string? _deleteRight;
@@ -37,6 +37,10 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     private readonly List<(Control Control, Func<string?> Shown)> _inputs = [];
     private readonly OfflineNote _note;
     private readonly MatActionBar _footer;
+    private readonly HashSet<Control> _held = []; // inputs that can only be read because of another window
+    private SideWindows? _windows;
+    private bool _wasHeld;
+    private bool _isLast; // "Zurück" closes the window
     private List<Button> _further = [];
     private string[] _clean = [];
     private bool _isQueued;
@@ -47,7 +51,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     protected FormPage(string writeRight, string? deleteRight = null)
     {
         (_writeRight, _deleteRight) = (writeRight, deleteRight);
-        _note = new OfflineNote(writeRight, () => IsForeign ? ForeignText : ReasonNotToSave, () => CanWait ? WaitingText : null);
+        _note = new OfflineNote(writeRight, () => IsForeign ? ForeignText : IsHeldElsewhere ? HeldText : ReasonNotToSave, () => CanWait ? WaitingText : null);
         SaveButton.Click += async (_, _) => await SaveNowAsync();
         BackButton.Click += (_, _) => Ui.MainOf(this)?.GoBack();
         DeleteButton.Click += async (_, _) => await RunDeleteAsync();
@@ -66,6 +70,13 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
             {
                 e.Handled = true;
                 _ = SaveNowAsync();
+            }
+        };
+        HeldButton.Click += (_, _) =>
+        {
+            if (Subject is { } subject && HeldBy is { } window)
+            {
+                window.ShowHeld(subject);
             }
         };
         Ui.WhileShown(this, Subscribe, Unsubscribe, Refresh);
@@ -90,8 +101,24 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
 
     internal Button DeleteButton { get; } = Ui.Button("trash", T("Löschen", "Delete"), "MatButton.Danger");
 
+    /// <summary>To the window that has the record open already.</summary>
+    internal Button HeldButton { get; } = new() { Content = T("Zum Fenster", "Go to the window"), IsVisible = false, Margin = new Avalonia.Thickness(MatTokens.Size.Space3, 0, 0, 12) };
+
     /// <summary>Why nothing can be saved; null: it can (tests).</summary>
     internal string? Note => _note.Text;
+
+    /// <summary>The record this page changes, itself or a part of it; null: none that exists yet.</summary>
+    public virtual PageSubject? Subject => null;
+
+    /// <summary>The form of a record can stand in a window of its own, the page of a part of it goes with that.</summary>
+    public virtual bool IsWholeRecord => false;
+
+    /// <summary>Another window has the record open and may change it; this one shows it to read.</summary>
+    internal bool IsHeldElsewhere => HeldBy is not null;
+
+    private PageWindow? HeldBy => Ui.MainOf(this) is { } window ? window.Main.Sides.HolderOf(Subject, window) : null;
+
+    private static string HeldText => T("Das ist schon in einem anderen Fenster offen, hier kannst du es nur lesen.", "This is already open in another window, here you can only read it.");
 
     /// <summary>The one thing this form does, however often it is sent.</summary>
     protected WriteAttempt Attempt { get; } = new();
@@ -142,7 +169,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
         T("Was du eingegeben hast, ist noch nicht gespeichert.", "What you entered has not been saved yet."), T("Verwerfen", "Discard"), isDestructive: true);
 
     /// <summary>The record can be changed now: also the lists inside the form ask this.</summary>
-    protected bool CanChange => IsAtHome && ReasonNotToSave is null && (WriteAccess.Has(_writeRight) || CanWait);
+    protected bool CanChange => IsAtHome && !IsHeldElsewhere && ReasonNotToSave is null && (WriteAccess.Has(_writeRight) || CanWait);
 
     /// <summary>
     /// The question for the parts of the record (<see cref="PartList{T}"/>), asked only in the company the form belongs to: in another one the answer counts as outdated, and what is shown stays.
@@ -154,7 +181,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     protected void Show(Control content)
     {
         SaveButton.IsDefault = true;
-        Page.Body = new DockPanel { Children = { Ui.Docked(Conflict, Dock.Top), Ui.Docked(_note, Dock.Top), content } };
+        Page.Body = new DockPanel { Children = { Ui.Docked(Conflict, Dock.Top), Ui.Docked(new DockPanel { Children = { Ui.Docked(HeldButton, Dock.Right), _note } }, Dock.Top), content } };
         Content = Page;
     }
 
@@ -254,10 +281,64 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
         BrowserButton.IsVisible = IsThere && WebUrl is not null;
         BrowserButton.IsEnabled = IsAtHome;
         DeleteButton.IsVisible = IsThere;
-        DeleteButton.IsEnabled = !_isBusy && IsAtHome && CanDelete;
+        DeleteButton.IsEnabled = !_isBusy && IsAtHome && !IsHeldElsewhere && CanDelete;
         ToolTip.SetShowOnDisabled(DeleteButton, true);
         ToolTip.SetTip(DeleteButton, _deleteRight is { } needed && IsAtHome && !CanDelete && !Session.Can(needed) ? WriteAccess.NoRight : null);
+        if (Ui.MainOf(this) is { } window && _isLast != (window is SideWindow { CanGoBack: false }))
+        {
+            _isLast = !_isLast;
+            BackButton.Content = _isLast ? new IconLabel { Icon = "x", Text = T("Schließen", "Close") } : new IconLabel { Icon = "back", Text = T("Zurück", "Back") };
+        }
+
+        HeldButton.IsVisible = IsHeldElsewhere && IsAtHome;
+        HoldInputs(HeldButton.IsVisible);
         _note.Refresh();
+    }
+
+    /// <summary>What can be typed in can only be read while another window has the record, whatever the form itself just switched on. The lists of a form ask <see cref="CanChange"/>.</summary>
+    private void HoldInputs(bool isHeld)
+    {
+        foreach (var (control, _) in _inputs)
+        {
+            if (isHeld && control is TextBox { IsReadOnly: false } or ComboBox { IsEnabled: true } or CalendarDatePicker { IsEnabled: true } or RecordPicker { IsEnabled: true } or CustomFieldsPanel { IsEnabled: true } or Avalonia.Controls.Primitives.ToggleButton { IsEnabled: true })
+            {
+                _held.Add(control);
+                Switch(control, false);
+            }
+            else if (!isHeld && _held.Remove(control))
+            {
+                Switch(control, true);
+            }
+        }
+
+        static void Switch(Control control, bool isOn)
+        {
+            if (control is TextBox box)
+            {
+                box.IsReadOnly = !isOn;
+            }
+            else
+            {
+                control.IsEnabled = isOn;
+            }
+        }
+    }
+
+    /// <summary>Another window took the record, or let it go: the form shows it as it is now.</summary>
+    protected virtual void OnHoldChanged()
+    {
+    }
+
+    private void FollowHold()
+    {
+        if (IsHeldElsewhere != _wasHeld)
+        {
+            _wasHeld = !_wasHeld;
+            Refresh(); // first: what the form fills in decides by itself what can be changed then
+            OnHoldChanged();
+        }
+
+        Refresh();
     }
 
     private string[] Signature() => [.. _inputs.Select(input => input.Shown() ?? "")];
@@ -265,7 +346,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
     /// <summary>Saves as "Speichern" does; true when the server has it. A form does this too before it leaves for a page that needs what was typed (a line of a document).</summary>
     protected async Task<bool> SaveNowAsync()
     {
-        if (_isBusy)
+        if (_isBusy || IsHeldElsewhere)
         {
             return false;
         }
@@ -424,6 +505,8 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
                 continue;
             }
 
+            _held.Remove(control); // from now on the form decides
+
             if (control is TextBox box)
             {
                 box.IsReadOnly = isReadOnly;
@@ -437,7 +520,7 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
 
     private async Task RunDeleteAsync()
     {
-        if (_isBusy)
+        if (_isBusy || IsHeldElsewhere)
         {
             return;
         }
@@ -467,6 +550,13 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
         SyncService.StatusChanged += OnStateChanged;
         Cache.Changed += OnCacheChanged;
         Lookups.Changed += OnListsChanged;
+        _windows = Ui.MainOf(this)?.Main.Sides;
+        if (_windows is not null)
+        {
+            _windows.HoldersChanged += OnHoldersChanged;
+        }
+
+        FollowHold();
         FollowRecords(); // what changed while another page was open
     }
 
@@ -476,7 +566,20 @@ internal abstract class FormPage : UserControl, IKeepsInput, ITakesFocus
         SyncService.StatusChanged -= OnStateChanged;
         Cache.Changed -= OnCacheChanged;
         Lookups.Changed -= OnListsChanged;
+        if (_windows is not null)
+        {
+            _windows.HoldersChanged -= OnHoldersChanged;
+            _windows = null;
+        }
     }
+
+    private void OnHoldersChanged(object? sender, EventArgs e) => Ui.Post(() =>
+    {
+        if (_windows is not null)
+        {
+            FollowHold();
+        }
+    });
 
     private void OnStateChanged(object? sender, EventArgs e) => Ui.Post(Refresh);
 
