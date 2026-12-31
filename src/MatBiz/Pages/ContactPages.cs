@@ -621,6 +621,8 @@ internal sealed class PersonForm : FormPage
 
     internal ComboBox PersonChoice => _person;
 
+    internal TextBox PositionBox => _position;
+
     public override PageSubject? Subject => new(ContactService.Type, _company.Id);
 
     protected override bool IsThere => false;

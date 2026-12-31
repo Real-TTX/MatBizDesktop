@@ -123,7 +123,8 @@ public sealed class SideWindowTests : RecordWorld
         await TestData.SettleAsync(2);
         window.KeyPressQwerty(PhysicalKey.O, Command | RawInputModifiers.Shift);
         await SettledAsync(window);
-        Assert.IsType<ContactForm>(Assert.Single(window.Sides.Open).CurrentPage);
+        var opened = Assert.IsType<ContactForm>(Assert.Single(window.Sides.Open).CurrentPage);
+        Assert.True(TopLevel.GetTopLevel(opened)!.FocusManager!.GetFocusedElement() is Visual focused && opened.IsVisualAncestorOf(focused)); // the keyboard is in it
 
         // with the keyboard outside the rows it is the list
         window.Activate();
@@ -169,6 +170,7 @@ public sealed class SideWindowTests : RecordWorld
 
         InFront(side);
         side.KeyPressQwerty(PhysicalKey.W, Command);
+        window.KeyReleaseQwerty(PhysicalKey.W, Command);
         await TestData.SettleAsync(2);
         Assert.Empty(window.Sides.Open);
         WindowTests.Close(window);
@@ -195,6 +197,7 @@ public sealed class SideWindowTests : RecordWorld
         await SettledAsync(window);
         var form = Assert.IsType<ContactForm>(window.CurrentPage);
         form.CityBox.Text = "Laboe";
+        form.NameBox.Focus();
         window.KeyPressQwerty(PhysicalKey.O, Command | RawInputModifiers.Shift);
         await SettledAsync(window);
         var side = Assert.Single(window.Sides.Open);
@@ -202,6 +205,7 @@ public sealed class SideWindowTests : RecordWorld
         Assert.Same(list, window.CurrentPage);
         Assert.Null(ConfirmDialog.Current); // nothing is lost, so nobody is asked
         Assert.Equal(("Laboe", false, true), (form.CityBox.Text, form.CityBox.IsReadOnly, form.SaveButton.IsEffectivelyEnabled));
+        Assert.True(form.NameBox.IsFocused); // the person goes on where they were
         WindowTests.Click(form.SaveButton);
         await TestData.UntilAsync(() => !form.HasUnsavedInput);
         Assert.Equal("Laboe", ContactService.Find(Hotel)!.City);
@@ -394,6 +398,203 @@ public sealed class SideWindowTests : RecordWorld
         WindowTests.Close(window);
     }
 
+    /// <summary>A form that goes into its window still has its record, also when a third window waits for it.</summary>
+    [AvaloniaFact]
+    public async Task A_form_that_moves_keeps_its_record_from_a_third_window()
+    {
+        var window = await OpenAsync();
+        window.OpenRecord(DocumentKinds.Order, Order);
+        await SettledAsync(window);
+        var form = Assert.IsType<DocumentForm>(window.CurrentPage);
+        form.SubjectBox.Text = "Zieht um";
+        window.Sides.OpenList(DocumentKinds.OrdersKey);
+        await SettledAsync(window);
+        var third = Assert.Single(window.Sides.Open);
+        third.OpenRecord(DocumentKinds.Order, Order);
+        await SettledAsync(third);
+        var waiting = Assert.IsType<DocumentForm>(third.CurrentPage);
+        AssertHeld(waiting, true);
+
+        InFront(window);
+        window.KeyPressQwerty(PhysicalKey.O, Command | RawInputModifiers.Shift);
+        await SettledAsync(window);
+        Assert.Equal(2, window.Sides.Open.Count);
+        Assert.Same(form, window.Sides.Open[1].CurrentPage);
+        AssertHeld(form, false);
+        AssertHeld(waiting, true);
+        form.SubjectBox.Text = form.Document!.Subject;
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_key_leads_to_the_window_that_has_the_record_already()
+    {
+        var window = await OpenAsync();
+        var side = await OpenAsync(window, DocumentKinds.Order, Order);
+        window.OpenRecord(DocumentKinds.Order, Order);
+        await SettledAsync(window);
+        var here = Assert.IsType<DocumentForm>(window.CurrentPage);
+        AssertHeld(here, true);
+        InFront(window);
+        window.KeyPressQwerty(PhysicalKey.O, Command | RawInputModifiers.Shift);
+        await SettledAsync(window);
+        Assert.Same(side, Assert.Single(window.Sides.Open));
+        Assert.Same(here, window.CurrentPage);
+        Assert.True(side.IsActive);
+        WindowTests.Close(window);
+    }
+
+    /// <summary>What another window has open is not deleted under it.</summary>
+    [AvaloniaFact]
+    public async Task A_list_does_not_delete_what_another_window_has_open()
+    {
+        var window = await OpenAsync();
+        var list = await ShowAsync<ContactsPage>(window, ContactPages.Key);
+        list.List.Table.SelectedItem = ContactService.Find(Hotel);
+        await SettledAsync(window);
+        Assert.True(list.DeleteButton.IsEnabled);
+        var side = await OpenAsync(window, ContactService.Type, Hotel);
+        Assert.False(list.DeleteButton.IsEnabled);
+        Assert.Equal("Das ist gerade in einem anderen Fenster offen.", ToolTip.GetTip(list.DeleteButton));
+        side.Close();
+        await SettledAsync(window);
+        Assert.True(list.DeleteButton.IsEnabled);
+
+        // opened there while the question stood
+        WindowTests.Click(list.DeleteButton);
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        await OpenAsync(window, ContactService.Type, Hotel);
+        await AnswerAsync(true);
+        await SettledAsync(window);
+        Assert.NotNull(ContactService.Find(Hotel));
+        Assert.True(list.Page.Message.HasMessage);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task A_waiting_draft_with_input_in_another_window_is_not_discarded()
+    {
+        var window = await OpenAsync();
+        var side = await OpenAsync(window, DocumentKinds.Order, Order);
+        var there = Assert.IsType<DocumentForm>(side.CurrentPage);
+        Biz.GoOffline();
+        Assert.False(await SyncService.SyncNowAsync());
+        there.SubjectBox.Text = "Ohne Netz";
+        WindowTests.Click(there.SaveButton);
+        await TestData.UntilAsync(() => Outbox.Count == 1 && !there.HasUnsavedInput);
+        there.SubjectBox.Text = "Ohne Netz, zweite Fassung";
+        window.ShowOutbox();
+        await SettledAsync(window);
+        var page = Assert.IsType<OutboxPage>(window.CurrentPage);
+        page.Table.SelectedItem = Outbox.Entries()[0];
+        await SettledAsync(window);
+        WindowTests.Click(page.DiscardButton);
+        await SettledAsync(window);
+        Assert.Null(ConfirmDialog.Current);
+        Assert.Contains("Daran ist in einem anderen Fenster etwas noch nicht gespeichert.", window.GetVisualDescendants().OfType<TextBlock>().Where(text => text.IsEffectivelyVisible).Select(text => text.Text));
+        Assert.Equal((1, "Ohne Netz, zweite Fassung"), (Outbox.Count, there.SubjectBox.Text));
+
+        // nothing typed there: it goes, and that window follows
+        there.SubjectBox.Text = "Ohne Netz";
+        Assert.False(there.HasUnsavedInput);
+        WindowTests.Click(page.DiscardButton);
+        await AnswerAsync(true);
+        await TestData.UntilAsync(() => Outbox.Count == 0 && there.SubjectBox.Text == Documents.Find(Order).Subject);
+        WindowTests.Close(window);
+    }
+
+    /// <summary>A line that was only read goes on from the state the other window saved, so the person has no conflict with themselves.</summary>
+    [AvaloniaFact]
+    public async Task A_line_goes_on_from_the_document_the_other_window_saved()
+    {
+        var window = await OpenAsync();
+        window.OpenRecord(DocumentKinds.Order, Order);
+        await SettledAsync(window);
+        var here = Assert.IsType<DocumentForm>(window.CurrentPage);
+        window.Sides.OpenList(DocumentKinds.OrdersKey);
+        await SettledAsync(window);
+        var side = Assert.Single(window.Sides.Open);
+        side.OpenRecord(DocumentKinds.Order, Order);
+        await SettledAsync(side);
+        var there = Assert.IsType<DocumentForm>(side.CurrentPage);
+        there.Lines.Table.List.SelectedIndex = 0;
+        WindowTests.Click(there.Lines.OpenButton);
+        await SettledAsync(side);
+        var line = Assert.IsType<DocumentLineForm>(side.CurrentPage);
+
+        here.SubjectBox.Text = "Zuerst von hier";
+        WindowTests.Click(here.SaveButton);
+        await TestData.UntilAsync(() => !here.HasUnsavedInput);
+        await SettledAsync(window);
+        window.ShowToday();
+        await SettledAsync(side);
+        Assert.True(line.SaveButton.IsEffectivelyEnabled);
+        line.DescriptionBox.Text = "Dann von dort";
+        WindowTests.Click(line.SaveButton);
+        await TestData.UntilAsync(() => side.CurrentPage != line);
+        Assert.Equal(("Zuerst von hier", "Dann von dort"), (Documents.Find(Order).Subject, Documents.Find(Order).Lines[0].Description));
+        WindowTests.Close(window);
+    }
+
+    /// <summary>A link has no revision: an old page of it would take back without a word what the other window saved.</summary>
+    [AvaloniaFact]
+    public async Task An_address_and_a_person_are_read_again_when_the_other_window_lets_the_contact_go()
+    {
+        var window = await OpenAsync();
+        var contact = ContactService.Find(Hotel)!;
+        var address = (await ContactService.AddressesAsync(Hotel)).Value![0];
+        var person = (await ContactService.PersonsAsync(Hotel)).Value![0];
+        window.OpenRecord(ContactService.Type, Hotel);
+        await SettledAsync(window);
+        window.Sides.OpenList(ContactPages.Key);
+        await SettledAsync(window);
+        var side = Assert.Single(window.Sides.Open);
+        foreach (var isPerson in new[] { false, true })
+        {
+            window.Show(ContactPages.Key, isPerson ? new PersonForm(contact, person, []) : new AddressForm(contact, address));
+            await SettledAsync(window);
+            side.Show(ContactPages.Key, isPerson ? new PersonForm(contact, person, []) : new AddressForm(contact, address));
+            await SettledAsync(side);
+            var (here, there) = ((FormPage)window.CurrentPage!, (FormPage)side.CurrentPage!);
+            Assert.True(there.IsHeldElsewhere);
+            BoxOf(here).Text = "Neu von hier";
+            WindowTests.Click(here.SaveButton);
+            await TestData.UntilAsync(() => window.CurrentPage != here);
+            window.ShowToday();
+            await SettledAsync(side);
+            await TestData.UntilAsync(() => BoxOf(there).Text == "Neu von hier");
+            Assert.False(there.HasUnsavedInput);
+            side.GoBack(); // it holds the contact now
+            await SettledAsync(side);
+        }
+
+        WindowTests.Close(window);
+
+        static TextBox BoxOf(FormPage form) => form is AddressForm address ? address.CityBox : ((PersonForm)form).PositionBox;
+    }
+
+    [AvaloniaFact]
+    public async Task No_new_note_on_a_contact_another_window_has()
+    {
+        var window = await OpenAsync();
+        window.OpenRecord(ContactService.Type, Hotel);
+        await SettledAsync(window);
+        var form = Assert.IsType<ContactForm>(window.CurrentPage);
+        form.Tabs.SelectedIndex = 4;
+        await SettledAsync(window);
+        Assert.True(form.Notes.NewButton!.IsEffectivelyEnabled && form.Notes.NewButton.IsVisible);
+        window.ShowToday();
+        var side = await OpenAsync(window, ContactService.Type, Hotel);
+        window.GoBack();
+        await SettledAsync(window);
+        Assert.True(form.IsHeldElsewhere);
+        Assert.False(form.Notes.NewButton.IsEffectivelyEnabled && form.Notes.NewButton.IsVisible);
+        side.Close();
+        await SettledAsync(window);
+        Assert.True(form.Notes.NewButton.IsEffectivelyEnabled && form.Notes.NewButton.IsVisible);
+        WindowTests.Close(window);
+    }
+
     // ---------------------------------------------------------------------------------------------------------------- the company
 
     [AvaloniaFact]
@@ -468,7 +669,158 @@ public sealed class SideWindowTests : RecordWorld
         WindowTests.Close(window);
     }
 
+    [AvaloniaFact]
+    public async Task A_lost_sign_in_brings_the_hidden_main_window_with_what_was_typed()
+    {
+        SettingsService.Update(settings => settings with { MinimizeToTray = true });
+        var window = await OpenAsync();
+        var side = await OpenAsync(window, ContactService.Type, Hotel);
+        var form = Assert.IsType<ContactForm>(side.CurrentPage);
+        window.Close();
+        await TestData.SettleAsync(2);
+        Assert.False(window.IsVisible);
+        form.CityBox.Text = "Laboe";
+        Biz.RemoveDevice();
+        await SyncService.SyncNowAsync();
+        await TestData.UntilAsync(() => ConnectionService.Current?.State == ConnectionState.Lost && window.Sides.Open.Count == 0);
+        await SettledAsync(window);
+        Assert.Equal((true, form, "Laboe"), (window.IsVisible, window.CurrentPage, form.CityBox.Text));
+        window.Quit();
+        await AnswerAsync(true);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task A_sign_in_that_runs_goes_on_when_a_window_closes_with_its_input()
+    {
+        var window = await OpenAsync();
+        var side = await OpenAsync(window, ContactService.Type, Hotel);
+        var typed = Assert.IsType<ContactForm>(side.CurrentPage);
+        typed.CityBox.Text = "Laboe";
+        window.ShowConnection(null);
+        await SettledAsync(window);
+        var form = Assert.IsType<ConnectionForm>(window.CurrentPage);
+        form.AddressBox.Text = "https://zwei.example.com";
+        var signIn = form.SignInAsync();
+        await TestData.UntilAsync(() => form.CodeText.Text == FakeMatBiz.UserCode);
+        Biz.RemoveDevice();
+        await SyncService.SyncNowAsync();
+        await TestData.UntilAsync(() => window.Sides.Open.Count == 0);
+        await SettledAsync(window);
+        Assert.Equal((form, true), (window.CurrentPage, window.IsSigningIn));
+        WindowTests.Click(form.CancelButton);
+        await signIn;
+        window.GoBack();
+        await SettledAsync(window);
+        Assert.Equal((typed, "Laboe"), (window.CurrentPage, typed.CityBox.Text));
+        window.Quit();
+        await AnswerAsync(true);
+        WindowTests.Close(window);
+    }
+
     // ---------------------------------------------------------------------------------------------------------------- closing and the end
+
+    /// <summary>The dialog of the printer stands over the main window only: another one can still be typed in.</summary>
+    [AvaloniaFact]
+    public async Task What_is_typed_while_the_printer_works_is_asked_for_before_the_end()
+    {
+        var window = await OpenAsync();
+        var side = await OpenAsync(window, ContactService.Type, Hotel);
+        var form = Assert.IsType<ContactForm>(side.CurrentPage);
+        var exits = 0;
+        window.ExitRequested += (_, _) => exits++;
+        var hold = new TaskCompletionSource();
+        PrintQueue.Enqueue(new PrintTask("Rechnung", null, _ => hold.Task));
+        window.Quit();
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        var printing = ConfirmDialog.Current;
+        form.CityBox.Text = "Laboe";
+        hold.SetResult();
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null && ConfirmDialog.Current != printing);
+        Assert.Equal(0, exits);
+        await AnswerAsync(false);
+        Assert.Equal((0, "Laboe", side), (exits, form.CityBox.Text, Assert.Single(window.Sides.Open)));
+
+        // printed is printed: only the input is asked for, once
+        window.Quit();
+        await AnswerAsync(true);
+        Assert.Null(ConfirmDialog.Current);
+        Assert.Equal(1, exits);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_key_closes_the_main_window_like_its_button()
+    {
+        var window = await OpenAsync();
+        var exits = 0;
+        window.ExitRequested += (_, _) => exits++;
+        window.OpenRecord(ContactService.Type, Hotel);
+        await SettledAsync(window);
+        var form = Assert.IsType<ContactForm>(window.CurrentPage);
+        form.CityBox.Text = "Laboe";
+        InFront(window);
+        window.KeyPressQwerty(PhysicalKey.W, Command);
+        window.KeyPressQwerty(PhysicalKey.W, Command); // held down
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        ConfirmDialog.Current!.KeyReleaseQwerty(PhysicalKey.W, Command); // the dialog gets it
+        await AnswerAsync(false);
+        Assert.Null(ConfirmDialog.Current);
+        Assert.Equal((0, true), (exits, window.IsVisible));
+
+        form.CityBox.Text = ContactService.Find(Hotel)!.City;
+        SettingsService.Update(settings => settings with { MinimizeToTray = true });
+        window.KeyPressQwerty(PhysicalKey.W, Command);
+        window.KeyReleaseQwerty(PhysicalKey.W, Command);
+        await TestData.SettleAsync(2);
+        Assert.Equal((0, false), (exits, window.IsVisible)); // into the tray
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_held_key_closes_one_window_and_not_all()
+    {
+        var window = await OpenAsync();
+        var first = await OpenAsync(window, ItemService.Type, Turntable);
+        var second = await OpenAsync(window, ContactService.Type, Hotel);
+        InFront(second);
+        second.KeyPressQwerty(PhysicalKey.W, Command);
+        await TestData.SettleAsync(2);
+        InFront(first);
+        first.KeyPressQwerty(PhysicalKey.W, Command); // it repeats in the next one
+        await TestData.SettleAsync(2);
+        Assert.Same(first, Assert.Single(window.Sides.Open));
+        first.KeyReleaseQwerty(PhysicalKey.W, Command);
+        first.KeyPressQwerty(PhysicalKey.W, Command);
+        await TestData.SettleAsync(2);
+        Assert.Empty(window.Sides.Open);
+        window.KeyReleaseQwerty(PhysicalKey.W, Command);
+        WindowTests.Close(window);
+    }
+
+    /// <summary>The Dock of macOS: a window that closes by itself takes nobody out of another program.</summary>
+    [Theory]
+    [InlineData(true, true, false, false, false)] // stays in the Dock
+    [InlineData(true, true, true, false, true)] // stays, and the person asked for the window
+    [InlineData(false, true, false, true, true)] // it comes into the Dock
+    [InlineData(true, false, false, true, false)]
+    [InlineData(false, false, false, false, false)]
+    public void The_dock_changes_only_when_it_has_to(bool isInDock, bool inDock, bool comesForward, bool changes, bool activates) =>
+        Assert.Equal((changes, activates), TrayBehavior.DockStep(isInDock, inDock, comesForward));
+
+    [Fact]
+    public void A_further_window_finds_a_free_place_also_without_room_for_the_step()
+    {
+        MatScreenArea[] screens = [new(0, 0, 1000, 700, 1, true)];
+        var size = new Avalonia.Size(900, 640);
+        var last = new PixelPoint(100, 60); // in the corner: no step further
+        Assert.Equal(last, SideWindows.FreePlace(last, size, screens, []));
+        Assert.Equal(new PixelPoint(0, 0), SideWindows.FreePlace(last, size, screens, [last]));
+        Assert.Equal(new PixelPoint(32, 32), SideWindows.FreePlace(new PixelPoint(0, 0), size, screens, [new PixelPoint(0, 0)]));
+        var full = new PixelPoint(0, 0);
+        Assert.Equal(full, SideWindows.FreePlace(full, new Avalonia.Size(1000, 700), screens, [full])); // no room anywhere
+    }
+
 
     [AvaloniaFact]
     public async Task Closing_a_window_asks_for_what_is_typed_in_it()
@@ -640,7 +992,9 @@ public sealed class SideWindowTests : RecordWorld
             Assert.Equal(("Fenster", 4), (top.Header, entries.Count));
             Assert.Equal([one == window, one == side], entries[2..].Select(entry => entry.IsChecked));
             Assert.StartsWith("Hotel Hafenblick KG", entries[3].Header, StringComparison.Ordinal);
-            Assert.All(entries, entry => Assert.Null(entry.Gesture)); // the window answers the keys
+            Assert.Equal(new KeyGesture(Key.W, KeyModifiers.Meta), Assert.Single(entries, entry => entry.Gesture is not null).Gesture);
+            Assert.Equal("Schließen", entries[1].Header);
+            Assert.NotNull(entries[1].Gesture);
         }
 
         side.Close();

@@ -50,6 +50,9 @@ public abstract class PageWindow : MatWindow
     private static bool _isCloseHeld; // in every window: the key that closed one goes on repeating in the next
     private bool _isClosed;
 
+    /// <summary>Released it counts again, wherever that is: the key may have opened a question, and then the dialog gets it.</summary>
+    static PageWindow() => KeyUpEvent.AddClassHandler<TopLevel>((_, _) => _isCloseHeld = false, RoutingStrategies.Tunnel, handledEventsToo: true);
+
     private protected PageWindow()
     {
         UseOwnTitleBar();
@@ -58,7 +61,6 @@ public abstract class PageWindow : MatWindow
         AddHandler(KeyUpEvent, (_, e) =>
         {
             _isEnterHeld &= e.Key != Key.Enter;
-            _isCloseHeld = false;
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
         Deactivated += (_, _) =>
         {
