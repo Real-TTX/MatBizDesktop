@@ -118,6 +118,33 @@ public sealed class UpdateTests : IDisposable
         WindowTests.Close(window);
     }
 
+    [AvaloniaFact]
+    public async Task An_update_in_the_background_waits_for_the_display()
+    {
+        var (interval, settling) = (MatDesktop.MatDisplay.Interval, MatDesktop.MatDisplay.Settling);
+        var (isOn, exits) = (false, 0);
+        var started = new List<string>();
+        using var installer = UpdateService.UseInstallerForTests(started.Add);
+        (MatDesktop.MatDisplay.Probe, MatDesktop.MatDisplay.Interval, MatDesktop.MatDisplay.Settling) = (() => isOn, TimeSpan.FromMilliseconds(1), TimeSpan.Zero);
+        UpdateCoordinator.Exit = () => exits++;
+        try
+        {
+            await UpdateCoordinator.CheckInBackgroundAsync();
+            await TestData.SettleAsync();
+            Assert.Empty(_channel.Requests);
+
+            isOn = true;
+            await TestData.UntilAsync(() => exits == 1);
+            Assert.Single(started);
+        }
+        finally
+        {
+            isOn = true;
+            UpdateCoordinator.Exit = UpdateCoordinator.EndProgram;
+            (MatDesktop.MatDisplay.Interval, MatDesktop.MatDisplay.Settling) = (interval, settling);
+        }
+    }
+
     [AvaloniaTheory]
     [InlineData(false)] // MatBiz.app lies where this person may not write
     [InlineData(true)] // the installation of this build failed before

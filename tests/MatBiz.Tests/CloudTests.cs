@@ -401,6 +401,37 @@ public sealed class CloudTests : IDisposable
     }
 
     [Fact]
+    public async Task Signing_out_holds_when_the_sync_hears_first_that_this_computer_was_removed()
+    {
+        var keys = new Dictionary<string, string>();
+        Action? beforeRead = null;
+        CloudKeys.UseStoreForTests(new MatTokenStore("test", MatTokenKeeper.Keychain, (args, input) =>
+        {
+            if (input is not null)
+            {
+                var words = input.Split('"'); // add-generic-password -U -a "account" -s "service" -w "key"
+                keys[words[1]] = words[5];
+                return (0, "");
+            }
+
+            if (args[0] == "delete-generic-password")
+            {
+                return (keys.Remove(args[2]) ? 0 : MatKeychain.NotFound, "");
+            }
+
+            Interlocked.Exchange(ref beforeRead, null)?.Invoke();
+            return keys.TryGetValue(args[2], out var key) ? (0, key + "\n") : (MatKeychain.NotFound, "");
+        }));
+        await SignIn();
+        await ServerDirectory.SettledAsync();
+        _cloud.RemoveDevices();
+        beforeRead = () => CloudService.CheckAsync().GetAwaiter().GetResult(); // it asks between the press and the look into the key store, and the key goes
+        Assert.True(await CloudService.DisconnectAsync());
+        Assert.Null(beforeRead);
+        Assert.Equal(CloudState.None, CloudService.Status);
+    }
+
+    [Fact]
     public async Task Another_account_takes_the_place_of_the_one_before_which_is_signed_off()
     {
         var before = await SignIn();

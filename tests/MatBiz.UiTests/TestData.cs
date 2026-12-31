@@ -72,6 +72,7 @@ internal sealed class TestData : IDisposable
         PrintQueue.Reset();
         IssueWatch.Reset();
         ScanInput.SilenceForTests = TimeSpan.FromMilliseconds(1); // what is typed stands in its field with the next round
+        MatDesktop.MatDisplay.Probe = () => true; // the Mac that runs the tests may have its display asleep, and every update in the background would wait for it
         KeyClock.ForTests = () => TimeSpan.FromSeconds(++_keys); // whoever types in a test is no scanner, however fast the test is
         NoticeWindows.ForTests = (notice, open) => Shown.Add((notice, open)); // no window beside the one of the test
         Printing.UseForTests(Printer); // no test ever reaches a printer of this computer

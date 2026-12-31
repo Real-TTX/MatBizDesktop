@@ -308,7 +308,8 @@ public static class CloudService
         if (!onlyHere)
         {
             var key = await Task.Run(() => CloudKeys.Read(account.KeyId, account.ProtectedKey), ct).ConfigureAwait(false);
-            if (key is not null ? !await SignOffAsync(account.ServerUrl, key, ct).ConfigureAwait(false) : account.State != CloudState.Lost)
+            // no key: MatCloud may have said meanwhile, to the sync in the background, that it does not know this computer any more
+            if (key is not null ? !await SignOffAsync(account.ServerUrl, key, ct).ConfigureAwait(false) : Account is { } now && (now.KeyId != account.KeyId || now.State != CloudState.Lost))
             {
                 return false;
             }

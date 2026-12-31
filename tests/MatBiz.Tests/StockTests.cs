@@ -87,6 +87,7 @@ public sealed class StockTests : SyncWorld
         var first = StockService.BookAsync(Booking(3), attempt);
         await Until(() => Biz.CallsOf(Bookings).Count == 1);
         var second = StockService.BookAsync(Booking(3), attempt);
+        await Until(() => Biz.CallsOf(Bookings).Count == 2); // it is out while the first one has no answer yet
         hold.SetResult();
         await first;
         await second;

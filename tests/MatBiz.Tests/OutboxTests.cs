@@ -825,6 +825,7 @@ public sealed partial class OutboxTests : SyncWorld
         Assert.Equal((new DateOnly(2026, 12, 17), new DateOnly(2027, 1, 16), "vielen Dank für dein Vertrauen."), (blank.DocumentDate, blank.ValidUntil, blank.IntroText));
 
         var contact = Biz.Records().Contacts.First(known => known.IsCustomer && known.PaymentTermDays is not null);
+        await Until(() => ContactService.Find(contact.Id) is not null); // the cache opens in the background
         var its = await DocumentService.NewAsync(DocumentKinds.Invoice, contact.Id);
         Assert.Equal(((Guid?)contact.Id, contact.Name, contact.PaymentTermDays), (its.ContactId, its.Contact?.Name, (int?)its.PaymentTermDays));
         Assert.Equal((contact.Street, contact.City), (its.BillingAddress?.Street, its.BillingAddress?.City));
