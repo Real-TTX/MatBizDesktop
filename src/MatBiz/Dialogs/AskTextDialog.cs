@@ -3,6 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Media;
 using MatBiz.Controls;
+using MatBiz.Pages;
 using MatDesktop;
 
 namespace MatBiz.Dialogs;
@@ -12,6 +13,7 @@ internal sealed class AskTextDialog : MatWindow
 {
     private readonly TextBox _text = new();
     private string? _answer;
+    private bool _isAsked;
 
     private AskTextDialog(string title, string message, string label, string confirmText, bool isRequired, bool isDestructive, string? typed, string? error)
     {
@@ -62,6 +64,36 @@ internal sealed class AskTextDialog : MatWindow
     internal Button ConfirmButton { get; }
 
     internal string Message { get; }
+
+    /// <summary>A text is typed that went nowhere yet.</summary>
+    internal bool HasInput => !string.IsNullOrWhiteSpace(_text.Text);
+
+    /// <summary>MatBiz ends: may what is typed here go? True: the question is cancelled.</summary>
+    internal async Task<bool> LetGoAsync()
+    {
+        if (_isAsked)
+        {
+            return false;
+        }
+
+        (Owner as PageWindow)?.BringForward();
+        _isAsked = true;
+        try
+        {
+            if (!await FormPage.AskToDiscardAsync(this))
+            {
+                _text.Focus();
+                return false;
+            }
+        }
+        finally
+        {
+            _isAsked = false;
+        }
+
+        Answer(null);
+        return true;
+    }
 
     /// <summary>Answers as the buttons would; null: cancelled (tests).</summary>
     internal void Answer(string? text)

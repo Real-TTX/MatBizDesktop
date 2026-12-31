@@ -469,10 +469,161 @@ internal sealed class ContactForm : RecordForm<ContactDto>
     private void Open(Control form) => Ui.MainOf(this)?.Show(ContactPages.Key, form);
 }
 
-/// <summary>A further address of a contact.</summary>
-internal sealed class AddressForm : FormPage
+/// <summary>
+/// A part of a contact, which only the server knows (an address, a person). One that exists is asked for each time the page is seen: another window may have saved it while this one waited behind
+/// "Zurück". Until that answer is here nothing can be saved, else an old state would take back what was changed there.
+/// </summary>
+internal abstract class ContactPartForm<TPart> : FormPage
+    where TPart : class
 {
-    private readonly ContactDto _contact;
+    private readonly Func<Task<ServerAnswer<List<TPart>>>> _load;
+    private readonly Func<TPart, Guid> _idOf;
+    private readonly FreshAnswer? _answer; // null: a new one
+    private bool _isRead; // what stands here is what the server has, but for what is typed
+    private bool _isTold; // the bar says why nothing can be saved
+    private bool _replaces; // the person wants the state of now in place of the input
+
+    protected ContactPartForm(ContactDto contact, TPart? part, Func<Task<ServerAnswer<List<TPart>>>> load, Func<TPart, Guid> idOf)
+        : base(ContactService.WriteRight)
+    {
+        (Contact, Part, _load, _idOf) = (contact, part, load, idOf);
+        if (part is not null)
+        {
+            Ui.WhileShown(this, () => (_isRead, _replaces) = (false, false), () => { }, Refresh); // before the question: its answer may be there at once
+            _answer = new FreshAnswer(this, LoadAsync);
+        }
+    }
+
+    /// <summary>The part as the server had it; null: a new one.</summary>
+    protected TPart? Part { get; private set; }
+
+    protected ContactDto Contact { get; }
+
+    public override PageSubject? Subject => new(ContactService.Type, Contact.Id);
+
+    internal override bool IsLoading => base.IsLoading || _answer?.IsAsking == true;
+
+    protected override bool IsThere => false; // it has no page of its own in the browser, and the list deletes it
+
+    /// <summary>What the page says when the contact does not have it any more.</summary>
+    protected abstract string GoneText { get; }
+
+    /// <summary>Puts it into the fields.</summary>
+    protected abstract void Fill(TPart? part);
+
+    protected override void OnSaved(bool isUntouched) => Ui.MainOf(this)?.GoBack();
+
+    protected override void Refresh()
+    {
+        base.Refresh();
+        SaveButton.IsEnabled &= Part is null || _isRead;
+    }
+
+    /// <summary>The other window let the contact go.</summary>
+    protected override void OnHoldChanged()
+    {
+        if (_answer is not null && !IsHeldElsewhere)
+        {
+            _isRead = false;
+            _answer.Ask(isOther: true);
+        }
+    }
+
+    protected override async Task ReloadAsync(ConflictException conflict)
+    {
+        if (_answer is null)
+        {
+            await base.ReloadAsync(conflict); // the first try of a new one did arrive
+            return;
+        }
+
+        await ReplaceAsync();
+    }
+
+    /// <summary>The state of now takes the place of the input.</summary>
+    private Task ReplaceAsync()
+    {
+        _replaces = true;
+        return AskAgainAsync();
+    }
+
+    private Task AskAgainAsync()
+    {
+        _answer!.Ask(isOther: true);
+        return Task.CompletedTask;
+    }
+
+    private async Task LoadAsync(CancellationToken ct)
+    {
+        var answer = await _load();
+        ct.ThrowIfCancellationRequested();
+        var replaces = _replaces;
+        _replaces = false; // it was about this answer: what is typed after it stays
+        if (IsBusy || !IsAtHome || answer.State == AnswerState.Outdated)
+        {
+            return;
+        }
+
+        if (answer.Value is not { } all)
+        {
+            if (!_isRead || replaces)
+            {
+                Tell(T("Der Server antwortet nicht, so lange lässt sich hier nichts speichern.", "The server does not answer, nothing can be saved here until it does."), AskAgainAsync);
+            }
+        }
+        else if (all.Find(part => _idOf(part) == _idOf(Part!)) is not { } now)
+        {
+            _isRead = false;
+            Untell();
+            if (HasUnsavedInput)
+            {
+                Page.Message.Show(GoneText, MatInfoSeverity.Error);
+            }
+            else
+            {
+                BackFromGone();
+            }
+        }
+        else if (!replaces && HasUnsavedInput && !now.Equals(Part))
+        {
+            Tell(T("Das wurde inzwischen geändert.", "This has been changed meanwhile."), ReplaceAsync);
+        }
+        else
+        {
+            if (replaces || !now.Equals(Part))
+            {
+                Fields.Clear();
+                Part = now;
+                Fill(now);
+            }
+
+            _isRead = true;
+            Untell();
+        }
+
+        Refresh();
+    }
+
+    /// <summary>Why nothing can be saved, with "Neu laden".</summary>
+    private void Tell(string text, Func<Task> reload)
+    {
+        (_isRead, _isTold) = (false, true);
+        Conflict.Show(text, reload);
+    }
+
+    private void Untell()
+    {
+        if (_isTold)
+        {
+            _isTold = false;
+            Conflict.Hide();
+        }
+    }
+}
+
+/// <summary>A further address of a contact.</summary>
+internal sealed class AddressForm : ContactPartForm<AddressDto>
+{
     private readonly ComboBox _kind;
     private readonly TextBox _name;
     private readonly TextBox _addition;
@@ -481,12 +632,10 @@ internal sealed class AddressForm : FormPage
     private readonly TextBox _city;
     private readonly ComboBox _country;
     private readonly ToggleSwitch _isDefault;
-    private AddressDto? _address;
 
     public AddressForm(ContactDto contact, AddressDto? address)
-        : base(ContactService.WriteRight)
+        : base(contact, address, () => ContactService.AddressesAsync(contact.Id), known => known.Id)
     {
-        _contact = contact;
         _kind = Input(ChoiceBox.New());
         _name = Input(new TextBox());
         _addition = Input(new TextBox());
@@ -509,96 +658,46 @@ internal sealed class AddressForm : FormPage
 
     internal TextBox CityBox => _city;
 
-    public override PageSubject? Subject => new(ContactService.Type, _contact.Id);
+    internal TextBox StreetBox => _street;
 
-    protected override bool IsThere => false; // it has no page of its own in the browser, and the list deletes it
+    protected override string GoneText => T("Diese Anschrift gibt es nicht mehr.", "This address no longer exists.");
 
-    protected override Task SaveAsync() => ContactService.SaveAddressAsync(_contact.Id, _address?.Id, new AddressInput
+    protected override Task SaveAsync() => ContactService.SaveAddressAsync(Contact.Id, Part?.Id, new AddressInput
     {
         Kind = ChoiceBox.ValueOf(_kind, AddressKind.Billing), Name = TextIn(_name), Addition = TextIn(_addition), Street = TextIn(_street), PostalCode = TextIn(_postalCode), City = TextIn(_city),
         Country = ChoiceBox.KeyOf(_country), IsDefault = _isDefault.IsChecked == true,
-    }, _address?.Revision, Attempt);
+    }, Part?.Revision, Attempt);
 
-    protected override void OnSaved(bool isUntouched) => Ui.MainOf(this)?.GoBack();
-
-    /// <summary>The other window let the contact go: the address as it is by now. Only the server knows it.</summary>
-    protected override async void OnHoldChanged()
+    protected override void Fill(AddressDto? address)
     {
-        if (_address is not { } shown || IsHeldElsewhere || HasUnsavedInput || !IsAtHome)
-        {
-            return;
-        }
-
-        var answer = await ContactService.AddressesAsync(_contact.Id);
-        if (HasUnsavedInput || !IsAtHome || answer.Value is not { } all)
-        {
-            return;
-        }
-
-        if (all.Find(address => address.Id == shown.Id) is { } now)
-        {
-            Fill(now);
-        }
-        else
-        {
-            BackFromGone();
-        }
-    }
-
-    protected override async Task ReloadAsync(ConflictException conflict)
-    {
-        if (_address is null)
-        {
-            await base.ReloadAsync(conflict); // the first try of a new one did arrive
-            return;
-        }
-
-        var answer = await ContactService.AddressesAsync(_contact.Id);
-        if (answer.Value?.Find(address => address.Id == _address?.Id) is { } now)
-        {
-            Fields.Clear();
-            Fill(now);
-        }
-        else
-        {
-            Page.Message.Show(answer.State == AnswerState.Here ? T("Diese Anschrift gibt es nicht mehr.", "This address no longer exists.") : T("Der Server hat nicht geantwortet.", "The server did not answer."), MatInfoSeverity.Error);
-        }
-    }
-
-    private void Fill(AddressDto? address)
-    {
-        _address = address;
         ChoiceBox.Set(_kind, ChoiceBox.Of<AddressKind>(BizCells.NameOf, AddressKind.Billing, AddressKind.Shipping, AddressKind.Other), (address?.Kind ?? AddressKind.Shipping).ToString());
         _name.Text = address?.Name;
         _addition.Text = address?.Addition;
         _street.Text = address?.Street;
         _postalCode.Text = address?.PostalCode;
         _city.Text = address?.City;
-        ChoiceBox.Set(_country, Countries.All, address?.Country ?? _contact.Country ?? Lookups.NewContact?.Country, address is null ? CompanyDefault : "–");
+        ChoiceBox.Set(_country, Countries.All, address?.Country ?? Contact.Country ?? Lookups.NewContact?.Country, address is null ? CompanyDefault : "–");
         _isDefault.IsChecked = address?.IsDefault == true;
         MarkClean();
     }
 }
 
 /// <summary>What a person does in a company; the person is a contact of its own.</summary>
-internal sealed class PersonForm : FormPage
+internal sealed class PersonForm : ContactPartForm<ContactLinkDto>
 {
-    private readonly ContactDto _company;
     private readonly ComboBox _person;
     private readonly TextBox _position;
     private readonly TextBox _department;
     private readonly TextBox _email;
     private readonly TextBox _phone;
     private readonly ToggleSwitch _isPrimary;
-    private readonly Guid? _link; // null: another person
 
     /// <param name="company">The company.</param>
     /// <param name="link">What is to be changed; null: another person.</param>
     /// <param name="others">The people who are there already.</param>
     public PersonForm(ContactDto company, ContactLinkDto? link, IReadOnlyCollection<Guid> others)
-        : base(ContactService.WriteRight)
+        : base(company, link, () => ContactService.PersonsAsync(company.Id), known => known.PersonId)
     {
-        (_company, _link) = (company, link?.PersonId);
         _person = Input(ChoiceBox.New());
         _position = Input(new TextBox());
         _department = Input(new TextBox());
@@ -623,43 +722,17 @@ internal sealed class PersonForm : FormPage
 
     internal TextBox PositionBox => _position;
 
-    public override PageSubject? Subject => new(ContactService.Type, _company.Id);
+    internal TextBox EmailBox => _email;
 
-    protected override bool IsThere => false;
+    protected override string GoneText => T("Diese Person gehört nicht mehr dazu.", "This person is no longer part of it.");
 
-    protected override Task SaveAsync() => ContactService.SavePersonAsync(_company.Id, new LinkInput
+    protected override Task SaveAsync() => ContactService.SavePersonAsync(Contact.Id, new LinkInput
     {
         PersonId = Guid.TryParse(ChoiceBox.KeyOf(_person), out var person) ? person : Guid.Empty, Position = TextIn(_position), Department = TextIn(_department), Email = TextIn(_email), Phone = TextIn(_phone),
         IsPrimary = _isPrimary.IsChecked == true,
     }, Attempt);
 
-    protected override void OnSaved(bool isUntouched) => Ui.MainOf(this)?.GoBack();
-
-    /// <summary>The other window let the company go. The link has no revision: saved as it stood here, it would take back without a word what was changed there.</summary>
-    protected override async void OnHoldChanged()
-    {
-        if (_link is not { } person || IsHeldElsewhere || HasUnsavedInput || !IsAtHome)
-        {
-            return;
-        }
-
-        var answer = await ContactService.PersonsAsync(_company.Id);
-        if (HasUnsavedInput || !IsAtHome || answer.Value is not { } all)
-        {
-            return;
-        }
-
-        if (all.Find(link => link.PersonId == person) is { } now)
-        {
-            Fill(now);
-        }
-        else
-        {
-            BackFromGone();
-        }
-    }
-
-    private void Fill(ContactLinkDto? link)
+    protected override void Fill(ContactLinkDto? link)
     {
         (_position.Text, _department.Text, _email.Text, _phone.Text, _isPrimary.IsChecked) = (link?.Position, link?.Department, link?.Email, link?.Phone, link?.IsPrimary == true);
         MarkClean();

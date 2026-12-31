@@ -5,6 +5,7 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.VisualTree;
 using MatBiz.Contracts.Documents;
+using MatBiz.Contracts.Invoicing;
 using MatBiz.Core.Business;
 using MatBiz.Core.Infrastructure;
 using MatBiz.Core.Models;
@@ -569,8 +570,129 @@ public sealed class SideWindowTests : RecordWorld
         }
 
         WindowTests.Close(window);
+    }
 
-        static TextBox BoxOf(FormPage form) => form is AddressForm address ? address.CityBox : ((PersonForm)form).PositionBox;
+    /// <summary>The lock came and went while the page waited behind "Zurück": it asks the server each time it is seen, and saves nothing before the answer.</summary>
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_part_that_waited_behind_zurueck_takes_back_nothing_another_window_saved(bool isPerson)
+    {
+        var window = await OpenAsync();
+        var form = await PartThatWaitedAsync(window, isPerson);
+        var held = Biz.HoldCall($"GET contacts/{Hotel:D}/{(isPerson ? "persons" : "addresses")}");
+        window.GoBack();
+        await TestData.UntilAsync(() => form.IsLoading);
+        Assert.Same(form, window.CurrentPage);
+        Assert.False(form.SaveButton.IsEnabled);
+        held.SetResult();
+        await TestData.UntilAsync(() => form.SaveButton.IsEnabled);
+        Assert.Equal(("Neu von dort", false), (BoxOf(form).Text, form.HasUnsavedInput));
+        OtherBoxOf(form).Text = "Neu von hier";
+        WindowTests.Click(form.SaveButton);
+        await TestData.UntilAsync(() => window.CurrentPage != form);
+        Assert.Contains(("Neu von dort", "Neu von hier"), SavedOf(isPerson));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_is_typed_before_the_answer_stays_and_does_not_go_onto_an_old_state(bool isPerson)
+    {
+        var window = await OpenAsync();
+        var form = await PartThatWaitedAsync(window, isPerson);
+        (Biz.Trouble, Biz.TroubleOnly) = (System.Net.HttpStatusCode.InternalServerError, $"GET contacts/{Hotel:D}/");
+        window.GoBack();
+        OtherBoxOf(form).Text = "Neu von hier";
+        await SettledAsync(window);
+        Assert.StartsWith("Der Server antwortet nicht", form.Conflict.Text, StringComparison.Ordinal);
+        Assert.False(form.SaveButton.IsEnabled);
+        TestData.Keep(window, "part-without-answer");
+
+        Biz.Trouble = null;
+        WindowTests.Click(form.Conflict.ReloadButton);
+        await TestData.UntilAsync(() => form.Conflict.Text?.StartsWith("Das wurde inzwischen geändert", StringComparison.Ordinal) == true);
+        Assert.Equal(("Neu von hier", false), (OtherBoxOf(form).Text, form.SaveButton.IsEnabled)); // nothing typed goes by itself
+        WindowTests.Click(form.Conflict.ReloadButton);
+        await TestData.UntilAsync(() => form.SaveButton.IsEnabled);
+        Assert.Equal(("Neu von dort", false, null), (BoxOf(form).Text, form.HasUnsavedInput, form.Conflict.Text));
+        WindowTests.Close(window);
+    }
+
+    /// <summary>The page of a part waits behind "Heute" in the main window; another one opened, changed it and closed.</summary>
+    private async Task<FormPage> PartThatWaitedAsync(MainWindow window, bool isPerson)
+    {
+        var contact = ContactService.Find(Hotel)!;
+        var address = (await ContactService.AddressesAsync(Hotel)).Value![0];
+        var person = (await ContactService.PersonsAsync(Hotel)).Value![0];
+        FormPage Part() => isPerson ? new PersonForm(contact, person, []) : new AddressForm(contact, address);
+        var form = Part();
+        window.Show(ContactPages.Key, form);
+        await SettledAsync(window);
+        window.ShowToday();
+        await SettledAsync(window);
+        var side = await OpenAsync(window, ContactService.Type, Hotel);
+        var there = Part();
+        side.Show(ContactPages.Key, there);
+        await SettledAsync(side);
+        BoxOf(there).Text = "Neu von dort";
+        WindowTests.Click(there.SaveButton);
+        await TestData.UntilAsync(() => side.CurrentPage != there);
+        side.Close();
+        await SettledAsync(window);
+        Assert.Empty(window.Sides.Open);
+        return form;
+    }
+
+    private static TextBox BoxOf(FormPage form) => form is AddressForm address ? address.CityBox : ((PersonForm)form).PositionBox;
+
+    private static TextBox OtherBoxOf(FormPage form) => form is AddressForm address ? address.StreetBox : ((PersonForm)form).EmailBox;
+
+    private IEnumerable<(string?, string?)> SavedOf(bool isPerson) => isPerson ? Biz.Records().PersonsOf(Hotel).Select(person => (person.Position, person.Email))
+        : Biz.Records().AddressesOf(Hotel).Select(address => ((string?)address.City, address.Street));
+
+    /// <summary>The same contact stands twice in the main window: with input behind "Zurück", and clean. The clean one gets a window, and the record stays where something is typed.</summary>
+    [AvaloniaFact]
+    public async Task A_clean_page_that_moves_takes_no_record_from_what_is_typed()
+    {
+        var window = await OpenAsync();
+        window.OpenRecord(ContactService.Type, Hotel);
+        await SettledAsync(window);
+        var typed = Assert.IsType<ContactForm>(window.CurrentPage);
+        typed.CityBox.Text = "Laboe";
+        window.OpenRecord(DocumentKinds.Order, Order);
+        await SettledAsync(window);
+        window.OpenRecord(ContactService.Type, Hotel);
+        await SettledAsync(window);
+        var clean = Assert.IsType<ContactForm>(window.CurrentPage);
+        Assert.NotSame(typed, clean);
+        InFront(window);
+        window.KeyPressQwerty(PhysicalKey.O, Command | RawInputModifiers.Shift);
+        await SettledAsync(window);
+        Assert.Same(clean, Assert.Single(window.Sides.Open).CurrentPage);
+        window.GoBack();
+        await SettledAsync(window);
+        Assert.Same(typed, window.CurrentPage);
+        Assert.Equal((true, false, "Laboe"), (clean.IsHeldElsewhere, typed.IsHeldElsewhere, typed.CityBox.Text));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task The_list_below_a_page_that_moved_knows_at_once_that_its_record_is_open()
+    {
+        var window = await OpenAsync();
+        var list = await ShowAsync<ContactsPage>(window, ContactPages.Key);
+        list.List.Table.SelectedItem = ContactService.Find(Hotel);
+        window.OpenRecord(ContactService.Type, Hotel);
+        await SettledAsync(window);
+        InFront(window);
+        window.KeyPressQwerty(PhysicalKey.O, Command | RawInputModifiers.Shift);
+        await TestData.SettleAsync(3);
+        Assert.Single(window.Sides.Open);
+        Assert.Same(list, window.CurrentPage);
+        Assert.Equal((false, "Das ist gerade in einem anderen Fenster offen."), (list.DeleteButton.IsEnabled, ToolTip.GetTip(list.DeleteButton)));
+        WindowTests.Close(window);
     }
 
     [AvaloniaFact]
@@ -749,6 +871,64 @@ public sealed class SideWindowTests : RecordWorld
         WindowTests.Close(window);
     }
 
+    /// <summary>That nothing went up when MatBiz asked first is no yes to what is dropped while another question stands.</summary>
+    [AvaloniaFact]
+    public async Task Files_dropped_while_a_question_stands_are_asked_for_too()
+    {
+        Biz.Records().AddStock();
+        var window = await OpenAsync();
+        var side = await OpenAsync(window, ContactService.Type, Hotel);
+        var form = Assert.IsType<ContactForm>(side.CurrentPage);
+        var exits = 0;
+        window.ExitRequested += (_, _) => exits++;
+        var hold = new TaskCompletionSource();
+        PrintQueue.Enqueue(new PrintTask("Rechnung", null, _ => hold.Task));
+        window.Quit();
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null);
+        var printing = ConfirmDialog.Current;
+        form.CityBox.Text = "Laboe";
+        hold.SetResult();
+        await TestData.UntilAsync(() => ConfirmDialog.Current is not null && ConfirmDialog.Current != printing);
+        var file = Path.Combine(Data.Folder, "Rechnung.pdf");
+        File.WriteAllText(file, "%PDF %%EOF");
+        var held = Biz.HoldCall("POST " + FakeImports.Path);
+        var sending = InboxFolderService.SendAsync([file]);
+        Assert.True(InboxFolderService.IsSending);
+        await AnswerAsync(true); // the input may go
+        await TestData.UntilAsync(() => ConfirmDialog.Current?.Title == "Es werden noch Dateien hochgeladen");
+        await AnswerAsync(false);
+        Assert.Equal(0, exits);
+        held.SetResult();
+        Assert.Single((await sending).Taken);
+        window.Quit();
+        await TestData.UntilAsync(() => exits == 1);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task A_reason_typed_in_a_question_is_asked_for_before_the_end()
+    {
+        var window = await OpenAsync();
+        window.OpenRecord(DocumentKinds.Invoice, SampleCompany.IdOf(SampleCompany.LatestInvoice));
+        await SettledAsync(window);
+        var exits = 0;
+        window.ExitRequested += (_, _) => exits++;
+        WindowTests.Click(Assert.IsType<DocumentForm>(window.CurrentPage).ActionButton(InvoiceActions.Cancel)!);
+        await TestData.UntilAsync(() => AskTextDialog.Current is not null);
+        var question = AskTextDialog.Current!;
+        question.TextField.Text = "Falscher Kunde";
+        Assert.True(window.IsInUse); // an update in the background waits
+        window.Quit();
+        await AnswerAsync(false);
+        Assert.Equal((0, question, "Falscher Kunde"), (exits, AskTextDialog.Current, question.TextField.Text));
+        window.Quit();
+        await AnswerAsync(true);
+        await TestData.UntilAsync(() => exits == 1);
+        Assert.Null(AskTextDialog.Current);
+        Assert.Null(ConfirmDialog.Current);
+        WindowTests.Close(window);
+    }
+
     [AvaloniaFact]
     public async Task The_key_closes_the_main_window_like_its_button()
     {
@@ -817,6 +997,10 @@ public sealed class SideWindowTests : RecordWorld
         Assert.Equal(last, SideWindows.FreePlace(last, size, screens, []));
         Assert.Equal(new PixelPoint(0, 0), SideWindows.FreePlace(last, size, screens, [last]));
         Assert.Equal(new PixelPoint(32, 32), SideWindows.FreePlace(new PixelPoint(0, 0), size, screens, [new PixelPoint(0, 0)]));
+        var snapped = new PixelPoint(-7, 0); // the invisible frame of Windows: a remembered window comes back there
+        Assert.Equal(new PixelPoint(25, 32), SideWindows.FreePlace(snapped, size, screens, [snapped]));
+        var bottom = new PixelPoint(107, 67);
+        Assert.Equal(new PixelPoint(0, 0), SideWindows.FreePlace(bottom, size, screens, [bottom]));
         var full = new PixelPoint(0, 0);
         Assert.Equal(full, SideWindows.FreePlace(full, new Avalonia.Size(1000, 700), screens, [full])); // no room anywhere
     }

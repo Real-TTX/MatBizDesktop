@@ -121,7 +121,7 @@ internal sealed class SideWindows(MainWindow main)
 
             window = new SideWindow(main, place);
             _open.Add(window);
-            _holders[subject] = window;
+            _holders[subject] = from.HasInputFor(subject) ? from : window; // what is typed in another page of it keeps the record there
         }
         finally
         {
@@ -129,6 +129,7 @@ internal sealed class SideWindows(MainWindow main)
         }
 
         Begin(window, NavigationMethod.Tab, focused);
+        HoldersChanged?.Invoke(this, EventArgs.Empty); // the page that came up in the old window looked before the record had its new holder
     }
 
     private void Show(Place place, NavigationMethod method)
@@ -165,13 +166,12 @@ internal sealed class SideWindows(MainWindow main)
     /// <summary>A window does not lie exactly on another one: it stands a few steps further, and where the screen ends there, at the first free place from its corner. One without room anywhere stays.</summary>
     internal static PixelPoint FreePlace(PixelPoint wanted, Size size, IReadOnlyList<MatScreenArea> screens, IReadOnlyCollection<PixelPoint> taken)
     {
-        if (!taken.Contains(wanted) || !screens.Any(area => Fits(area, wanted)))
+        if (!taken.Contains(wanted) || screens.Count == 0)
         {
             return wanted;
         }
 
-        var screen = screens.First(area => Fits(area, wanted));
-        for (var place = wanted; Fits(screen, place); place += new PixelVector(Step, Step))
+        for (var place = wanted; Fits(place); place += new PixelVector(Step, Step))
         {
             if (!taken.Contains(place))
             {
@@ -179,9 +179,10 @@ internal sealed class SideWindows(MainWindow main)
             }
         }
 
-        for (var y = screen.Y; Fits(screen, new PixelPoint(screen.X, y)); y += Step)
+        var screen = screens.FirstOrDefault(area => wanted.X < area.Right && wanted.Y < area.Bottom && wanted.X >= area.X - Edge(area) && wanted.Y >= area.Y - Edge(area), screens[0]);
+        for (var y = screen.Y; Fits(new PixelPoint(screen.X, y)); y += Step)
         {
-            for (var x = screen.X; Fits(screen, new PixelPoint(x, y)); x += Step)
+            for (var x = screen.X; Fits(new PixelPoint(x, y)); x += Step)
             {
                 if (!taken.Contains(new PixelPoint(x, y)))
                 {
@@ -192,8 +193,9 @@ internal sealed class SideWindows(MainWindow main)
 
         return wanted;
 
-        bool Fits(MatScreenArea area, PixelPoint place) =>
-            place.X >= area.X && place.Y >= area.Y && place.X + (size.Width * area.Scaling) <= area.Right && place.Y + (size.Height * area.Scaling) <= area.Bottom;
+        bool Fits(PixelPoint place) => MatWindowPlacement.IsVisible(place.X, place.Y, size.Width, size.Height, screens); // as a remembered window: its invisible frame may lie outside
+
+        static double Edge(MatScreenArea area) => MatWindowPlacement.Tolerance * area.Scaling;
     }
 
     // ---------------------------------------------------------------------------------------------------------------- who may change a record

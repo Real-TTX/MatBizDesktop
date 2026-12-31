@@ -109,8 +109,8 @@ internal static class ReportPages
         return true;
     }
 
-    /// <summary>What lies below the head: it scrolls, with room at the edges for the ring of a focused card.</summary>
-    public static ScrollViewer Sheet() => new() { Margin = new Thickness(-4, -4, -16, 0), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+    /// <summary>What lies below the head: it scrolls, with room at the edges for the ring of a focused card. Its content never changes, only the one of the control in it: other content begins at the top.</summary>
+    public static ScrollViewer Sheet() => new() { Content = new ContentControl(), Margin = new Thickness(-4, -4, -16, 0), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
     /// <summary>Other cards in the same place: how far the person had scrolled stays, and the keyboard goes to the same button, chart or row of the new ones.</summary>
     public static void ShowOn(ScrollViewer sheet, Control content)
@@ -118,7 +118,7 @@ internal static class ReportPages
         (content.Margin, content.VerticalAlignment) = (new Thickness(4, 4, 16, 8), VerticalAlignment.Top);
         var focused = sheet.GetVisualDescendants().OfType<Control>().FirstOrDefault(control => control.IsFocused);
         var (method, kind, name) = (focused?.FocusWithin(), focused?.GetType(), focused is null ? null : AutomationProperties.GetName(focused));
-        sheet.Content = content;
+        ((ContentControl)sheet.Content!).Content = content;
         if (method is { } how)
         {
             Dispatcher.UIThread.Post(() => sheet.GetVisualDescendants().OfType<Control>().FirstOrDefault(control => control.GetType() == kind && control.Focusable && AutomationProperties.GetName(control) == name)?.Focus(how), DispatcherPriority.Loaded);
@@ -606,7 +606,7 @@ internal sealed class ReportViewPage : UserControl
     /// <summary>The table takes what the chart leaves, and never less than a few rows: then the page scrolls.</summary>
     private void GiveTableRoom()
     {
-        if (_sheet.Content is Grid body && _sheet.Bounds.Height > 0)
+        if (_sheet.Content is ContentControl { Content: Grid body } && _sheet.Bounds.Height > 0)
         {
             var least = _card is null ? LeastTable : _card.Bounds.Height + body.RowSpacing + LeastTable;
             body.Height = Math.Max(_sheet.Bounds.Height - body.Margin.Top - body.Margin.Bottom, least);

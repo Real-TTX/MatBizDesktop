@@ -137,7 +137,7 @@ public partial class MainWindow : PageWindow
     internal override bool IsLoading => _menu.IsAsking || base.IsLoading;
 
     /// <summary>Something is typed that nobody saved, on a page of this window or of one beside it. Whatever ends MatBiz asks here first.</summary>
-    internal bool HasUnsavedInput => HasOwnInput || Sides.Open.Any(side => side.HasOwnInput);
+    internal bool HasUnsavedInput => Dialogs.AskTextDialog.Current is { HasInput: true } || HasOwnInput || Sides.Open.Any(side => side.HasOwnInput);
 
     /// <summary>Somebody is in the middle of something an update by itself must wait for: input that nobody saved, or the sign-in at a server. Nobody is asked about the latter.</summary>
     internal bool IsInUse => HasUnsavedInput || IsSigningIn;
@@ -308,7 +308,7 @@ public partial class MainWindow : PageWindow
     /// <summary>Asks for the input that nobody saved in every window, one after the other (<see cref="PageWindow.LetOwnInputGoAsync"/>). False: the person keeps some, and looks at it.</summary>
     internal async Task<bool> LetInputGoAsync()
     {
-        if (!await LetOwnInputGoAsync())
+        if ((Dialogs.AskTextDialog.Current is { HasInput: true } reason && !await reason.LetGoAsync()) || !await LetOwnInputGoAsync())
         {
             return false;
         }
@@ -358,12 +358,20 @@ public partial class MainWindow : PageWindow
                 IsAsked = false;
             }
         }
-        while (HasUnsavedInput || PrintQueue.Jobs.Any(job => !mayGo.Contains(job)));
+        while (HasUnsavedInput || (InboxFolderService.IsSending && !mayStopSending) || PrintQueue.Jobs.Any(job => !mayGo.Contains(job)));
 
         return true;
 
-        async Task<bool> MayEndSendingAsync() => mayStopSending = mayStopSending || !InboxFolderService.IsSending || await Dialogs.ConfirmDialog.AskAsync(this, T("Es werden noch Dateien hochgeladen", "Files are still uploading"),
+        async Task<bool> MayEndSendingAsync()
+        {
+            if (mayStopSending || !InboxFolderService.IsSending)
+            {
+                return true; // nothing to stop is no yes: files may be dropped while another question stands
+            }
+
+            return mayStopSending = await Dialogs.ConfirmDialog.AskAsync(this, T("Es werden noch Dateien hochgeladen", "Files are still uploading"),
                 T("Was noch nicht oben ist, musst du später noch einmal herziehen.", "Drop again later what is not up yet."), T("Jetzt beenden", "End now"), isDestructive: true, icon: "x-circle");
+        }
 
         async Task<bool> MayEndPrintingAsync()
         {

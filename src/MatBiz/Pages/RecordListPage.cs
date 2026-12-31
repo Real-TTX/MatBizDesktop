@@ -101,8 +101,14 @@ internal abstract class RecordListPage<T> : UserControl, ITakesFocus, IListsReco
 
     private async Task DeleteChosenAsync()
     {
-        if (_isBusy || List.Table.SelectedItem is not { } record || _holds.IsHeld(SubjectOf(record)))
+        if (_isBusy || List.Table.SelectedItem is not { } record)
         {
+            return;
+        }
+
+        if (_holds.IsHeld(SubjectOf(record)))
+        {
+            Page.Message.Show(HoldWatch.Reason, MatInfoSeverity.Info);
             return;
         }
 

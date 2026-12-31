@@ -264,6 +264,37 @@ public sealed class ReportPageTests : RecordWorld
         WindowTests.Close(window);
     }
 
+    /// <summary>The same for whoever only looks: no focus brings the place back by itself.</summary>
+    [AvaloniaFact]
+    public async Task Other_figures_and_the_way_back_from_a_view_leave_the_place()
+    {
+        var window = await OpenAsync();
+        (window.Width, window.Height) = (window.MinWidth, window.MinHeight);
+        window.Show(ReportService.MenuKey);
+        var page = Assert.IsType<ReportsPage>(window.CurrentPage);
+        await TestData.UntilAsync(() => page.ViewButtons.Count == 3 && !page.IsLoading);
+        await SettledAsync(window);
+        var sheet = Assert.IsType<ScrollViewer>(page.Page.Body);
+        Assert.False(sheet.IsKeyboardFocusWithin);
+        sheet.Offset = new Avalonia.Vector(0, 150);
+        await TestData.SettleAsync(2);
+        Assert.Equal(150, sheet.Offset.Y, 1.0);
+        Biz.ReportsInstead = Changed("reports/summary", node => node["figures"]![0]!["value"] = 42000);
+        await AskAgainAsync();
+        await TestData.UntilAsync(() => TextsOf(page).Contains("42.000,00 €"));
+        await TestData.SettleAsync(3);
+        Assert.Equal(150, sheet.Offset.Y, 1.0);
+
+        WindowTests.Click(page.ViewButtons[0]);
+        await SettledAsync(window);
+        window.GoBack();
+        await SettledAsync(window);
+        await TestData.SettleAsync(3);
+        Assert.Same(page, window.CurrentPage);
+        Assert.Equal(150, sheet.Offset.Y, 1.0);
+        WindowTests.Close(window);
+    }
+
     [AvaloniaFact]
     public async Task Other_figures_of_a_view_leave_its_table_with_the_chosen_row()
     {
