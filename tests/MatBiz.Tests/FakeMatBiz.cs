@@ -104,6 +104,9 @@ internal sealed class FakeMatBiz : HttpMessageHandler
     /// <summary>What <c>home</c> answers instead.</summary>
     public HomeDto? HomeInstead { get; set; }
 
+    /// <summary>What the reports answer in place of the sample (path and query); null: the sample.</summary>
+    public Func<string, string, string?>? ReportsInstead { get; set; }
+
     /// <summary>What <c>menu</c> answers instead.</summary>
     public MenuDto? MenuInstead { get; set; }
 
@@ -386,6 +389,11 @@ internal sealed class FakeMatBiz : HttpMessageHandler
         if (path == "home" && HomeInstead is { } home)
         {
             return Text(HttpStatusCode.OK, JsonSerializer.Serialize(home, ShellJson.Default.HomeDto));
+        }
+
+        if (path.StartsWith("reports/", StringComparison.Ordinal) && ReportsInstead?.Invoke(path, uri.Query) is { } report)
+        {
+            return Text(HttpStatusCode.OK, report);
         }
 
         if (path == "menu" && MenuInstead is { } menu)

@@ -55,6 +55,10 @@ internal static class ApiErrors
     /// <summary>The server does not have what the path names: the record, or only an action of it. A proxy's 404 says nothing.</summary>
     public static bool IsNotFound(MatBizApiException exception) => exception is { Status: 404, Code: ApiCodes.NotFound };
 
+    /// <summary>MatBiz itself said no to a question: a right, a module, a rule. The key, the company and too many calls are another matter: they say nothing about what was asked for.</summary>
+    public static bool IsRefusal(Exception exception) =>
+        exception is MatBizApiException { Status: >= 400 and < 500 and not 401 and not 429, Code: not ApiCodes.CompanyForbidden } api && IsOfMatBiz(api);
+
     /// <summary>What happened, for the log.</summary>
     public static string Kind(Exception exception) => exception switch
     {

@@ -102,7 +102,20 @@ internal static class SampleReports
     {
         var period = PeriodOf(kind, day);
         List<SeriesPointDto> points = [];
-        if (kind is PeriodKind.Quarter or PeriodKind.Year)
+        if (kind == PeriodKind.Quarter)
+        {
+            // weeks, as the server gives them: the first and the last one end with the quarter
+            for (var from = period.From; from <= period.To;)
+            {
+                var sunday = from.AddDays((7 - (int)from.DayOfWeek) % 7);
+                var to = sunday < period.To ? sunday : period.To;
+                var part = (to.DayNumber - from.DayNumber + 1) / 7m;
+                points.Add(new SeriesPointDto(from, to, $"{T("KW", "W")} {ISOWeek.GetWeekOfYear(from.ToDateTime(TimeOnly.MinValue))}", from > AppClock.Today ? null : Math.Round(ThisYear[from.Month - 1] / 4.35m * part, 2),
+                    Math.Round(LastYear[from.Month - 1] / 4.35m * part, 2), AppClock.Today >= from && AppClock.Today < to));
+                from = to.AddDays(1);
+            }
+        }
+        else if (kind == PeriodKind.Year)
         {
             for (var month = period.From; month < period.To; month = month.AddMonths(1))
             {
@@ -117,13 +130,13 @@ internal static class SampleReports
             {
                 var date = period.From.AddDays(at);
                 var isFree = date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
-                points.Add(new SeriesPointDto(date, date, date.ToString(kind == PeriodKind.Week ? "ddd" : "%d", Culture).TrimEnd('.'), date > AppClock.Today ? null : isFree ? 0 : 900 + (at * 7 % 11 * 210.5m),
+                points.Add(new SeriesPointDto(date, date, date.ToString(kind == PeriodKind.Week ? "ddd d." : "%d", Culture), date > AppClock.Today ? null : isFree ? 0 : 900 + (at * 7 % 11 * 210.5m),
                     date.AddYears(-1).DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? 0 : 800 + (at * 5 % 13 * 165.25m), date == AppClock.Today));
             }
         }
 
         var year = period.From.Year;
-        return new SeriesDto(ReportMeasures.Revenue, T("Umsatz netto", "Net revenue"), kind is PeriodKind.Quarter or PeriodKind.Year ? PeriodGrain.Month : PeriodGrain.Day, period, Currency,
+        return new SeriesDto(ReportMeasures.Revenue, T("Umsatz netto", "Net revenue"), kind switch { PeriodKind.Quarter => PeriodGrain.Week, PeriodKind.Year => PeriodGrain.Month, _ => PeriodGrain.Day }, period, Currency,
             year.ToString(CultureInfo.InvariantCulture), (year - 1).ToString(CultureInfo.InvariantCulture), points);
     }
 

@@ -129,13 +129,13 @@ internal static partial class SampleCompany
         string[] names = ["Jan", "Feb", T("Mär", "Mar"), "Apr", T("Mai", "May"), "Jun", "Jul", "Aug", "Sep", T("Okt", "Oct"), "Nov", T("Dez", "Dec")];
         return
         [
-            new("invoicing.revenue", TileKind.Kpi, name) { Icon = "chart-column", Href = "/reports", Kpi = new KpiTile(Money(revenue), T("+12,4 %", "+12.4 %"), TileTone.Ok, before) },
+            new("invoicing.revenue", TileKind.Kpi, name) { Icon = "chart-column", Href = "/reports?period=" + HomePeriods.NameOf(period), Kpi = new KpiTile(Money(revenue), T("+12,4 %", "+12.4 %"), TileTone.Ok, before) },
             new("invoicing.open", TileKind.Kpi, T("Offene Forderungen", "Outstanding")) { Icon = "currency", Href = "/invoicing/Invoices", Kpi = new KpiTile(Money(17384.50m), Note: Money(4210), Pill: T("3 überfällig", "3 overdue"), PillTone: TileTone.Error) },
             new("sales.openQuotes", TileKind.Kpi, T("Offene Angebote", "Open quotes")) { Icon = "file-text", Href = "/sales/Quotes", Kpi = new KpiTile(Money(31750), Note: T("7 Angebote · 2 laufen diese Woche ab", "7 quotes · 2 expire this week")) },
             new("stock.value", TileKind.Kpi, T("Lagerwert", "Stock value")) { Icon = "box", Href = "/stock", Kpi = new KpiTile(Money(126480), Pill: T("5 unter Meldebestand", "5 below reorder level"), PillTone: TileTone.Warn) },
             new("reports.revenue", TileKind.Chart, T("Umsatz netto", "Net revenue"))
             {
-                Icon = "chart-bar", Href = "/reports", MoreText = T("Auswertungen", "Reports"), Size = TileSize.Wide,
+                Icon = "chart-bar", Href = period == HomePeriod.Week ? "/reports" : "/reports?period=year", MoreText = T("Auswertungen", "Reports"), Size = TileSize.Wide,
                 Chart = new ChartTile(ChartType.Bar, names, [new ChartSeries("2026", months, [.. months.Select(Money)])]) { Partial = 11 },
             },
             new("kernel.todos", TileKind.Todos, T("Zu erledigen", "To do")) { Icon = "list-checks", Href = "/Todos", MoreText = T("Alle Aufgaben", "All tasks"), Size = TileSize.Wide, Todos = new TodoTile(open) },

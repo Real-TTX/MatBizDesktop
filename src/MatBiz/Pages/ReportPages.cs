@@ -1,9 +1,13 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using MatBiz.Contracts.Reports;
 using MatBiz.Controls;
 using MatBiz.Core.Business;
@@ -48,16 +52,77 @@ internal static class ReportPages
         };
 
     /// <summary>Without an answer: why, and nothing that looks like a figure.</summary>
-    public static Control Nothing(AnswerState state) => state == AnswerState.Missing
-        ? new MatEmptyState("bar-chart", T("Keine Auswertungen", "No reports"), T("Dieser Server hat sie nicht oder nicht mehr.", "This server does not have them, or not any more."))
-        : new MatEmptyState("bar-chart", T("Keine Verbindung", "No connection"), T("Auswertungen brauchen den Server.", "Reports need the server."));
-
-    /// <summary>The cards below the head: they scroll, with room at the edges for the ring of a focused card.</summary>
-    public static ScrollViewer Sheet(Control content)
+    /// <param name="state">What came instead.</param>
+    /// <param name="reason">Why the server refused it.</param>
+    /// <param name="href">The page of the server that may help then.</param>
+    public static Control Nothing(AnswerState state, string? reason, string href)
     {
-        content.Margin = new Thickness(4, 4, 16, 8);
-        content.VerticalAlignment = VerticalAlignment.Top;
-        return new ScrollViewer { Content = content, Margin = new Thickness(-4, -4, -16, 0), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        if (state == AnswerState.Refused)
+        {
+            var open = Ui.Button("external", T("Im Browser öffnen", "Open in the browser"));
+            open.Click += (_, _) => PageWindow.Browse(ShellService.WebUrlOf(href));
+            return new MatEmptyState("bar-chart", T("Keine Zahlen", "No figures"), reason ?? T("Das lässt sich nicht mehr berechnen.", "This cannot be worked out any more."), open);
+        }
+
+        return state == AnswerState.Missing
+            ? new MatEmptyState("bar-chart", T("Keine Auswertungen", "No reports"), T("Dieser Server hat sie nicht oder nicht mehr.", "This server does not have them, or not any more."))
+            : new MatEmptyState("bar-chart", T("Keine Verbindung", "No connection"), T("Auswertungen brauchen den Server.", "Reports need the server."));
+    }
+
+    /// <summary>
+    /// What an address of the server stands for here. The reports open in the period it names (<c>?period=year&amp;day=…</c>); false when only the browser can show it: days from one to another.
+    /// </summary>
+    /// <param name="key">The entry of the menu the address belongs to.</param>
+    /// <param name="href">The address.</param>
+    /// <param name="page">The page of that period; null: the one of the entry.</param>
+    public static bool TryOpen(string key, string href, out Control? page)
+    {
+        page = null;
+        if (key != ReportService.MenuKey || href.Split('?', 2) is not [_, var query])
+        {
+            return true;
+        }
+
+        var values = query.Split('#')[0].Split('&').Select(part => part.Split('=', 2)).Where(part => part.Length == 2).ToLookup(part => part[0], part => Uri.UnescapeDataString(part[1]), StringComparer.OrdinalIgnoreCase);
+        if (values["period"].FirstOrDefault() is not { Length: > 0 } period)
+        {
+            return true;
+        }
+
+        DateOnly? day = null;
+        if (values["day"].FirstOrDefault() is { Length: > 0 } named)
+        {
+            if (!DateOnly.TryParseExact(named, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var known))
+            {
+                return false;
+            }
+
+            day = known;
+        }
+
+        if (ReportPeriods.ParseKind(period) is not { } kind || !ReportService.Kinds.Contains(kind))
+        {
+            return false;
+        }
+
+        page = new ReportsPage(kind, day);
+        return true;
+    }
+
+    /// <summary>What lies below the head: it scrolls, with room at the edges for the ring of a focused card.</summary>
+    public static ScrollViewer Sheet() => new() { Margin = new Thickness(-4, -4, -16, 0), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+
+    /// <summary>Other cards in the same place: how far the person had scrolled stays, and the keyboard goes to the same button, chart or row of the new ones.</summary>
+    public static void ShowOn(ScrollViewer sheet, Control content)
+    {
+        (content.Margin, content.VerticalAlignment) = (new Thickness(4, 4, 16, 8), VerticalAlignment.Top);
+        var focused = sheet.GetVisualDescendants().OfType<Control>().FirstOrDefault(control => control.IsFocused);
+        var (method, kind, name) = (focused?.FocusWithin(), focused?.GetType(), focused is null ? null : AutomationProperties.GetName(focused));
+        sheet.Content = content;
+        if (method is { } how)
+        {
+            Dispatcher.UIThread.Post(() => sheet.GetVisualDescendants().OfType<Control>().FirstOrDefault(control => control.GetType() == kind && control.Focusable && AutomationProperties.GetName(control) == name)?.Focus(how), DispatcherPriority.Loaded);
+        }
     }
 }
 
@@ -69,13 +134,27 @@ internal sealed class ReportsPage : UserControl
 {
     private readonly ListBox _kinds;
     private readonly FreshAnswer _answer;
+    private readonly ScrollViewer _sheet = ReportPages.Sheet();
     private object? _company; // whose figures these are: another company never shows them
     private ReportOverview? _shown;
     private AnswerState? _state;
+    private string? _reason; // why the server refused them
     private PeriodKind _kind = PeriodKind.Month;
     private DateOnly? _day; // null: the period of today
     private bool _isShowingKind;
     private bool _isTable;
+    private bool _isGoing; // to another period: the arrows count from the one that is shown, so they wait for it
+    private (Button Button, NavigationMethod How)? _unfocused; // the arrow that lost the keyboard while it was off
+
+    /// <summary>The page in the period of a link.</summary>
+    /// <param name="kind">The period.</param>
+    /// <param name="day">A day in it; null: today.</param>
+    public ReportsPage(PeriodKind kind, DateOnly? day)
+        : this()
+    {
+        (_company, _kind, _day) = (Session.Client, kind, day);
+        ShowKind();
+    }
 
     public ReportsPage()
     {
@@ -122,8 +201,9 @@ internal sealed class ReportsPage : UserControl
         AutomationProperties.SetName(button, name);
         button.Click += (_, _) =>
         {
-            if (_shown is { } shown)
+            if (_shown is { } shown && !_isGoing)
             {
+                _unfocused = button.FocusWithin() is { } how ? (button, how) : null;
                 Go(_kind, dayOf(shown.Summary.Period));
             }
         };
@@ -132,8 +212,19 @@ internal sealed class ReportsPage : UserControl
 
     private void Go(PeriodKind kind, DateOnly? day)
     {
-        (_kind, _day) = (kind, day);
+        (_kind, _day, _isGoing) = (kind, day, true);
+        ShowArrows();
         _answer.Ask(isOther: true);
+    }
+
+    private void ShowArrows()
+    {
+        PreviousButton.IsEnabled = NextButton.IsEnabled = _shown is not null && !_isGoing;
+        if (PreviousButton.IsEnabled && _unfocused is { } last)
+        {
+            _unfocused = null;
+            Ui.GiveFocusBack(last.Button, last.How);
+        }
     }
 
     private void OnChanged(object? sender, EventArgs e) => Ui.Post(() =>
@@ -153,7 +244,22 @@ internal sealed class ReportsPage : UserControl
 
         BeginCompany();
         var (kind, day) = (_kind, _day);
-        var answer = await ReportService.OverviewAsync(kind, day, ct);
+        try
+        {
+            Take(await ReportService.OverviewAsync(kind, day, ct), ct);
+        }
+        finally
+        {
+            if (!ct.IsCancellationRequested) // else the next question is on its way
+            {
+                _isGoing = false;
+                ShowArrows();
+            }
+        }
+    }
+
+    private void Take(ServerAnswer<ReportOverview> answer, CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();
         if (answer.State == AnswerState.Outdated)
         {
@@ -161,7 +267,7 @@ internal sealed class ReportsPage : UserControl
         }
 
         var isSame = answer.State == _state && _shown is not null && ReportService.IsSame(_shown, answer.Value);
-        _state = answer.State;
+        (_state, _reason) = (answer.State, answer.Reason);
         if (answer.State == AnswerState.NotReached && _shown is { } last)
         {
             // the switch goes back to the period of the figures that stand here
@@ -207,12 +313,12 @@ internal sealed class ReportsPage : UserControl
         BeginCompany();
         Page.Message.Hide();
         (Chart, ViewButtons) = (null, []);
-        PreviousButton.IsEnabled = NextButton.IsEnabled = _shown is not null;
+        ShowArrows();
         Page.ShowTools(_shown is not null);
         if (_shown is not { } shown)
         {
             Page.Subtitle = null;
-            Page.Body = _state is { } state ? ReportPages.Nothing(state) : null;
+            Page.Body = _state is { } state ? ReportPages.Nothing(state, _reason, "/reports") : null;
             return;
         }
 
@@ -268,7 +374,8 @@ internal sealed class ReportsPage : UserControl
             content.Children.Add(cards);
         }
 
-        Page.Body = ReportPages.Sheet(content);
+        ReportPages.ShowOn(_sheet, content);
+        Page.Body = _sheet;
     }
 
     private static MatStatTile Figure(FigureDto figure, FigureDto? average, SummaryDto summary)
@@ -371,12 +478,21 @@ internal sealed class ReportsPage : UserControl
     }
 }
 
+/// <summary>A row of the table of a view.</summary>
+/// <param name="Data">What the server says.</param>
+/// <param name="IsTotal">The sums.</param>
+internal sealed record ReportRow(ReportRowDto Data, bool IsTotal);
+
 /// <summary>What a stored view shows now: its chart and its table with the sums, as the server worked them out.</summary>
 internal sealed class ReportViewPage : UserControl
 {
     private readonly ViewDto _view;
+    private const double LeastTable = 300; // six rows below the heading: in a low window the page scrolls instead
+
     private readonly FreshAnswer _answer;
+    private readonly ScrollViewer _sheet = ReportPages.Sheet();
     private ReportResultDto? _shown;
+    private Border? _card; // with the chart
 
     public ReportViewPage(ViewDto view)
     {
@@ -384,6 +500,7 @@ internal sealed class ReportViewPage : UserControl
         Page = new MatPage(view.Name, view.Summary);
         BackButton.Click += (_, _) => Ui.MainOf(this)?.GoBack();
         Page.SetFooter(new MatActionBar { Children = { BackButton } });
+        _sheet.SizeChanged += (_, _) => GiveTableRoom();
         Content = Page;
         _answer = new FreshAnswer(this, LoadAsync);
     }
@@ -395,7 +512,7 @@ internal sealed class ReportViewPage : UserControl
     internal MatChart? Chart { get; private set; }
 
     /// <summary>Every column of the server; the sums are its last row.</summary>
-    internal MatTable<ReportRowDto>? Table { get; private set; }
+    internal MatTable<ReportRow>? Table { get; private set; }
 
     internal bool IsLoading => _answer.IsAsking;
 
@@ -424,9 +541,11 @@ internal sealed class ReportViewPage : UserControl
                 Page.Message.Hide();
             }
         }
-        else if (Table is null || answer.State == AnswerState.Missing)
+        else if (Table is null || answer.State != AnswerState.NotReached)
         {
-            (_shown, Chart, Table, Page.Body) = (null, null, null, ReportPages.Nothing(answer.State));
+            Page.Message.Hide(); // it was about the figures that go
+            Page.Subtitle = _view.Summary;
+            (_shown, Chart, Table, Page.Body) = (null, null, null, ReportPages.Nothing(answer.State, answer.Reason, $"/reports/Views/Run?id={_view.Id:D}"));
         }
         else
         {
@@ -434,37 +553,64 @@ internal sealed class ReportViewPage : UserControl
         }
     }
 
+    /// <summary>The figures of a view. Others in the same columns come into the same table and chart: the place, the chosen row and the keyboard stay.</summary>
     private void Show(ReportResultDto result)
     {
+        var before = _shown;
         _shown = result;
         Page.Subtitle = $"{_view.Summary} · {result.Period.Name}";
         var columns = result.Columns ?? [];
-        Table = new MatTable<ReportRowDto>(_view.Name) { EmptyText = T("In diesem Zeitraum gibt es keine Werte.", "There are no values in this period.") };
         var total = result.Total;
+        // a ring leaves out what is not above zero: then the sum is not the one of its parts
+        var sum = total is null || (result.Rows ?? []).Any(row => row.Value < 0) ? null : ChartViews.Text(total.Value, result.Currency, result.IsCount);
+        var data = result.Chart is { } chart ? ChartViews.DataOf(chart, columns.FirstOrDefault(column => column.Key == "name")?.Title, sum) : null;
+        if (Table is null || before is null || !(before.Columns ?? []).SequenceEqual(columns) || CanDraw(data) != (Chart is not null))
+        {
+            Build(columns, data);
+        }
+        else if (Chart is not null)
+        {
+            Chart.Data = data;
+        }
+
+        Table!.SetItems([.. (result.Rows ?? []).Select(row => new ReportRow(row, false)), .. total is null ? Array.Empty<ReportRow>() : [new ReportRow(total, true)]], row => (row.Data.Name, row.IsTotal), selectFirst: false);
+    }
+
+    private bool CanDraw(MatChartData? data) => data is not null && new MatChart(_view.Name) { Data = data }.CanDraw;
+
+    private void Build(IReadOnlyList<ReportColumnDto> columns, MatChartData? data)
+    {
+        Table = new MatTable<ReportRow>(_view.Name) { EmptyText = T("In diesem Zeitraum gibt es keine Werte.", "There are no values in this period.") };
         foreach (var column in columns)
         {
             var key = column.Key;
-            Table.AddColumn(column.Title, key == "name" ? "2*" : "*", row => CellOf(row, key, result, ReferenceEquals(row, total)), alignRight: column.Numeric);
+            Table.AddColumn(column.Title, key == "name" ? "2*" : "*", row => CellOf(row.Data, key, _shown!, row.IsTotal), alignRight: column.Numeric);
         }
 
-        Table.SetItems([.. result.Rows ?? [], .. total is null ? Array.Empty<ReportRowDto>() : [total]], selectFirst: false);
         var body = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = MatTokens.Size.Space4 };
-        Chart = null;
-        if (result.Chart is { } chart)
+        (Chart, _card) = (null, null);
+        if (CanDraw(data))
         {
-            // a ring leaves out what is not above zero: then the sum is not the one of its parts
-            var sum = total is null || (result.Rows ?? []).Any(row => row.Value < 0) ? null : ChartViews.Text(total.Value, result.Currency, result.IsCount);
-            var drawn = new MatChart(_view.Name) { Data = ChartViews.DataOf(chart, columns.FirstOrDefault(column => column.Key == "name")?.Title, sum), PlotHeight = 180 };
-            drawn.TableButton.IsVisible = false; // the whole table stands below
-            if (drawn.CanDraw)
-            {
-                Chart = drawn;
-                body.Children.Add(Ui.Card(drawn, new Thickness(18, 16, 18, 12)));
-            }
+            Chart = new MatChart(_view.Name) { Data = data, PlotHeight = 180, OffersTable = false }; // the whole table stands below
+            _card = Ui.Card(Chart, new Thickness(18, 16, 18, 12));
+            _card.SizeChanged += (_, _) => GiveTableRoom();
+            body.Children.Add(_card);
         }
 
         body.Children.Add(Ui.Cell(Table, 1, 0));
-        Page.Body = body;
+        ReportPages.ShowOn(_sheet, body);
+        Page.Body = _sheet;
+        GiveTableRoom();
+    }
+
+    /// <summary>The table takes what the chart leaves, and never less than a few rows: then the page scrolls.</summary>
+    private void GiveTableRoom()
+    {
+        if (_sheet.Content is Grid body && _sheet.Bounds.Height > 0)
+        {
+            var least = _card is null ? LeastTable : _card.Bounds.Height + body.RowSpacing + LeastTable;
+            body.Height = Math.Max(_sheet.Bounds.Height - body.Margin.Top - body.Margin.Bottom, least);
+        }
     }
 
     private static Control CellOf(ReportRowDto row, string key, ReportResultDto result, bool isTotal) => key switch

@@ -1,5 +1,10 @@
+using System.Net;
+using System.Text.Json.Nodes;
+using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.VisualTree;
 using MatBiz.Contracts.Home;
 using MatBiz.Controls;
@@ -94,7 +99,7 @@ public sealed class ReportPageTests : RecordWorld
         // the table of the chart stays when another period comes
         WindowTests.Click(page.Chart!.TableButton);
         page.PeriodSwitch.SelectedIndex = 2;
-        await TestData.UntilAsync(() => page.Chart!.Rows.Count == 3);
+        await TestData.UntilAsync(() => page.Chart!.Rows.Count == 14); // weeks, as the server gives them
         Assert.True(page.Chart!.IsTable);
         TestData.Keep(window, "reports-table");
         (window.Width, window.Height) = (window.MinWidth, window.MinHeight);
@@ -152,6 +157,236 @@ public sealed class ReportPageTests : RecordWorld
         Assert.Null(TopLevel.GetTopLevel(page));
         WindowTests.Close(window);
     }
+
+    /// <summary>Who may not read contacts gets the reports without them, and no word about something that is missing.</summary>
+    [AvaloniaFact]
+    public async Task Without_the_right_to_contacts_nothing_is_missing()
+    {
+        var window = await OpenAsync();
+        Biz.Rights = [.. SampleCompany.Me().Rights.Where(right => right != ContactService.ReadRight)];
+        await Session.RefreshAsync();
+        (Biz.Trouble, Biz.TroubleOnly, Biz.TroubleCode) = (HttpStatusCode.Forbidden, "GET reports/top/contacts", "forbidden");
+        window.Show(ReportService.MenuKey);
+        var page = Assert.IsType<ReportsPage>(window.CurrentPage);
+        await TestData.UntilAsync(() => page.Chart is not null && !page.IsLoading);
+        await SettledAsync(window);
+        Assert.False(page.Page.Message.HasMessage);
+        Assert.DoesNotContain("Beste Kunden", TextsOf(page));
+        Assert.Contains("Beste Artikel", TextsOf(page));
+        Assert.Empty(Biz.CallsOf("GET reports/top/contacts"));
+        WindowTests.Close(window);
+    }
+
+    /// <summary>The server is there and says no: that is no lost connection, and the browser may help.</summary>
+    [AvaloniaFact]
+    public async Task A_refused_view_says_why_and_leads_to_the_browser()
+    {
+        List<string> opened = [];
+        Ui.OpenExternalForTests = opened.Add;
+        var window = await OpenAsync();
+        Refuse(HttpStatusCode.UnprocessableEntity, "measure_unknown");
+        var page = await ViewAsync(window);
+        await TestData.UntilAsync(() => page.Page.Body is MatEmptyState);
+        await SettledAsync(window);
+        var texts = TextsOf(page);
+        Assert.Contains(texts, text => text.StartsWith("Words of the server", StringComparison.Ordinal));
+        Assert.DoesNotContain("Keine Verbindung", texts);
+        TestData.Keep(window, "report-refused");
+        WindowTests.Click(page.Page.Body!.GetVisualDescendants().OfType<Button>().Single());
+        Assert.EndsWith($"/reports/Views/Run?id={SampleReports.Customers:D}", Uri.UnescapeDataString(Assert.Single(opened)), StringComparison.Ordinal);
+
+        // it is there again, and then the right is gone: the figures go too
+        Biz.Trouble = null;
+        await AskAgainAsync();
+        await TestData.UntilAsync(() => page.Table is not null);
+        Refuse(HttpStatusCode.Forbidden, "forbidden");
+        await AskAgainAsync();
+        await TestData.UntilAsync(() => page.Table is null);
+        await SettledAsync(window);
+        Assert.Contains("Dafür fehlt dir das Recht.", TextsOf(page));
+
+        // without an answer it is the connection
+        Biz.Trouble = HttpStatusCode.BadGateway;
+        await AskAgainAsync();
+        await TestData.UntilAsync(() => TextsOf(page).Contains("Keine Verbindung"));
+        WindowTests.Close(window);
+        void Refuse(HttpStatusCode status, string code) => (Biz.Trouble, Biz.TroubleOnly, Biz.TroubleCode) = (status, "GET reports/views/", code);
+    }
+
+    [AvaloniaFact]
+    public async Task A_link_opens_the_period_it_names()
+    {
+        List<string> opened = [];
+        Ui.OpenExternalForTests = opened.Add;
+        var window = await OpenAsync();
+        foreach (var (query, kind, subtitle) in new[] { ("?period=year", 3, "2026"), ("?period=quarter&day=2026-02-03", 2, "1. Quartal 2026"), ("", 1, "Dezember 2026") })
+        {
+            window.OpenHref("/reports" + query);
+            var page = Assert.IsType<ReportsPage>(window.CurrentPage);
+            await TestData.UntilAsync(() => page.Chart is not null && !page.IsLoading);
+            Assert.Equal((kind, query.Length > 0 ? query : "?period=month"), (page.PeriodSwitch.SelectedIndex, Biz.CallsOf("GET reports/summary")[^1].Query));
+            Assert.StartsWith(subtitle, page.Page.Subtitle, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(["?period=year", "?period=quarter&day=2026-02-03", "?period=month"], Biz.CallsOf("GET reports/summary").Select(call => call.Query)); // each period is asked for once
+        var shown = window.CurrentPage;
+        window.OpenHref("/reports?period=custom&from=2026-01-05&to=2026-02-11");
+        window.OpenHref("/reports?period=month&day=soon");
+        Assert.Same(shown, window.CurrentPage);
+        Assert.Equal(2, opened.Count);
+        Assert.EndsWith("/reports?period=custom&from=2026-01-05&to=2026-02-11", Uri.UnescapeDataString(opened[0]), StringComparison.Ordinal);
+        WindowTests.Close(window);
+    }
+
+    /// <summary>Somebody writes an invoice: the figures change, and the person stays where they were.</summary>
+    [AvaloniaFact]
+    public async Task Other_figures_leave_the_place_and_the_keyboard()
+    {
+        var window = await OpenAsync();
+        (window.Width, window.Height) = (window.MinWidth, window.MinHeight);
+        window.Show(ReportService.MenuKey);
+        var page = Assert.IsType<ReportsPage>(window.CurrentPage);
+        await TestData.UntilAsync(() => page.ViewButtons.Count == 3 && !page.IsLoading);
+        await SettledAsync(window);
+        var button = page.ViewButtons[1];
+        button.Focus(NavigationMethod.Tab);
+        await TestData.SettleAsync(3);
+        var sheet = Assert.IsType<ScrollViewer>(page.Page.Body);
+        var place = sheet.Offset.Y;
+        Assert.True(place > 0);
+        Biz.ReportsInstead = Changed("reports/summary", node => node["figures"]![0]!["value"] = 42000);
+        await AskAgainAsync();
+        await TestData.UntilAsync(() => TextsOf(page).Contains("42.000,00 €"));
+        await TestData.SettleAsync(3);
+        Assert.Equal(place, ((ScrollViewer)page.Page.Body!).Offset.Y, 1.0);
+        Assert.NotSame(button, page.ViewButtons[1]);
+        Assert.True(page.ViewButtons[1].IsFocused);
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Other_figures_of_a_view_leave_its_table_with_the_chosen_row()
+    {
+        var window = await OpenAsync();
+        var page = await ViewAsync(window);
+        await TestData.UntilAsync(() => page.Table is not null && !page.IsLoading);
+        await SettledAsync(window);
+        var (table, chart) = (page.Table, page.Chart);
+        table!.List.SelectedIndex = 3;
+        table.FocusChosen();
+        await TestData.SettleAsync(2);
+        Biz.ReportsInstead = Changed($"reports/views/{SampleReports.Customers:D}/result", node =>
+        {
+            node["rows"]![3]!["value"] = 34000;
+            node["currency"] = "CHF";
+        });
+        await AskAgainAsync();
+        await TestData.UntilAsync(() => TextsOf(page).Any(text => text.StartsWith("34.000,00", StringComparison.Ordinal)));
+        await SettledAsync(window);
+        Assert.Equal((table, chart, 3), (page.Table, page.Chart, page.Table!.List.SelectedIndex));
+        Assert.True(table.IsKeyboardFocusWithin);
+        Assert.False(chart!.TableButton.IsVisible); // the table stands below
+        Assert.DoesNotContain(TextsOf(table), text => text.EndsWith('€')); // the currency is the one of the new answer
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task Two_quick_clicks_go_one_period_back()
+    {
+        var window = await OpenAsync();
+        window.Show(ReportService.MenuKey);
+        var page = Assert.IsType<ReportsPage>(window.CurrentPage);
+        await TestData.UntilAsync(() => page.Chart is not null && !page.IsLoading);
+        page.PreviousButton.Focus(NavigationMethod.Tab);
+        var held = Biz.HoldCall("GET reports/summary");
+        WindowTests.Click(page.PreviousButton);
+        await TestData.SettleAsync(2);
+        Assert.False(page.PreviousButton.IsEnabled || page.NextButton.IsEnabled); // they count from what is shown
+        held.SetResult();
+        await TestData.UntilAsync(() => page.Page.Subtitle == "November 2026");
+        await SettledAsync(window);
+        Assert.True(page.PreviousButton is { IsEnabled: true, IsFocused: true });
+
+        // the server is away: back to what is shown, and the arrows are on again
+        Biz.GoOffline();
+        WindowTests.Click(page.PreviousButton);
+        await TestData.UntilAsync(() => !page.IsLoading);
+        Assert.Equal(("November 2026", true), (page.Page.Subtitle, page.PreviousButton.IsEnabled));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task A_view_that_is_gone_takes_its_note_with_it()
+    {
+        var window = await OpenAsync();
+        Biz.ReportsInstead = Changed($"reports/views/{SampleReports.Customers:D}/result", node => node["leftOut"] = 2);
+        var page = await ViewAsync(window);
+        await TestData.UntilAsync(() => page.Page.Message.HasMessage);
+        Assert.Contains("2026", page.Page.Subtitle, StringComparison.Ordinal);
+        (Biz.Trouble, Biz.TroubleOnly, Biz.TroubleCode) = (HttpStatusCode.NotFound, "GET reports/views/", "not_found");
+        await AskAgainAsync();
+        await TestData.UntilAsync(() => page.Page.Body is MatEmptyState);
+        Assert.Equal((false, "Umsatz nach Kunde · Dieses Jahr"), (page.Page.Message.HasMessage, page.Page.Subtitle));
+        WindowTests.Close(window);
+    }
+
+    [AvaloniaFact]
+    public async Task A_low_window_leaves_the_table_of_a_view_enough_room()
+    {
+        var window = await OpenAsync();
+        (window.Width, window.Height) = (1100, 600);
+        var page = await ViewAsync(window);
+        await TestData.UntilAsync(() => page.Table is not null);
+        await SettledAsync(window);
+        await TestData.SettleAsync(3);
+        Assert.InRange(page.Table!.Bounds.Height, 299, 400);
+        var sheet = Assert.IsType<ScrollViewer>(page.Page.Body);
+        Assert.True(sheet.Extent.Height > sheet.Viewport.Height);
+        TestData.Keep(window, "report-view-low");
+        sheet.Offset = new Vector(0, 2000);
+        await SettledAsync(window);
+        TestData.Keep(window, "report-view-low-below");
+
+        // in a high one it takes the rest, and nothing scrolls
+        window.Height = 1000;
+        await SettledAsync(window);
+        await TestData.SettleAsync(3);
+        Assert.True(page.Table.Bounds.Height > 400);
+        Assert.Equal(sheet.Viewport.Height, sheet.Extent.Height, 1.0);
+        WindowTests.Close(window);
+    }
+
+    private static async Task<ReportViewPage> ViewAsync(MainWindow window)
+    {
+        window.Show(ReportService.MenuKey);
+        await TestData.UntilAsync(() => window.CurrentPage is ReportsPage { ViewButtons.Count: 3 });
+        WindowTests.Click(((ReportsPage)window.CurrentPage!).ViewButtons[0]);
+        return Assert.IsType<ReportViewPage>(window.CurrentPage);
+    }
+
+    /// <summary>The server was away for a moment: every page asks again.</summary>
+    private async Task AskAgainAsync()
+    {
+        Biz.GoOffline();
+        Assert.False(await SyncService.SyncNowAsync());
+        await TestData.SettleAsync(2);
+        Biz.GoOnline();
+        Assert.True(await SyncService.SyncNowAsync());
+        await TestData.SettleAsync(2);
+    }
+
+    /// <summary>The answer of the sample to one question, with something else in it.</summary>
+    private static Func<string, string, string?> Changed(string path, Action<JsonNode> change) => (asked, query) =>
+    {
+        if (asked != path || SampleReports.Answer(asked, name => query.TrimStart('?').Split('&').Select(part => part.Split('=')).FirstOrDefault(part => part[0] == name)?[1]) is not { } answer)
+        {
+            return null;
+        }
+
+        var node = JsonNode.Parse(answer)!;
+        change(node);
+        return node.ToJsonString();
+    };
 
     private static HomeDto Home(ChartTile chart) => SampleCompany.Home(SampleCompany.Id, HomePeriod.Month, null, []) with
     {

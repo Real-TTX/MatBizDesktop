@@ -156,9 +156,16 @@ public abstract class PageWindow : MatWindow
         {
             OpenRecord(Uri.UnescapeDataString(type), record);
         }
-        else if (Model.EntryOf(href) is { OpensInBrowser: false } entry)
+        else if (Model.EntryOf(href) is { OpensInBrowser: false } entry && ReportPages.TryOpen(entry.Key, href, out var page))
         {
-            Show(entry.Key);
+            if (page is null)
+            {
+                Show(entry.Key);
+            }
+            else
+            {
+                Show(entry.Key, page);
+            }
         }
         else
         {

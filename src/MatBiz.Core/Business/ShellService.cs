@@ -170,7 +170,11 @@ public static class ShellService
         }
     }
 
-    internal static async Task<ServerAnswer<T>> AskAsync<T>(string path, JsonTypeInfo<T> json, CancellationToken ct)
+    /// <param name="path">What is asked for.</param>
+    /// <param name="json">How the answer is read.</param>
+    /// <param name="ct">Cancels.</param>
+    /// <param name="tellsRefusal">The page tells a no of the server apart from a server that is away.</param>
+    internal static async Task<ServerAnswer<T>> AskAsync<T>(string path, JsonTypeInfo<T> json, CancellationToken ct, bool tellsRefusal = false)
         where T : class
     {
         if (Session.Client is not { } client)
@@ -202,7 +206,9 @@ public static class ShellService
                 Doubt(client);
             }
 
-            return new ServerAnswer<T>(AnswerState.NotReached);
+            return tellsRefusal && ApiErrors.IsRefusal(exception)
+                ? new ServerAnswer<T>(AnswerState.Refused) { Reason = ApiErrors.ToBusiness(exception, isOpen: false).Message }
+                : new ServerAnswer<T>(AnswerState.NotReached);
         }
     }
 

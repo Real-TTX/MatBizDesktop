@@ -21,10 +21,10 @@ public static class ReportService
     public static async Task<ServerAnswer<ReportOverview>> OverviewAsync(PeriodKind kind, DateOnly? day = null, CancellationToken ct = default)
     {
         var period = $"period={ReportPeriods.NameOf(kind)}" + (day is { } at ? $"&day={at.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}" : "");
-        var summary = await ShellService.AskAsync($"reports/summary?{period}", ReportJson.Default.SummaryDto, ct).ConfigureAwait(false);
+        var summary = await ShellService.AskAsync($"reports/summary?{period}", ReportJson.Default.SummaryDto, ct, tellsRefusal: true).ConfigureAwait(false);
         if (summary.Value is not { } figures)
         {
-            return new ServerAnswer<ReportOverview>(summary.State);
+            return new ServerAnswer<ReportOverview>(summary.State) { Reason = summary.Reason };
         }
 
         var views = ShellService.AskAsync("reports/views", ReportJson.Default.ListViewDto, ct);
@@ -37,7 +37,9 @@ public static class ReportService
         }
 
         var series = ShellService.AskAsync($"reports/series?measure={ReportMeasures.Revenue}&{period}", ReportJson.Default.SeriesDto, ct);
-        var contacts = ShellService.AskAsync($"reports/top/contacts?{period}", ReportJson.Default.ListRankingRowDto, ct);
+        var contacts = Session.Can(ContactService.ReadRight) // without it the server refuses them, and nothing is missing
+            ? ShellService.AskAsync($"reports/top/contacts?{period}", ReportJson.Default.ListRankingRowDto, ct)
+            : Task.FromResult(new ServerAnswer<List<RankingRowDto>>(AnswerState.Missing));
         var items = ShellService.AskAsync($"reports/top/items?{period}", ReportJson.Default.ListRankingRowDto, ct);
         await Task.WhenAll(views, series, contacts, items).ConfigureAwait(false);
         AnswerState[] states = [views.Result.State, series.Result.State, contacts.Result.State, items.Result.State];
@@ -48,7 +50,7 @@ public static class ReportService
 
     /// <summary>What a stored view shows now.</summary>
     public static Task<ServerAnswer<ReportResultDto>> ResultAsync(Guid view, CancellationToken ct = default) =>
-        ShellService.AskAsync($"reports/views/{view:D}/result", ReportJson.Default.ReportResultDto, ct);
+        ShellService.AskAsync($"reports/views/{view:D}/result", ReportJson.Default.ReportResultDto, ct, tellsRefusal: true);
 
     /// <summary>The server said the same once more: what is shown can stay.</summary>
     public static bool IsSame(ReportOverview? one, ReportOverview? other) => IsSame(one, other, ReportJson.Default.ReportOverview);

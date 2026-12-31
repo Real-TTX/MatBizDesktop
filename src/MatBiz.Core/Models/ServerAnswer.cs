@@ -14,6 +14,9 @@ public enum AnswerState
 
     /// <summary>Another company is open by now: the answer is nobody's any more.</summary>
     Outdated = 3,
+
+    /// <summary>The server is there and said no (a right that is gone, a rule): asking again changes nothing. Only the questions that ask for it get it (<see cref="ServerAnswer{T}.Reason"/>).</summary>
+    Refused = 4,
 }
 
 /// <summary>
@@ -21,4 +24,8 @@ public enum AnswerState
 /// knows, and the state says that it is not the server's.
 /// </summary>
 public sealed record ServerAnswer<T>(AnswerState State, T? Value = null)
-    where T : class;
+    where T : class
+{
+    /// <summary>Why it is <see cref="AnswerState.Refused"/>, as the person reads it.</summary>
+    public string? Reason { get; init; }
+}
